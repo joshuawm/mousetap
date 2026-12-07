@@ -13,11 +13,29 @@ import java.lang.reflect.*;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.*;
 import javax.tools.*;
 
 public class LcJavaDaemon {
     static class AbortError extends Error {
         AbortError() {
+            super(null, null, false, false);
+        }
+    }
+
+    /** Thrown by Dbg.userExit when user code calls System.exit/Runtime.exit/halt. */
+    static class UserExitError extends Error {
+        final int exitCode;
+
+        UserExitError(int code) {
+            super(null, null, false, false);
+            this.exitCode = code;
+        }
+    }
+
+    /** Thrown when the configured step/time limit trips. */
+    static class TimeLimitError extends Error {
+        TimeLimitError() {
             super(null, null, false, false);
         }
     }
@@ -34,6 +52,17 @@ public class LcJavaDaemon {
         static boolean[] bpLines = new boolean[0];
         static int userLineCount = 0;
 
+        // Runaway-run protection: checked from generated hooks (cheap reads).
+        static volatile boolean abort = false;
+        /** Bridge to the daemon's command queue; invoked periodically while a
+         * run executes so client commands (quit/start) can interrupt it even
+         * under the host's cooperative threading model. */
+        interface Pump { Object poll(long millis) throws InterruptedException; }
+        static volatile Pump pump;
+        static long stepCount = 0;
+        static long maxSteps = 0;         // 0 = unlimited
+        static long deadlineMillis = 0;   // 0 = unlimited
+
         static LcJavaDaemon daemon;
 
         static void reset(int lineCount, List<?> breakpoints) {
@@ -41,6 +70,8 @@ public class LcJavaDaemon {
             depth = 0;
             targetDepth = 0;
             userLineCount = lineCount;
+            abort = false;
+            stepCount = 0;
             setBreakpoints(breakpoints);
         }
 
@@ -68,7 +99,58 @@ public class LcJavaDaemon {
             depth--;
         }
 
+        /**
+         * Replacement for user calls to System.exit / Runtime.exit / halt:
+         * unwinds the user run instead of killing the resident JVM.
+         */
+        public static void userExit(int code) {
+            throw new UserExitError(code);
+        }
+
+        private static void checkLimits() {
+            if (abort) {
+                throw new AbortError();
+            }
+            stepCount++;
+            if (maxSteps > 0 && stepCount > maxSteps) {
+                throw new TimeLimitError();
+            }
+            if ((stepCount & 0xFFF) == 0 && pump != null) {
+                // Blocking poll suspends this strand so the stdin reader runs
+                // and its writes become visible; a queued quit/start aborts.
+                try {
+                    Object o = pump.poll(1);
+                    if (o instanceof Map) {
+                        String c = String.valueOf(((Map<?, ?>) o).get("cmd"));
+                        if ("quit".equals(c) || "start".equals(c)) {
+                            daemon.abortReason = c;
+                            abort = true;
+                            daemon.pendingStart = "start".equals(c) ? (Map<String, Object>) o : daemon.pendingStart;
+                            throw new AbortError();
+                        }
+                        // Other commands mid-run are not expected; drop them.
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (deadlineMillis > 0 && (stepCount & 0xFFFF) == 0
+                    && System.currentTimeMillis() > deadlineMillis) {
+                throw new TimeLimitError();
+            }
+        }
+
+        /**
+         * Cheap per-iteration guard injected after loop headers (and into empty
+         * loop bodies): throws on abort or limit trip even when no statement
+         * hook runs inside the loop.
+         */
+        public static void checkAbort(int line) {
+            checkLimits();
+        }
+
         public static boolean shouldStop(int line) {
+            checkLimits();
             boolean isBp = (line >= 0 && line < bpLines.length && bpLines[line]);
             if (isBp) return true;
             switch (mode) {
@@ -106,8 +188,34 @@ public class LcJavaDaemon {
     private final Map<String, List<JavaFileObject>> jrtListCache = new HashMap<>();
 
     private ByteArrayOutputStream stdoutCapture;
+    private int stdoutSent = 0; // bytes already delivered in stopped/eval events
     private boolean daemonQuitting = false;
     private Map<String, Object> pendingStart = null;
+    // Why the current run was aborted: null | "start" | "quit". When set, the
+    // aborted run stays silent (no exited event) — the client asked for it.
+    private volatile String abortReason = null;
+
+    // Queue-fed stdin reader thread state. Commands arriving while a run is
+    // executing are queued here; pause() drains the queue.
+    private final BlockingQueue<Map<String, Object>> cmdQueue = new LinkedBlockingQueue<>();
+    private volatile Thread stdinReader;
+
+    // Runaway-run protection: wall-clock default guards against loops that no
+    // hook can interrupt under cooperative scheduling; LC_TIME_LIMIT=0 disables.
+    private static final long STEP_LIMIT = parseLimit(System.getenv("LC_STEP_LIMIT"));
+    private static final long TIME_LIMIT_SECONDS =
+        System.getenv("LC_TIME_LIMIT") != null
+            ? parseLimit(System.getenv("LC_TIME_LIMIT"))
+            : 15;
+
+    private static long parseLimit(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        try {
+            return Long.parseLong(s.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
 
     public LcJavaDaemon(BufferedReader protoIn, PrintStream protoOut, PrintStream protoErr) {
         this.protoIn = protoIn;
@@ -120,6 +228,56 @@ public class LcJavaDaemon {
         }
         this.stdFileManager = this.compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
         Dbg.daemon = this;
+        Dbg.pump = (ms) -> cmdQueue.poll(ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    private void startStdinReader() {
+        Thread reader = new Thread(() -> {
+            try {
+                String raw;
+                while ((raw = protoIn.readLine()) != null) {
+                    raw = raw.trim();
+                    if (raw.isEmpty()) continue;
+                    Map<String, Object> msg;
+                    try {
+                        Object parsed = Json.parse(raw);
+                        if (!(parsed instanceof Map)) {
+                            emitError("Expected JSON object");
+                            continue;
+                        }
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> m = (Map<String, Object>) parsed;
+                        msg = m;
+                    } catch (Exception e) {
+                        emitError("Invalid JSON: " + e.getMessage());
+                        continue;
+                    }
+                    String cmd = asString(msg.get("cmd"));
+                    if ("quit".equals(cmd) || "start".equals(cmd)) {
+                        // Interrupt a running session (if any); keep reading.
+                        // Reason first: the run may observe the flag at any point.
+                        abortReason = cmd;
+                        Dbg.abort = true;
+                        cmdQueue.put(msg);
+                        if ("quit".equals(cmd)) return;
+                    } else {
+                        cmdQueue.put(msg);
+                    }
+                }
+            } catch (IOException | InterruptedException ignored) {
+            } finally {
+                // EOF from client: treat as quit.
+                Dbg.abort = true;
+                abortReason = "quit";
+                try {
+                    cmdQueue.put(Collections.singletonMap("cmd", "quit"));
+                } catch (InterruptedException ignored) {
+                }
+            }
+        }, "lc-stdin-reader");
+        reader.setDaemon(true);
+        stdinReader = reader;
+        reader.start();
     }
 
     private void warmupCompiler() {
@@ -150,7 +308,41 @@ public class LcJavaDaemon {
         return stdoutCapture.toString(StandardCharsets.UTF_8);
     }
 
+    private static final int STDOUT_SNIPPET_LIMIT = 64 * 1024;
+    private static final int STDOUT_TOTAL_LIMIT = 1024 * 1024;
+    private static final int RETURN_VALUE_LIMIT = 64 * 1024;
+
+    /** New stdout text since the last stopped/eval event (delta, capped). */
+    private String stdoutDelta() {
+        String full = getCapturedStdout();
+        int sent = Math.min(stdoutSent, full.length());
+        String delta = full.substring(sent);
+        stdoutSent = full.length();
+        return capText(delta, STDOUT_SNIPPET_LIMIT);
+    }
+
+    /** Capped full stdout for exited events. */
+    private String stdoutFullCapped() {
+        return capText(getCapturedStdout(), STDOUT_SNIPPET_LIMIT);
+    }
+
+    private static String capText(String text, int limit) {
+        if (text.length() <= limit) return text;
+        return "...[truncated, showing last " + limit + " chars]...\n"
+            + text.substring(text.length() - limit);
+    }
+
     void onPause(int line, String funcName, Map<String, Object> rawLocals) {
+        // Check for an abort request that arrived while the run was executing:
+        // quit/start set Dbg.abort before this pause could happen.
+        if (Dbg.abort && abortReason != null) {
+            if ("start".equals(abortReason)) {
+                // Consume the queued start so main resumes with it.
+                drainToPendingStart();
+            }
+            throw new AbortError();
+        }
+
         Map<String, Object> summarizedLocals = new LinkedHashMap<>();
         for (Map.Entry<String, Object> e : rawLocals.entrySet()) {
             summarizedLocals.put(e.getKey(), Summarizer.summarize(e.getValue()));
@@ -161,37 +353,16 @@ public class LcJavaDaemon {
         ev.put("line", line);
         ev.put("function", funcName);
         ev.put("locals", summarizedLocals);
-        ev.put("stdout", getCapturedStdout());
+        ev.put("stdout", stdoutDelta());
         emit(ev);
 
         while (true) {
-            String raw;
-            try {
-                raw = protoIn.readLine();
-            } catch (IOException e) {
-                daemonQuitting = true;
-                throw new AbortError();
-            }
-            if (raw == null) {
-                daemonQuitting = true;
-                throw new AbortError();
-            }
-            raw = raw.trim();
-            if (raw.isEmpty()) continue;
-
             Map<String, Object> msg;
             try {
-                Object parsed = Json.parse(raw);
-                if (!(parsed instanceof Map)) {
-                    emitError("Expected JSON object");
-                    continue;
-                }
-                @SuppressWarnings("unchecked")
-                Map<String, Object> m = (Map<String, Object>) parsed;
-                msg = m;
-            } catch (Exception e) {
-                emitError("Invalid JSON: " + e.getMessage());
-                continue;
+                msg = cmdQueue.take();
+            } catch (InterruptedException e) {
+                daemonQuitting = true;
+                throw new AbortError();
             }
 
             String cmd = asString(msg.get("cmd"));
@@ -236,6 +407,15 @@ public class LcJavaDaemon {
         }
     }
 
+    /** Move a queued start command (if any) into pendingStart. */
+    private void drainToPendingStart() {
+        if (pendingStart != null) return;
+        Map<String, Object> msg = cmdQueue.poll();
+        if (msg != null && "start".equals(asString(msg.get("cmd")))) {
+            pendingStart = msg;
+        }
+    }
+
     private void emitError(String message) {
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("event", "error");
@@ -254,7 +434,7 @@ public class LcJavaDaemon {
 
     @SuppressWarnings("unchecked")
     private void runSession(Map<String, Object> req) {
-        Object metaObj = req.get("metaData");
+                Object metaObj = req.get("metaData");
         Map<String, Object> meta;
         if (metaObj instanceof String) {
             meta = (Map<String, Object>) Json.parse((String) metaObj);
@@ -340,7 +520,7 @@ public class LcJavaDaemon {
         Method targetMethod;
         try {
             args = Harness.deserializeArgs(paramsMeta, testCase);
-            targetMethod = findMethod(solutionClass, methodName, paramsMeta.size());
+            targetMethod = findMethod(solutionClass, methodName, paramsMeta);
             if (targetMethod == null) {
                 emitExited(null, "", "Method not found: Solution." + methodName);
                 return;
@@ -355,7 +535,12 @@ public class LcJavaDaemon {
 
         // 5. Execute with redirected stdout/stderr and active debugger hooks
         Dbg.reset(userLineCount, breakpoints);
-        stdoutCapture = new ByteArrayOutputStream();
+                Dbg.maxSteps = STEP_LIMIT;
+        Dbg.deadlineMillis = TIME_LIMIT_SECONDS > 0
+            ? System.currentTimeMillis() + TIME_LIMIT_SECONDS * 1000L
+            : 0;
+        stdoutCapture = new ByteArrayOutputStream(STDOUT_TOTAL_LIMIT + 4096);
+        stdoutSent = 0;
         PrintStream capturePs = new PrintStream(stdoutCapture, true, StandardCharsets.UTF_8);
         PrintStream oldOut = System.out;
         PrintStream oldErr = System.err;
@@ -365,6 +550,7 @@ public class LcJavaDaemon {
         Object returnVal = null;
         String errorStr = null;
         boolean aborted = false;
+        boolean timedOut = false;
 
         try {
             Constructor<?> ctor = solutionClass.getDeclaredConstructor();
@@ -376,42 +562,206 @@ public class LcJavaDaemon {
             Throwable cause = ite.getCause();
             if (cause instanceof AbortError) {
                 aborted = true;
+            } else if (cause instanceof UserExitError) {
+                errorStr = "System.exit(" + ((UserExitError) cause).exitCode + ") called";
+            } else if (cause instanceof TimeLimitError) {
+                timedOut = true;
             } else {
                 errorStr = formatThrowable(cause != null ? cause : ite);
             }
         } catch (AbortError e) {
             aborted = true;
+        } catch (UserExitError e) {
+            errorStr = "System.exit(" + e.exitCode + ") called";
+        } catch (TimeLimitError e) {
+            timedOut = true;
         } catch (Throwable t) {
             errorStr = formatThrowable(t);
         } finally {
             capturePs.flush();
             System.setOut(oldOut);
             System.setErr(oldErr);
+            System.out.flush();
+            System.err.flush();
         }
 
-        if (!aborted || pendingStart == null) {
-            emitExited(returnVal, stdoutCapture.toString(StandardCharsets.UTF_8), errorStr);
+                if (aborted && (abortReason != null || pendingStart != null)) {
+            // Aborted by quit/start: no exited event (matches previous protocol).
+            return;
         }
+        if (timedOut) {
+            emitExited(null, stdoutFullCapped(), "Time limit exceeded");
+            return;
+        }
+        String stdoutFull = stdoutCapture.toString(StandardCharsets.UTF_8);
+        if (stdoutFull.length() > STDOUT_TOTAL_LIMIT) {
+            stdoutFull = capText(stdoutFull, STDOUT_SNIPPET_LIMIT);
+        }
+        emitExited(capReturnValue(returnVal), capText(stdoutFull, STDOUT_SNIPPET_LIMIT), errorStr);
+    }
+
+    /** Cap a returnValue's serialized form so one event line stays bounded. */
+    private Object capReturnValue(Object returnVal) {
+        if (returnVal == null) return null;
+        String json = Json.stringify(returnVal);
+        if (json.length() <= RETURN_VALUE_LIMIT) return returnVal;
+        return json.substring(0, RETURN_VALUE_LIMIT) + "...[truncated]";
     }
 
     private String formatThrowable(Throwable t) {
         StringWriter sw = new StringWriter();
         t.printStackTrace(new PrintWriter(sw));
-        return sw.toString();
+        return remapSolutionLines(sw.toString());
     }
 
-    private Method findMethod(Class<?> cls, String name, int paramCount) {
+    /**
+     * Rewrite stack-frame line numbers for the instrumented user class to
+     * user-relative lines (the compiled source has HEADER_LINES of preamble).
+     */
+    private static final java.util.regex.Pattern SOLUTION_LINE =
+        java.util.regex.Pattern.compile("(Solution\\.java:)(\\d+)");
+
+    private static String remapSolutionLines(String stack) {
+        java.util.regex.Matcher m = SOLUTION_LINE.matcher(stack);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            int ln = Integer.parseInt(m.group(2)) - HEADER_LINES;
+            m.appendReplacement(sb, m.group(1) + Math.max(1, ln));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /**
+     * Find the method matching name and param count, using metaData param
+     * types to pick the right overload.
+     */
+    private Method findMethod(Class<?> cls, String name, List<Map<String, Object>> paramsMeta) {
+        List<Method> candidates = new ArrayList<>();
         for (Method m : cls.getDeclaredMethods()) {
-            if (m.getName().equals(name) && m.getParameterCount() == paramCount) {
-                return m;
+            if (m.getName().equals(name) && m.getParameterCount() == paramsMeta.size()) {
+                candidates.add(m);
             }
         }
         for (Method m : cls.getMethods()) {
-            if (m.getName().equals(name) && m.getParameterCount() == paramCount) {
-                return m;
+            if (m.getName().equals(name) && m.getParameterCount() == paramsMeta.size()
+                    && !candidates.contains(m)) {
+                candidates.add(m);
             }
         }
-        return null;
+        if (candidates.isEmpty()) return null;
+        if (candidates.size() == 1 || paramsMeta.isEmpty()) return candidates.get(0);
+        Method best = null;
+        int bestScore = -1;
+        for (Method m : candidates) {
+            int score = 0;
+            Class<?>[] pts = m.getParameterTypes();
+            boolean ok = true;
+            for (int i = 0; i < pts.length; i++) {
+                String type = asString(paramsMeta.get(i).get("type"));
+                int s = paramTypeScore(pts[i], type);
+                if (s < 0) {
+                    ok = false;
+                    break;
+                }
+                score += s;
+            }
+            if (ok && score > bestScore) {
+                bestScore = score;
+                best = m;
+            }
+        }
+        return best != null ? best : candidates.get(0);
+    }
+
+    /** Score a declared param type against a metaData type; higher = closer. */
+    private static int paramTypeScore(Class<?> pt, String metaType) {
+        if (metaType == null) return 1;
+        switch (metaType) {
+            case "integer":
+                if (pt == int.class) return 3;
+                if (pt == Integer.class) return 2;
+                if (pt == long.class || pt == Long.class) return 1;
+                return -1;
+            case "long":
+                if (pt == long.class) return 3;
+                if (pt == Long.class) return 2;
+                if (pt == int.class || pt == Integer.class) return 1;
+                return -1;
+            case "double":
+                if (pt == double.class) return 3;
+                if (pt == Double.class) return 2;
+                if (pt == float.class || pt == Float.class) return 1;
+                return -1;
+            case "boolean":
+                if (pt == boolean.class) return 3;
+                if (pt == Boolean.class) return 2;
+                return -1;
+            case "character":
+                if (pt == char.class) return 3;
+                if (pt == Character.class) return 2;
+                return -1;
+            case "string":
+                if (pt == String.class) return 3;
+                return -1;
+            case "integer[]":
+                if (pt == int[].class) return 3;
+                if (pt == Integer[].class) return 2;
+                if (pt == long[].class) return 1;
+                return -1;
+            case "long[]":
+                if (pt == long[].class) return 3;
+                if (pt == Long[].class) return 2;
+                return -1;
+            case "double[]":
+                if (pt == double[].class) return 3;
+                if (pt == Double[].class) return 2;
+                return -1;
+            case "boolean[]":
+                if (pt == boolean[].class) return 3;
+                if (pt == Boolean[].class) return 2;
+                return -1;
+            case "character[]":
+                if (pt == char[].class) return 3;
+                if (pt == Character[].class) return 2;
+                return -1;
+            case "string[]":
+                if (pt == String[].class) return 3;
+                return -1;
+            case "integer[][]":
+                if (pt == int[][].class) return 3;
+                if (pt == Integer[][].class) return 2;
+                return -1;
+            case "character[][]":
+                if (pt == char[][].class) return 3;
+                return -1;
+            case "string[][]":
+                if (pt == String[][].class) return 3;
+                return -1;
+            case "list<integer>":
+                if (pt == List.class) return 3;
+                if (pt == Collection.class) return 1;
+                return -1;
+            case "list<string>":
+                if (pt == List.class) return 3;
+                if (pt == Collection.class) return 1;
+                return -1;
+            case "list<list<integer>>":
+            case "list<list<string>>":
+                if (pt == List.class) return 3;
+                return -1;
+            case "TreeNode":
+                if (pt == TreeNode.class) return 3;
+                return -1;
+            case "ListNode":
+                if (pt == ListNode.class) return 3;
+                return -1;
+            case "ListNode[]":
+                if (pt == ListNode[].class) return 3;
+                return -1;
+            default:
+                return 1;
+        }
     }
 
     private Object[] coerceArgs(Object[] args, Class<?>[] paramTypes) {
@@ -489,7 +839,7 @@ public class LcJavaDaemon {
             "--limit-modules", "java.base",
             "-proc:none",
             "-implicit:none",
-            "-g:none",
+            "-g:lines,source",
             "-Xlint:none"
         );
         JavaCompiler.CompilationTask task = compiler.getTask(
@@ -504,7 +854,9 @@ public class LcJavaDaemon {
         if (!ok) {
             for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
                 if (d.getKind() == Diagnostic.Kind.ERROR) {
-                    diagOut.append(d.getMessage(null)).append("\n");
+                    long ln = Math.max(1, d.getLineNumber() - HEADER_LINES);
+                    diagOut.append("line ").append(ln).append(": ")
+                           .append(d.getMessage(null)).append("\n");
                 }
             }
             return null;
@@ -528,35 +880,32 @@ public class LcJavaDaemon {
         ready.put("event", "ready");
         daemon.emit(ready);
 
+        // All stdin reading happens on the reader thread so commands can abort a
+        // running session; the main thread consumes the queue in order.
+        daemon.startStdinReader();
+
         while (!daemon.daemonQuitting) {
             Map<String, Object> msg;
             if (daemon.pendingStart != null) {
                 msg = daemon.pendingStart;
                 daemon.pendingStart = null;
             } else {
-                String raw = protoIn.readLine();
-                if (raw == null) break;
-                raw = raw.trim();
-                if (raw.isEmpty()) continue;
                 try {
-                    Object parsed = Json.parse(raw);
-                    if (!(parsed instanceof Map)) {
-                        daemon.emitError("Expected JSON object");
-                        continue;
-                    }
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> m = (Map<String, Object>) parsed;
-                    msg = m;
-                } catch (Exception e) {
-                    daemon.emitError("Invalid JSON: " + e.getMessage());
-                    continue;
+                    msg = daemon.cmdQueue.take();
+                } catch (InterruptedException e) {
+                    break;
                 }
+                // EOF-quit sentinel is a bare map with cmd=quit.
             }
 
             String cmd = asString(msg.get("cmd"));
             if ("start".equals(cmd)) {
+                daemon.abortReason = null;
                 try {
                     daemon.runSession(msg);
+                } catch (AbortError e) {
+                    // Aborted by quit/start while paused; loop re-checks state.
+                    if (daemon.daemonQuitting) break;
                 } catch (Throwable t) {
                     daemon.emitExited(null, "", t.getClass().getSimpleName() + ": " + t.getMessage());
                 }
@@ -644,7 +993,26 @@ public class LcJavaDaemon {
             return Math.max(1, ln);
         }
 
+        /**
+         * Pad the output with newlines so the next emitted text lands on the
+         * instrumented line matching the given user line (user + headerLines).
+         * Keeps compiled line numbers (stack traces, compile errors) equal to
+         * user lines minus the header offset.
+         */
+        private void alignLine(int userLine, StringBuilder out) {
+            int target = userLine + headerLines;
+            int current = 1;
+            for (int i = 0; i < out.length(); i++) {
+                if (out.charAt(i) == '\n') current++;
+            }
+            while (current < target) {
+                out.append('\n');
+                current++;
+            }
+        }
+
         private void emitStep(int line, String fn, List<String> scopeVars, StringBuilder out) {
+            alignLine(line, out);
             out.append("if (LcJavaDaemon.Dbg.shouldStop(").append(line).append(")) LcJavaDaemon.Dbg.pause(")
                .append(line).append(", ").append(quoteJava(fn));
             for (String v : scopeVars) {
@@ -654,17 +1022,51 @@ public class LcJavaDaemon {
         }
 
         private void rewriteBlock(BlockTree block, String fn, List<String> outerVars, StringBuilder out) {
-            out.append("{\n");
+            out.append("{ ");
             List<String> vars = new ArrayList<>(outerVars);
             Set<String> declaredUninit = new HashSet<>();
+            boolean hooked = false;
             for (StatementTree stmt : block.getStatements()) {
+                if (isShadowedMultiDecl(stmt, block)) {
+                    continue; // duplicate tree of a multi-declaration, already emitted
+                }
                 if (!(stmt instanceof BlockTree) && !(stmt instanceof EmptyStatementTree) && !(stmt instanceof ClassTree)) {
                     emitStep(userLine(stmt), fn, vars, out);
+                    hooked = true;
                 }
                 rewriteStatement(stmt, fn, vars, declaredUninit, out);
-                out.append("\n");
+                appendStmtSep(out);
             }
-            out.append("}");
+            if (!hooked) {
+                // Empty (or hookless) body: keep an abort/limit check per iteration
+                // so `for(;;){}` / `while(true);` stay interruptible.
+                alignLine(userLine(block), out);
+                out.append("LcJavaDaemon.Dbg.checkAbort(").append(userLine(block)).append("); ");
+            }
+            out.append(" }");
+        }
+
+        /**
+         * javac's parse() reports one overlapping JCVariableDecl per declared
+         * variable for a multi-declaration statement ("int a, b;"), all sharing
+         * the same start position. Emit the step hook only for the widest span
+         * (the first variable, whose tree covers the whole declaration) and skip
+         * the shadowed duplicates.
+         */
+        private boolean isShadowedMultiDecl(StatementTree stmt, BlockTree block) {
+            if (!(stmt instanceof VariableTree)) return false;
+            if (block == null) return false; // top-level call: no siblings to check
+            long start = sp.getStartPosition(cu, stmt);
+            long end = sp.getEndPosition(cu, stmt);
+            for (StatementTree other : block.getStatements()) {
+                if (other == stmt || !(other instanceof VariableTree)) continue;
+                long oStart = sp.getStartPosition(cu, other);
+                long oEnd = sp.getEndPosition(cu, other);
+                if (oStart == start && oEnd > end) {
+                    return true; // a wider declaration tree at the same position exists
+                }
+            }
+            return false;
         }
 
         private void rewriteAsBlock(StatementTree stmt, String fn, List<String> vars, StringBuilder out) {
@@ -672,7 +1074,11 @@ public class LcJavaDaemon {
                 rewriteBlock((BlockTree) stmt, fn, vars, out);
             } else {
                 out.append("{ ");
-                if (!(stmt instanceof EmptyStatementTree) && !(stmt instanceof ClassTree)) {
+                if (stmt instanceof EmptyStatementTree || stmt instanceof ClassTree) {
+                    // Empty loop body: keep an abort/limit check per iteration.
+                    alignLine(userLine(stmt), out);
+                    out.append("LcJavaDaemon.Dbg.checkAbort(").append(userLine(stmt)).append("); ");
+                } else {
                     emitStep(userLine(stmt), fn, vars, out);
                 }
                 rewriteStatement(stmt, fn, new ArrayList<>(vars), new HashSet<>(), out);
@@ -801,7 +1207,7 @@ public class LcJavaDaemon {
                                     emitStep(userLine(cs), fn, caseVars, out);
                                 }
                                 rewriteStatement(cs, fn, caseVars, caseUninit, out);
-                                out.append("\n");
+                                appendStmtSep(out);
                             }
                         }
                     }
@@ -810,7 +1216,22 @@ public class LcJavaDaemon {
             } else {
                 int s0 = (int) sp.getStartPosition(cu, stmt);
                 int s1 = (int) sp.getEndPosition(cu, stmt);
-                out.append(src, s0, s1);
+                if (stmt instanceof ExpressionStatementTree) {
+                    ExpressionTree expr = ((ExpressionStatementTree) stmt).getExpression();
+                    if (expr instanceof MethodInvocationTree && isExitCall((MethodInvocationTree) expr)) {
+                        MethodInvocationTree invoke = (MethodInvocationTree) expr;
+                        List<? extends ExpressionTree> args = invoke.getArguments();
+                        String argText = args.isEmpty() ? "0"
+                            : src.substring(
+                                (int) sp.getStartPosition(cu, args.get(0)),
+                                (int) sp.getEndPosition(cu, args.get(0)));
+                        out.append("LcJavaDaemon.Dbg.userExit(").append(argText).append(");");
+                    } else {
+                        out.append(src, s0, s1);
+                    }
+                } else {
+                    out.append(src, s0, s1);
+                }
                 if (stmt instanceof VariableTree) {
                     VariableTree vt = (VariableTree) stmt;
                     String name = vt.getName().toString();
@@ -833,6 +1254,29 @@ public class LcJavaDaemon {
                     }
                 }
             }
+        }
+
+        /** True when this expression is a call to System.exit / Runtime.exit / halt. */
+        private boolean isExitCall(MethodInvocationTree invoke) {
+            ExpressionTree meth = invoke.getMethodSelect();
+            if (!(meth instanceof MemberSelectTree)) return false;
+            String name = ((MemberSelectTree) meth).getIdentifier().toString();
+            if (!"exit".equals(name) && !"halt".equals(name)) return false;
+            ExpressionTree selected = ((MemberSelectTree) meth).getExpression();
+            String selectedText = src.substring(
+                (int) Math.max(0, sp.getStartPosition(cu, selected)),
+                (int) sp.getEndPosition(cu, selected)).trim();
+            return selectedText.equals("System") || selectedText.equals("Runtime.getRuntime()");
+        }
+
+        /** Append a statement separator unless the emitted text already ends one. */
+        private void appendStmtSep(StringBuilder out) {
+            int n = out.length();
+            if (n > 0) {
+                char c = out.charAt(n - 1);
+                if (c == ';' || c == '}') return;
+            }
+            out.append(';');
         }
 
         private static void addUnique(List<String> list, String name) {
@@ -1525,6 +1969,9 @@ public class LcJavaDaemon {
                         v = String.valueOf(v) + String.valueOf(r);
                     } else if (isFloat(v) || isFloat(r)) {
                         v = toDouble(v) + toDouble(r);
+                    } else if (v instanceof Integer && r instanceof Integer) {
+                        // Java int arithmetic wraps silently and stays int.
+                        v = (int) (toLong(v) + toLong(r));
                     } else {
                         v = narrowLong(toLong(v) + toLong(r));
                     }
@@ -1532,6 +1979,8 @@ public class LcJavaDaemon {
                     Object r = parseMul();
                     if (isFloat(v) || isFloat(r)) {
                         v = toDouble(v) - toDouble(r);
+                    } else if (v instanceof Integer && r instanceof Integer) {
+                        v = (int) (toLong(v) - toLong(r));
                     } else {
                         v = narrowLong(toLong(v) - toLong(r));
                     }
@@ -1546,7 +1995,13 @@ public class LcJavaDaemon {
             while (true) {
                 if (match("*")) {
                     Object r = parseUnary();
-                    v = (isFloat(v) || isFloat(r)) ? (toDouble(v) * toDouble(r)) : narrowLong(toLong(v) * toLong(r));
+                    if (isFloat(v) || isFloat(r)) {
+                        v = toDouble(v) * toDouble(r);
+                    } else if (v instanceof Integer && r instanceof Integer) {
+                        v = (int) (toLong(v) * toLong(r));
+                    } else {
+                        v = narrowLong(toLong(v) * toLong(r));
+                    }
                 } else if (match("/")) {
                     Object r = parseUnary();
                     v = (isFloat(v) || isFloat(r)) ? (toDouble(v) / toDouble(r)) : narrowLong(toLong(v) / toLong(r));

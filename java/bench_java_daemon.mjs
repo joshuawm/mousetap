@@ -290,7 +290,7 @@ javac -d /opt/lc-debug/java /mnt/lc-java/TreeNode.java /mnt/lc-java/ListNode.jav
 		assert.equal(r1Stop4.locals.i, 1);
 		assert.equal(r1Stop4.locals.need, 2);
 		assert.deepEqual(r1Stop4.locals.seen, { "2": 0 });
-		assert.equal(r1Stop4.stdout, "checking 0:2\nchecking 1:7\n");
+		assert.equal(r1Stop4.stdout, "checking 1:7\n"); // stdout is a delta per stopped event
 
 		// Eval map method call
 		await client.send({ cmd: "eval", expr: "seen.get(need)" });
