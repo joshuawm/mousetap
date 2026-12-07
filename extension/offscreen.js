@@ -44,6 +44,7 @@ function getSession(sessionId) {
 async function ensureAdapter(sessionId, { language, config }) {
   const s = getSession(sessionId);
   const mergedCfg = { ...DEFAULT_UNKERNEL_CONFIG, ...(config || {}) };
+  const langGroup = language === "c" || language === "cpp" ? "c_cpp" : language;
   const key =
     language === "javascript"
       ? "js"
@@ -51,9 +52,10 @@ async function ensureAdapter(sessionId, { language, config }) {
         ? "ts"
         : language === "go"
           ? `go:${mergedCfg.goWasmUrl}`
-          : `unkernel:${language}:${mergedCfg.sdkUrl}:${mergedCfg.distroUrl}`;
+          : `unkernel:${langGroup}:${mergedCfg.sdkUrl}:${mergedCfg.distroUrl}`;
 
   if (s.adapter && s.adapterKey === key && s.adapter.ready && s.adapter.sessionGen !== -1) {
+    s.adapter.setLanguage?.(language);
     s.adapter.sessionGen = s.gen;
     s.reusedStart = true;
     return s.adapter;

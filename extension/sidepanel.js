@@ -585,6 +585,7 @@ async function ensureAdapter() {
     isChromeExtension &&
     (state.language === "javascript" || state.language === "typescript");
 
+  const langGroup = state.language === "c" || state.language === "cpp" ? "c_cpp" : state.language;
   const key =
     state.language === "javascript"
       ? useCdp ? "js-cdp" : "js"
@@ -592,11 +593,12 @@ async function ensureAdapter() {
         ? useCdp ? "ts-cdp" : "ts"
         : state.language === "go"
           ? `go:${state.unkernelConfig.goWasmUrl}`
-          : `unkernel:${state.language}:${state.unkernelConfig.sdkUrl}:${state.unkernelConfig.distroUrl}`;
+          : `unkernel:${langGroup}:${state.unkernelConfig.sdkUrl}:${state.unkernelConfig.distroUrl}`;
 
   // Reuse a live adapter (keeps the resident unkernel daemon / Go runtime warm).
   // Rebind it to the current generation so its events for the new run are accepted.
   if (state.adapter && state.adapterKey === key && state.adapter.ready && state.adapter.sessionGen !== -1) {
+    state.adapter.setLanguage?.(state.language);
     state.adapter.sessionGen = state.sessionGen;
     state.reusedAdapterStart = true;
     return state.adapter;
@@ -937,9 +939,15 @@ function initUI() {
       ui.codeEditor.value = state.code;
     }
     // Switching adapters invalidates the old session's events and any boot
-    // still in flight for it.
+    // still in flight for it — except C <-> C++, which share one live VM.
     state.sessionGen++;
-    if (state.adapter) {
+    const nextLangGroup = state.language === "c" || state.language === "cpp" ? "c_cpp" : state.language;
+    const keepSharedAdapter =
+      state.adapter &&
+      state.adapter.ready &&
+      state.adapterKey &&
+      state.adapterKey.startsWith(`unkernel:${nextLangGroup}:`);
+    if (state.adapter && !keepSharedAdapter) {
       state.adapter.sessionGen = -1;
       const dying = state.adapter;
       state.adapter = null;

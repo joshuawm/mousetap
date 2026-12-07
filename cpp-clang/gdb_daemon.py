@@ -60,6 +60,8 @@ def _detect_language(argv: List[str]) -> str:
 
 _detect_language(sys.argv)
 
+_harness_c = None
+_harness_cpp = None
 if LANGUAGE == "rust":
     # harness_rust.py lives in rust/ (this daemon is shared from cpp-clang/).
     for _p in (
@@ -70,14 +72,21 @@ if LANGUAGE == "rust":
             sys.path.insert(0, _p)
             break
     import harness_rust as _harness_lang
-elif LANGUAGE == "c":
-    from harness_c import PREAMBLE, generate_harness, parse_test_case_lines
-
-    _harness_lang = None
 else:
-    from harness_cpp import PREAMBLE, generate_harness, parse_test_case_lines
-
+    import harness_cpp as _harness_cpp
+    try:
+        import harness_c as _harness_c
+    except ImportError:
+        _harness_c = None
     _harness_lang = None
+    if LANGUAGE == "c" and _harness_c is not None:
+        PREAMBLE = _harness_c.PREAMBLE
+        generate_harness = _harness_c.generate_harness
+        parse_test_case_lines = _harness_c.parse_test_case_lines
+    else:
+        PREAMBLE = _harness_cpp.PREAMBLE
+        generate_harness = _harness_cpp.generate_harness
+        parse_test_case_lines = _harness_cpp.parse_test_case_lines
 
 if LANGUAGE == "rust":
     from harness_rust import generate_harness as _rust_generate
@@ -1451,6 +1460,19 @@ class CppDebugDaemon:
             self._inferior_running = False
 
     def _run_session_inner(self, req: Dict[str, Any]) -> None:
+        global LANGUAGE, PREAMBLE, generate_harness, parse_test_case_lines
+        req_lang = (req.get("language") or "").strip().lower()
+        if LANGUAGE != "rust" and req_lang in ("c", "cpp"):
+            LANGUAGE = req_lang
+            if LANGUAGE == "c" and _harness_c is not None:
+                PREAMBLE = _harness_c.PREAMBLE
+                generate_harness = _harness_c.generate_harness
+                parse_test_case_lines = _harness_c.parse_test_case_lines
+            elif _harness_cpp is not None:
+                PREAMBLE = _harness_cpp.PREAMBLE
+                generate_harness = _harness_cpp.generate_harness
+                parse_test_case_lines = _harness_cpp.parse_test_case_lines
+
         meta_data = req.get("metaData")
         if isinstance(meta_data, str):
             meta = json.loads(meta_data)

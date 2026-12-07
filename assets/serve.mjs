@@ -29,25 +29,21 @@ const FILES = {
     path: path.join(ROOT, "lang-rust.erofs"),
     mime: "application/octet-stream",
   },
-  "/snap-python.kwsnap.gz": {
-    path: path.join(ROOT, "snap-python.kwsnap.gz"),
-    mime: "application/gzip",
+  "/snap-python.kwsnap.dr": {
+    path: path.join(ROOT, "snap-python.kwsnap.dr"),
+    mime: "application/octet-stream",
   },
-  "/snap-java.kwsnap.gz": {
-    path: path.join(ROOT, "snap-java.kwsnap.gz"),
-    mime: "application/gzip",
+  "/snap-java.kwsnap.dr": {
+    path: path.join(ROOT, "snap-java.kwsnap.dr"),
+    mime: "application/octet-stream",
   },
-  "/snap-c.kwsnap.gz": {
-    path: path.join(ROOT, "snap-c.kwsnap.gz"),
-    mime: "application/gzip",
+  "/snap-cpp.kwsnap.dr": {
+    path: path.join(ROOT, "snap-cpp.kwsnap.dr"),
+    mime: "application/octet-stream",
   },
-  "/snap-cpp.kwsnap.gz": {
-    path: path.join(ROOT, "snap-cpp.kwsnap.gz"),
-    mime: "application/gzip",
-  },
-  "/snap-rust.kwsnap.gz": {
-    path: path.join(ROOT, "snap-rust.kwsnap.gz"),
-    mime: "application/gzip",
+  "/snap-rust.kwsnap.dr": {
+    path: path.join(ROOT, "snap-rust.kwsnap.dr"),
+    mime: "application/octet-stream",
   },
   "/go_dbg.wasm": {
     path: path.join(ROOT, "../go/go_dbg.wasm"),

@@ -7,7 +7,7 @@
 // Python/JVM startup, and GDB initialization.
 //
 // Usage:
-//   node --experimental-wasm-jspi scripts/build_snapshots.mjs [python java c cpp rust]
+//   node --experimental-wasm-jspi scripts/build_snapshots.mjs [python java cpp rust]
 
 import fs from "node:fs";
 import path from "node:path";
@@ -24,15 +24,15 @@ const KERNEL_WASM = fs.existsSync(path.join(ROOT, "extension/vendor/unkernel/unk
 const TARGETS = {
   python: {
     distro: path.join(ASSETS, "base-thin.erofs"),
-    memoryMiB: 64,
+    memoryMiB: 48,
     daemonCmd: "python3 -u /opt/lc-debug/dbg_daemon.py",
     wasi: false,
     warmup: null,
   },
   java: {
     distro: path.join(ASSETS, "lang-java.erofs"),
-    memoryMiB: 192,
-    daemonCmd: "java -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/java LcJavaDaemon",
+    memoryMiB: 128,
+    daemonCmd: "java -Xmx48m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/java LcJavaDaemon",
     wasi: false,
     // Run one tiny compile+exec so jdk.compiler (javac) and AST instrumentor
     // classes are loaded and C1-JITted before the snapshot is taken.
@@ -48,23 +48,17 @@ const TARGETS = {
       breakpoints: [],
     },
   },
-  c: {
-    distro: path.join(ASSETS, "lang-cpp.erofs"),
-    memoryMiB: 128,
-    daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang c",
-    wasi: true,
-    warmup: null,
-  },
+  // Shared snapshot for both C and C++ (gdb_daemon.py switches dynamically via start.language).
   cpp: {
     distro: path.join(ASSETS, "lang-cpp.erofs"),
-    memoryMiB: 128,
+    memoryMiB: 96,
     daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py",
     wasi: true,
     warmup: null,
   },
   rust: {
     distro: path.join(ASSETS, "lang-rust.erofs"),
-    memoryMiB: 128,
+    memoryMiB: 96,
     daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang rust",
     wasi: true,
     warmup: null,
@@ -99,7 +93,7 @@ async function buildOne(lang) {
     return;
   }
 
-  const outPath = path.join(ASSETS, `snap-${lang}.kwsnap.gz`);
+  const outPath = path.join(ASSETS, `snap-${lang}.kwsnap.dr`);
   const t0 = performance.now();
   console.log(`\n==> [${lang}] Booting ${path.basename(spec.distro)} (${spec.memoryMiB} MiB)...`);
 
@@ -157,19 +151,19 @@ async function buildOne(lang) {
   }
 
   const raw = encodeSnapshot(snap);
-  const gz = zlib.gzipSync(raw, { level: 1 });
-  fs.writeFileSync(`${outPath}.tmp`, gz);
+  // deflate-raw level 9 is both smaller and ~20% faster to inflate than gzip-1
+  // (fewer Huffman symbols + no CRC32 pass; native DecompressionStream("deflate-raw")).
+  const compressed = zlib.deflateRawSync(raw, { level: 9 });
+  fs.writeFileSync(`${outPath}.tmp`, compressed);
   fs.renameSync(`${outPath}.tmp`, outPath);
 
   console.log(
-    `    [${lang}] wrote ${path.basename(outPath)}: ${(gz.byteLength / 1e6).toFixed(2)} MB gz (${(raw.byteLength / 1e6).toFixed(2)} MB raw)`
+    `    [${lang}] wrote ${path.basename(outPath)}: ${(compressed.byteLength / 1e6).toFixed(2)} MB dr (${(raw.byteLength / 1e6).toFixed(2)} MB raw)`
   );
 
-  // Quick round-trip restore verification in Node (with stamp cleared on distro).
+  // Quick round-trip decode verification.
   const tr0 = performance.now();
-  const decoded = decodeSnapshot(zlib.gunzipSync(gz));
-  // For Node verify, restore against the same distro file (strip stamp on FileDisk match check? No:
-  // Node FileDisk has a stamp, while browser Blob has none — so we just verify decode + ttys here).
+  const decoded = decodeSnapshot(zlib.inflateRawSync(compressed));
   if (!decoded.ttys?.length) throw new Error(`[${lang}] decoded snapshot missing ttys`);
   console.log(
     `    [${lang}] verified decode in ${(performance.now() - tr0).toFixed(0)} ms (tty=${decoded.ttys[0].id.slice(0, 8)}...)`

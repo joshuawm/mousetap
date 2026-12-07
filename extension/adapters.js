@@ -158,11 +158,10 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   javaDistroUrl: "./vendor/unkernel/lang-java.erofs",
   cppDistroUrl: "./vendor/unkernel/lang-cpp.erofs",
   rustDistroUrl: "./vendor/unkernel/lang-rust.erofs",
-  pythonSnapshotUrl: "./vendor/unkernel/snap-python.kwsnap.gz",
-  javaSnapshotUrl: "./vendor/unkernel/snap-java.kwsnap.gz",
-  cSnapshotUrl: "./vendor/unkernel/snap-c.kwsnap.gz",
-  cppSnapshotUrl: "./vendor/unkernel/snap-cpp.kwsnap.gz",
-  rustSnapshotUrl: "./vendor/unkernel/snap-rust.kwsnap.gz",
+  pythonSnapshotUrl: "./vendor/unkernel/snap-python.kwsnap.dr",
+  javaSnapshotUrl: "./vendor/unkernel/snap-java.kwsnap.dr",
+  cppSnapshotUrl: "./vendor/unkernel/snap-cpp.kwsnap.dr",
+  rustSnapshotUrl: "./vendor/unkernel/snap-rust.kwsnap.dr",
   goWasmUrl: new URL("./vendor/go/go_dbg.wasm", import.meta.url).href,
   wispUrl: "", // optional Wisp WebSocket proxy for guest networking
   pythonDaemonPath: "/opt/lc-debug/dbg_daemon.py",
@@ -170,10 +169,22 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   rustDaemonPath: "/opt/lc-debug/gdb_daemon.py",
 };
 
-// Module-level cache of compiled unkernel.wasm and in-memory bundled distro
-// images so switching languages never re-compiles the kernel or re-reads EROFS.
+// Module-level cache of compiled unkernel.wasm, SDK module, and in-memory
+// bundled distro images so switching languages never re-compiles the kernel
+// or re-reads EROFS.
 const compiledKernelCache = new Map();
+const sdkModuleCache = new Map();
 const memoryDistroCache = new Map();
+
+function loadSdkModule(sdkUrl) {
+  let p = sdkModuleCache.get(sdkUrl);
+  if (!p) {
+    p = import(/* @vite-ignore */ sdkUrl);
+    p.catch(() => sdkModuleCache.delete(sdkUrl));
+    sdkModuleCache.set(sdkUrl, p);
+  }
+  return p;
+}
 
 function createMemoryBlockDevice(bytes, name) {
   return {
@@ -220,10 +231,12 @@ async function loadCompiledKernel(kernelUrl) {
   return p;
 }
 
-// Warm-compile unkernel.wasm in the background when running inside the
-// extension (zero guest RAM, shaves ~250-350 ms off the first unkernel run).
+// Warm-compile unkernel.wasm and pre-import the browser SDK in the background
+// when running inside the extension (zero guest RAM, shaves ~350-500 ms off
+// the first unkernel run).
 if (typeof globalThis.location === "object" && globalThis.location?.protocol === "chrome-extension:") {
   void loadCompiledKernel(DEFAULT_UNKERNEL_CONFIG.kernelUrl).catch(() => {});
+  void loadSdkModule(DEFAULT_UNKERNEL_CONFIG.sdkUrl).catch(() => {});
 }
 
 export class UnkernelAdapter extends DebugAdapter {
@@ -244,6 +257,10 @@ export class UnkernelAdapter extends DebugAdapter {
     super(onEvent);
     this.#language = language;
     this.#config = { ...DEFAULT_UNKERNEL_CONFIG, ...config };
+  }
+
+  setLanguage(language) {
+    if (language) this.#language = language;
   }
 
   async init() {
@@ -269,7 +286,7 @@ export class UnkernelAdapter extends DebugAdapter {
     this.emit({ event: "status", message: "Loading unkernel browser SDK..." });
     let sdk;
     try {
-      sdk = await import(/* @vite-ignore */ sdkUrl);
+      sdk = await loadSdkModule(sdkUrl);
     } catch (err) {
       const msg = `Failed to import unkernel SDK from '${sdkUrl}': ${err.message}`;
       this.emit({ event: "error", message: msg });
@@ -295,13 +312,11 @@ export class UnkernelAdapter extends DebugAdapter {
     const snapshotUrl =
       this.#language === "java"
         ? this.#config.javaSnapshotUrl
-        : this.#language === "cpp"
+        : this.#language === "cpp" || this.#language === "c"
           ? this.#config.cppSnapshotUrl
-          : this.#language === "c"
-            ? this.#config.cSnapshotUrl
-            : this.#language === "rust"
-              ? this.#config.rustSnapshotUrl
-              : this.#config.pythonSnapshotUrl;
+          : this.#language === "rust"
+            ? this.#config.rustSnapshotUrl
+            : this.#config.pythonSnapshotUrl;
 
     const [compiledKernel, preparedDistro, snapshot] = await Promise.all([
       kernelUrl ? loadCompiledKernel(kernelUrl) : Promise.resolve(null),
@@ -424,9 +439,12 @@ export class UnkernelAdapter extends DebugAdapter {
     if (memoryDistroCache.has(url)) {
       return memoryDistroCache.get(url);
     }
-    const head = await this.#requireAsset(`${this.#language} distro image`, url);
-    if ((head.headers.get("accept-ranges") || "").toLowerCase().includes("bytes")) {
-      return url;
+    const isBundledRelative = typeof url === "string" && (url.startsWith("./") || url.startsWith("chrome-extension://"));
+    if (!isBundledRelative) {
+      const head = await this.#requireAsset(`${this.#language} distro image`, url);
+      if ((head.headers.get("accept-ranges") || "").toLowerCase().includes("bytes")) {
+        return url;
+      }
     }
 
     this.emit({ event: "status", message: `Loading bundled ${this.#language} distro image...` });
@@ -474,9 +492,10 @@ export class UnkernelAdapter extends DebugAdapter {
       const resp = await fetch(url);
       if (!resp.ok) return null;
       let bytes;
-      if (url.endsWith(".gz")) {
+      if (url.endsWith(".dr") || url.endsWith(".gz")) {
         if (typeof DecompressionStream !== "function" || !resp.body) return null;
-        const ds = new DecompressionStream("gzip");
+        const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
+        const ds = new DecompressionStream(fmt);
         bytes = new Uint8Array(await new Response(resp.body.pipeThrough(ds)).arrayBuffer());
       } else {
         bytes = new Uint8Array(await resp.arrayBuffer());
@@ -493,7 +512,11 @@ export class UnkernelAdapter extends DebugAdapter {
       this.emit({ event: "error", message: "unkernel daemon is not running." });
       return;
     }
-    const line = JSON.stringify(cmdObj) + "\n";
+    const payload =
+      cmdObj && cmdObj.cmd === "start" && (this.#language === "c" || this.#language === "cpp")
+        ? { ...cmdObj, language: this.#language }
+        : cmdObj;
+    const line = JSON.stringify(payload) + "\n";
     if (this.#tty) {
       await this.#tty.write(line);
     } else {
