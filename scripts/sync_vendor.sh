@@ -118,6 +118,13 @@ for image in base-thin.erofs lang-java.erofs lang-cpp.erofs lang-rust.erofs; do
   fi
 done
 
+for snap in snap-python.kwsnap.gz snap-java.kwsnap.gz snap-c.kwsnap.gz snap-cpp.kwsnap.gz snap-rust.kwsnap.gz; do
+  if [[ -f "$ROOT/assets/$snap" ]]; then
+    echo "==> Copying $snap into the extension"
+    cp "$ROOT/assets/$snap" "$VENDOR/unkernel/$snap"
+  fi
+done
+
 chmod a+r "$VENDOR/unkernel"/* "$VENDOR/go"/* 2>/dev/null || true
 
 echo "==> vendor/ contents:"

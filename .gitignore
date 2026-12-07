@@ -1,6 +1,7 @@
 # Generated disk images, bundles, build dirs, and logs
 *.ext4
 *.erofs
+*.kwsnap*
 *.tar
 *.log
 *.wasm

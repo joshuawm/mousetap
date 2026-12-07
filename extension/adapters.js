@@ -158,6 +158,11 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   javaDistroUrl: "./vendor/unkernel/lang-java.erofs",
   cppDistroUrl: "./vendor/unkernel/lang-cpp.erofs",
   rustDistroUrl: "./vendor/unkernel/lang-rust.erofs",
+  pythonSnapshotUrl: "./vendor/unkernel/snap-python.kwsnap.gz",
+  javaSnapshotUrl: "./vendor/unkernel/snap-java.kwsnap.gz",
+  cSnapshotUrl: "./vendor/unkernel/snap-c.kwsnap.gz",
+  cppSnapshotUrl: "./vendor/unkernel/snap-cpp.kwsnap.gz",
+  rustSnapshotUrl: "./vendor/unkernel/snap-rust.kwsnap.gz",
   goWasmUrl: new URL("./vendor/go/go_dbg.wasm", import.meta.url).href,
   wispUrl: "", // optional Wisp WebSocket proxy for guest networking
   pythonDaemonPath: "/opt/lc-debug/dbg_daemon.py",
@@ -165,12 +170,63 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   rustDaemonPath: "/opt/lc-debug/gdb_daemon.py",
 };
 
+// Module-level cache of compiled unkernel.wasm and in-memory bundled distro
+// images so switching languages never re-compiles the kernel or re-reads EROFS.
+const compiledKernelCache = new Map();
+const memoryDistroCache = new Map();
+
+function createMemoryBlockDevice(bytes, name) {
+  return {
+    size: bytes.byteLength,
+    readOnly: true,
+    flags: 1, // F_RO
+    read(off, views) {
+      let pos = off;
+      for (const v of views) {
+        v.set(bytes.subarray(pos, pos + v.byteLength));
+        pos += v.byteLength;
+      }
+    },
+    write() {
+      throw new Error(`${name} is read-only`);
+    },
+    snapshotState() {
+      return { name, identity: `mem size=${bytes.byteLength}`, gen: 0 };
+    },
+  };
+}
+
+async function loadCompiledKernel(kernelUrl) {
+  if (!kernelUrl) return null;
+  let p = compiledKernelCache.get(kernelUrl);
+  if (!p) {
+    p = (async () => {
+      const resp = await fetch(kernelUrl);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} fetching kernel WASM at '${kernelUrl}'`);
+      }
+      if (typeof WebAssembly.compileStreaming === "function") {
+        try {
+          return await WebAssembly.compileStreaming(resp.clone());
+        } catch {
+          // Fall through to arrayBuffer compile if MIME type is not application/wasm
+        }
+      }
+      return await WebAssembly.compile(await resp.arrayBuffer());
+    })();
+    p.catch(() => compiledKernelCache.delete(kernelUrl));
+    compiledKernelCache.set(kernelUrl, p);
+  }
+  return p;
+}
+
 export class UnkernelAdapter extends DebugAdapter {
   #config;
   #language;
   #vm = null;
   #wasiServer = null;
   #proc = null;
+  #tty = null;
   #writer = null;
   #reader = null;
   #encoder = new TextEncoder();
@@ -230,10 +286,23 @@ export class UnkernelAdapter extends DebugAdapter {
     }
 
     this.emit({ event: "status", message: "Checking bundled unkernel assets..." });
-    if (kernelUrl) await this.#requireAsset("kernel WASM", kernelUrl);
-    const preparedDistro = await this.#prepareDistroAsset(effectiveDistro);
+    const snapshotUrl =
+      this.#language === "java"
+        ? this.#config.javaSnapshotUrl
+        : this.#language === "cpp"
+          ? this.#config.cppSnapshotUrl
+          : this.#language === "c"
+            ? this.#config.cSnapshotUrl
+            : this.#language === "rust"
+              ? this.#config.rustSnapshotUrl
+              : this.#config.pythonSnapshotUrl;
 
-    this.emit({ event: "status", message: "Booting Linux 7.3 WASM kernel..." });
+    const [compiledKernel, preparedDistro, snapshot] = await Promise.all([
+      kernelUrl ? loadCompiledKernel(kernelUrl) : Promise.resolve(null),
+      this.#prepareDistroAsset(sdk, effectiveDistro),
+      this.#loadSnapshot(sdk, snapshotUrl),
+    ]);
+
     const kernelOpts = {
       distro: preparedDistro,
       onProgress: (p) => {
@@ -241,13 +310,57 @@ export class UnkernelAdapter extends DebugAdapter {
         this.emit({ event: "status", message: label });
       },
     };
-    if (kernelUrl) kernelOpts.kernel = kernelUrl;
+    if (compiledKernel) kernelOpts.kernel = compiledKernel;
+    else if (kernelUrl) kernelOpts.kernel = kernelUrl;
     if (wispUrl && typeof sdk.wispBackend === "function") {
       kernelOpts.net = sdk.wispBackend(wispUrl);
     }
 
+    const needsWasi = this.#language === "cpp" || this.#language === "c" || this.#language === "rust";
+
+    // Fast path: restore pre-warmed VM snapshot with resident daemon already running.
+    if (snapshot && snapshot.ttys?.length > 0) {
+      try {
+        this.emit({ event: "status", message: `Restoring ${this.#language} snapshot...` });
+        let restoreDistro = preparedDistro;
+        if (snapshot.disks?.[0]) {
+          const distroDisk =
+            typeof preparedDistro === "string" && typeof sdk.openDistroDisk === "function"
+              ? await sdk.openDistroDisk(preparedDistro)
+              : preparedDistro;
+          const diskState = distroDisk?.snapshotState?.();
+          if (diskState && diskState.identity === snapshot.disks[0].identity) {
+            // Content identity (erofs size + uuid + label + 64 KiB head hash)
+            // matches exactly; align host-specific URL/mtime stamp so restore
+            // accepts the same image served from memory/blob:/http:.
+            snapshot.disks[0].stamp = diskState.stamp;
+          }
+          restoreDistro = distroDisk;
+        }
+        this.#vm = await sdk.createKernel({ ...kernelOpts, distro: restoreDistro, restore: snapshot });
+        if (needsWasi && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
+          this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock);
+        }
+        this.#tty = await this.#vm.attach(snapshot.ttys[0].id);
+        this.#reader = this.#tty.output.getReader();
+        this.ready = true;
+        this.emit({ event: "ready" });
+        this.#startReadLoop();
+        return;
+      } catch (err) {
+        console.warn(`[lc-debug] snapshot restore failed for ${this.#language}, falling back to cold boot:`, err);
+        try { this.#wasiServer?.close?.(); } catch {}
+        this.#wasiServer = null;
+        try { this.#vm?.kill?.(); } catch {}
+        this.#vm = null;
+        this.#tty = null;
+        this.#reader = null;
+      }
+    }
+
+    this.emit({ event: "status", message: "Booting Linux 7.3 WASM kernel..." });
     this.#vm = await sdk.createKernel(kernelOpts);
-    if ((this.#language === "cpp" || this.#language === "c" || this.#language === "rust") && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
+    if (needsWasi && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
       this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock);
     }
 
@@ -301,16 +414,19 @@ export class UnkernelAdapter extends DebugAdapter {
     return response;
   }
 
-  async #prepareDistroAsset(url) {
+  async #prepareDistroAsset(sdk, url) {
+    if (memoryDistroCache.has(url)) {
+      return memoryDistroCache.get(url);
+    }
     const head = await this.#requireAsset(`${this.#language} distro image`, url);
     if ((head.headers.get("accept-ranges") || "").toLowerCase().includes("bytes")) {
       return url;
     }
 
-    this.emit({ event: "status", message: `Preparing bundled ${this.#language} distro image...` });
+    this.emit({ event: "status", message: `Loading bundled ${this.#language} distro image...` });
     let response;
     try {
-      response = await fetch(url, { cache: "no-store" });
+      response = await fetch(url);
     } catch (err) {
       const msg = `Failed to read bundled ${this.#language} distro image from '${url}': ${err.message}`;
       this.emit({ event: "error", message: msg });
@@ -320,6 +436,14 @@ export class UnkernelAdapter extends DebugAdapter {
       const msg = `Failed to read bundled ${this.#language} distro image from '${url}' (HTTP ${response.status}).`;
       this.emit({ event: "error", message: msg });
       throw new Error(msg);
+    }
+
+    if (sdk?.DistroDisk && typeof sdk.DistroDisk.open === "function") {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const memDev = createMemoryBlockDevice(bytes, url);
+      const distroDisk = await sdk.DistroDisk.open(memDev, { name: url });
+      memoryDistroCache.set(url, distroDisk);
+      return distroDisk;
     }
 
     const objectUrl = URL.createObjectURL(await response.blob());
@@ -338,13 +462,37 @@ export class UnkernelAdapter extends DebugAdapter {
     return objectUrl;
   }
 
+  async #loadSnapshot(sdk, url) {
+    if (!url || typeof sdk.decodeSnapshot !== "function") return null;
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) return null;
+      let bytes;
+      if (url.endsWith(".gz")) {
+        if (typeof DecompressionStream !== "function" || !resp.body) return null;
+        const ds = new DecompressionStream("gzip");
+        bytes = new Uint8Array(await new Response(resp.body.pipeThrough(ds)).arrayBuffer());
+      } else {
+        bytes = new Uint8Array(await resp.arrayBuffer());
+      }
+      return sdk.decodeSnapshot(bytes);
+    } catch (err) {
+      console.warn(`[lc-debug] snapshot load skipped (${url}):`, err?.message || err);
+      return null;
+    }
+  }
+
   async send(cmdObj) {
-    if (!this.#writer) {
+    if (!this.#writer && !this.#tty) {
       this.emit({ event: "error", message: "unkernel daemon is not running." });
       return;
     }
     const line = JSON.stringify(cmdObj) + "\n";
-    await this.#writer.write(this.#encoder.encode(line));
+    if (this.#tty) {
+      await this.#tty.write(line);
+    } else {
+      await this.#writer.write(this.#encoder.encode(line));
+    }
   }
 
   async #startReadLoop() {
@@ -362,7 +510,10 @@ export class UnkernelAdapter extends DebugAdapter {
           if (!line) continue;
           try {
             const ev = JSON.parse(line);
-            if (ev.event === "ready") this.ready = true;
+            if (ev.event === "ready") {
+              if (this.ready) continue;
+              this.ready = true;
+            }
             this.emit(ev);
           } catch {
             this.emit({ event: "status", message: `[daemon] ${line}` });
@@ -400,6 +551,9 @@ export class UnkernelAdapter extends DebugAdapter {
       if (this.#writer) {
         await this.send({ cmd: "quit" });
         await this.#writer.close();
+      } else if (this.#tty) {
+        await this.send({ cmd: "quit" });
+        await this.#tty.close?.();
       }
     } catch {}
     try {
@@ -414,6 +568,7 @@ export class UnkernelAdapter extends DebugAdapter {
     } catch {}
     for (const url of this.#assetObjectUrls) URL.revokeObjectURL(url);
     this.#assetObjectUrls = [];
+    this.#tty = null;
     this.#writer = null;
     this.#reader = null;
     this.#proc = null;

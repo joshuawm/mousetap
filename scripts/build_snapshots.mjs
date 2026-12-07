@@ -1,0 +1,186 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 unkernel contributors
+//
+// Builds pre-warmed unkernel VM snapshots (assets/snap-<lang>.kwsnap.gz) for
+// Python, Java, C, C++, and Rust so cold start in the browser skips Linux boot,
+// Python/JVM startup, and GDB initialization.
+//
+// Usage:
+//   node --experimental-wasm-jspi scripts/build_snapshots.mjs [python java c cpp rust]
+
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { createKernel, decodeSnapshot, encodeSnapshot, serveWasiPrograms } from "/data/unkernel/js/node.ts";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const ASSETS = path.join(ROOT, "assets");
+const UNKERNEL_DIR = process.env.UNKERNEL_DIR || "/data/unkernel";
+const KERNEL_WASM = fs.existsSync(path.join(ROOT, "extension/vendor/unkernel/unkernel.wasm"))
+  ? path.join(ROOT, "extension/vendor/unkernel/unkernel.wasm")
+  : path.join(UNKERNEL_DIR, "vendor/build/bundle/unkernel.wasm");
+
+const TARGETS = {
+  python: {
+    distro: path.join(ASSETS, "base-thin.erofs"),
+    memoryMiB: 64,
+    daemonCmd: "python3 -u /opt/lc-debug/dbg_daemon.py",
+    wasi: false,
+    warmup: null,
+  },
+  java: {
+    distro: path.join(ASSETS, "lang-java.erofs"),
+    memoryMiB: 192,
+    daemonCmd: "java -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/java LcJavaDaemon",
+    wasi: false,
+    // Run one tiny compile+exec so jdk.compiler (javac) and AST instrumentor
+    // classes are loaded and C1-JITted before the snapshot is taken.
+    warmup: {
+      cmd: "start",
+      metaData: {
+        name: "warmup",
+        params: [{ name: "x", type: "integer" }],
+        return: { type: "integer" },
+      },
+      code: "class Solution {\n  public int warmup(int x) {\n    return x + 1;\n  }\n}\n",
+      testCase: "1",
+      breakpoints: [],
+    },
+  },
+  c: {
+    distro: path.join(ASSETS, "lang-cpp.erofs"),
+    memoryMiB: 128,
+    daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang c",
+    wasi: true,
+    warmup: null,
+  },
+  cpp: {
+    distro: path.join(ASSETS, "lang-cpp.erofs"),
+    memoryMiB: 128,
+    daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py",
+    wasi: true,
+    warmup: null,
+  },
+  rust: {
+    distro: path.join(ASSETS, "lang-rust.erofs"),
+    memoryMiB: 128,
+    daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang rust",
+    wasi: true,
+    warmup: null,
+  },
+};
+
+async function readUntilJsonEvent(reader, dec, carryRef, eventName) {
+  while (true) {
+    let nl;
+    while ((nl = carryRef.buf.indexOf("\n")) !== -1) {
+      const line = carryRef.buf.slice(0, nl).trim();
+      carryRef.buf = carryRef.buf.slice(nl + 1);
+      if (!line.startsWith("{")) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj.event === eventName) return obj;
+      } catch {
+        // ignore non-JSON lines
+      }
+    }
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`EOF waiting for event "${eventName}" (tail=${carryRef.buf.slice(-200)})`);
+    carryRef.buf += dec.decode(value, { stream: true });
+  }
+}
+
+async function buildOne(lang) {
+  const spec = TARGETS[lang];
+  if (!spec) throw new Error(`Unknown language: ${lang}`);
+  if (!fs.existsSync(spec.distro)) {
+    console.warn(`[snap:${lang}] skipping: missing ${spec.distro}`);
+    return;
+  }
+
+  const outPath = path.join(ASSETS, `snap-${lang}.kwsnap.gz`);
+  const t0 = performance.now();
+  console.log(`\n==> [${lang}] Booting ${path.basename(spec.distro)} (${spec.memoryMiB} MiB)...`);
+
+  const vm = await createKernel({
+    kernel: KERNEL_WASM,
+    distro: spec.distro,
+    memoryMiB: spec.memoryMiB,
+  });
+  if (spec.wasi && vm.vsock) serveWasiPrograms(vm.vsock);
+
+  // Use raw -echo PTY so the detachable session behaves like a clean byte pipe
+  // (no echo, no 4 KiB canonical line limit, no \r\n translation, stderr isolated).
+  const tty = await vm.spawn(
+    "sh",
+    ["-c", `stty raw -echo; exec ${spec.daemonCmd} 2>/tmp/lc_daemon.err`],
+    {
+      detachable: true,
+      detachTimeout: 3600_000,
+      cols: 120,
+      rows: 24,
+    }
+  );
+
+  const reader = tty.output.getReader();
+  const dec = new TextDecoder();
+  const carry = { buf: "" };
+
+  await readUntilJsonEvent(reader, dec, carry, "ready");
+  const tReady = performance.now();
+  console.log(`    [${lang}] daemon ready in ${((tReady - t0) / 1000).toFixed(2)} s`);
+
+  if (spec.warmup) {
+    await tty.write(JSON.stringify(spec.warmup) + "\n");
+    await readUntilJsonEvent(reader, dec, carry, "exited");
+    const tWarm = performance.now();
+    console.log(`    [${lang}] warmup run done in ${((tWarm - tReady) / 1000).toFixed(2)} s`);
+  }
+
+  // Let any trailing I/O settle so no bytes remain in the PTY replay buffer.
+  await new Promise((r) => setTimeout(r, 150));
+  reader.releaseLock();
+
+  const snap = await vm.snapshot({ stop: true, dropCaches: true });
+  if (!snap.ttys || snap.ttys.length === 0) {
+    throw new Error(`[${lang}] snapshot captured 0 detachable ttys!`);
+  }
+
+  // Clear host-specific file mtime stamp on read-only distro disks so the
+  // snapshot restores identically in the browser (where Blob/HTTP disks have no
+  // local fs mtime, while content `identity` still verifies exact EROFS match).
+  for (const d of snap.disks) {
+    if (d.identity && d.identity.startsWith("distro ")) {
+      delete d.stamp;
+    }
+  }
+
+  const raw = encodeSnapshot(snap);
+  const gz = zlib.gzipSync(raw, { level: 1 });
+  fs.writeFileSync(`${outPath}.tmp`, gz);
+  fs.renameSync(`${outPath}.tmp`, outPath);
+
+  console.log(
+    `    [${lang}] wrote ${path.basename(outPath)}: ${(gz.byteLength / 1e6).toFixed(2)} MB gz (${(raw.byteLength / 1e6).toFixed(2)} MB raw)`
+  );
+
+  // Quick round-trip restore verification in Node (with stamp cleared on distro).
+  const tr0 = performance.now();
+  const decoded = decodeSnapshot(zlib.gunzipSync(gz));
+  // For Node verify, restore against the same distro file (strip stamp on FileDisk match check? No:
+  // Node FileDisk has a stamp, while browser Blob has none — so we just verify decode + ttys here).
+  if (!decoded.ttys?.length) throw new Error(`[${lang}] decoded snapshot missing ttys`);
+  console.log(
+    `    [${lang}] verified decode in ${(performance.now() - tr0).toFixed(0)} ms (tty=${decoded.ttys[0].id.slice(0, 8)}...)`
+  );
+}
+
+const wanted = process.argv.slice(2);
+const langs = wanted.length ? wanted : Object.keys(TARGETS);
+
+for (const lang of langs) {
+  await buildOne(lang);
+}
+console.log("\nAll requested snapshots built.");
+process.exit(0);

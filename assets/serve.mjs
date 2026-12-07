@@ -29,6 +29,26 @@ const FILES = {
     path: path.join(ROOT, "lang-rust.erofs"),
     mime: "application/octet-stream",
   },
+  "/snap-python.kwsnap.gz": {
+    path: path.join(ROOT, "snap-python.kwsnap.gz"),
+    mime: "application/gzip",
+  },
+  "/snap-java.kwsnap.gz": {
+    path: path.join(ROOT, "snap-java.kwsnap.gz"),
+    mime: "application/gzip",
+  },
+  "/snap-c.kwsnap.gz": {
+    path: path.join(ROOT, "snap-c.kwsnap.gz"),
+    mime: "application/gzip",
+  },
+  "/snap-cpp.kwsnap.gz": {
+    path: path.join(ROOT, "snap-cpp.kwsnap.gz"),
+    mime: "application/gzip",
+  },
+  "/snap-rust.kwsnap.gz": {
+    path: path.join(ROOT, "snap-rust.kwsnap.gz"),
+    mime: "application/gzip",
+  },
   "/go_dbg.wasm": {
     path: path.join(ROOT, "../go/go_dbg.wasm"),
     mime: "application/wasm",
