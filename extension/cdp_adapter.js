@@ -329,23 +329,25 @@ export class CdpJsAdapter {
     }
   }
 
-  cdpSend(method, params = {}) {
+  cdpSend(method, params = {}, { timeoutMs = 20000 } = {}) {
     return new Promise((resolve, reject) => {
       if (!this.attachedTargetId) {
         reject(new Error("chrome.debugger not attached"));
         return;
       }
       const id = this.msgId++;
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`CDP ${method} timed out`));
-      }, 20000);
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            this.pending.delete(id);
+            reject(new Error(`CDP ${method} timed out`));
+          }, timeoutMs)
+        : null;
       this.pending.set(id, { resolve, reject, timer });
       chrome.debugger.sendCommand({ targetId: this.attachedTargetId }, method, params, (res) => {
         const entry = this.pending.get(id);
         if (!entry) return;
         this.pending.delete(id);
-        clearTimeout(entry.timer);
+        if (entry.timer) clearTimeout(entry.timer);
         if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
         else resolve(res || {});
       });
@@ -591,7 +593,7 @@ export class CdpJsAdapter {
         expression: runnerSource() + `//# sourceURL=${RUNNER_URL}\n`,
         returnByValue: true,
         awaitPromise: true,
-      });
+      }, { timeoutMs: 0 });
       if (gen !== this.runGeneration || this.disposed) return;
       const value = res.result && res.result.value;
       if (value && value.__lcError) {

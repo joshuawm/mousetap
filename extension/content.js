@@ -35,6 +35,7 @@
     if (s === "typescript" || s === "ts") return "typescript";
     if (s === "golang" || s === "go") return "go";
     if (s === "java") return "java";
+    if (s === "rust" || s.includes("rust")) return "rust";
     return s;
   }
 
@@ -101,7 +102,7 @@
   }
 
   // Languages the side panel can select (sidepanel.html lang-select).
-  const KNOWN_LANGS = ["javascript", "typescript", "python", "go", "java", "cpp", "c"];
+  const KNOWN_LANGS = ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust"];
 
   function extractLanguageFromDom() {
     const selectors = [

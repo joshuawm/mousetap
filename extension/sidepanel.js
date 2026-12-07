@@ -137,6 +137,7 @@ const ui = {
   cfgWispUrl: $("cfg-wisp-url"),
   cfgPyDaemon: $("cfg-py-daemon"),
   cfgCppDaemon: $("cfg-cpp-daemon"),
+  cfgRustDaemon: $("cfg-rust-daemon"),
   cfgMetaData: $("cfg-metadata"),
   statusDot: $("status-dot"),
   problemBadge: $("problem-badge"),
@@ -226,6 +227,22 @@ function updateControls() {
           ? "BrowserGo (WASM)"
           : `unkernel (${state.language})`;
 }
+
+// Default Rust starter code (LeetCode's editor prelude is NOT part of the
+// user code: TreeNode/ListNode/`struct Solution;` live in the harness).
+const RUST_STARTER = `impl Solution {
+    pub fn two_sum(nums: Vec<i32>, target: i32) -> Vec<i32> {
+        let mut map: HashMap<i32, i32> = HashMap::new();
+        for (i, &num) in nums.iter().enumerate() {
+            let complement = target - num;
+            if let Some(&j) = map.get(&complement) {
+                return vec![j, i as i32];
+            }
+            map.insert(num, i as i32);
+        }
+        vec![]
+    }
+}`;
 
 // ============================================================================
 // Code Gutter & Breakpoints
@@ -894,7 +911,7 @@ async function syncFromLeetCode() {
       slug: res.slug,
       metaData: res.metaData,
       code: res.code,
-      language: ["javascript", "typescript", "python", "go", "java", "cpp", "c"].includes(res.language)
+      language: ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust"].includes(res.language)
         ? res.language
         : "python",
       testCase: res.testCase,
@@ -919,8 +936,9 @@ function hydrateSettingsInputs() {
   ui.cfgDistroUrl.value = state.unkernelConfig.distroUrl || "";
   ui.cfgKernelUrl.value = state.unkernelConfig.kernelUrl || "";
   ui.cfgWispUrl.value = state.unkernelConfig.wispUrl || "";
-  ui.cfgPyDaemon.value = state.unkernelConfig.pythonDaemonPath || "/mnt/lc/dbg_daemon.py";
-  ui.cfgCppDaemon.value = state.unkernelConfig.cppDaemonPath || "/mnt/lc/gdb_daemon.py";
+  ui.cfgPyDaemon.value = state.unkernelConfig.pythonDaemonPath || "/opt/lc-debug/dbg_daemon.py";
+  ui.cfgCppDaemon.value = state.unkernelConfig.cppDaemonPath || "/opt/lc-debug/gdb_daemon.py";
+  ui.cfgRustDaemon.value = state.unkernelConfig.rustDaemonPath || "/opt/lc-debug/gdb_daemon.py";
 }
 
 function initUI() {
@@ -950,6 +968,12 @@ function initUI() {
     // Engine selector only applies to JS/TS.
     const isJs = state.language === "javascript" || state.language === "typescript";
     ui.jsEngineSelect.style.display = isJs ? "inline-block" : "none";
+    // Rust starter: LeetCode's Rust shape (impl Solution only) when the
+    // buffer is empty or from another language's template.
+    if (state.language === "rust" && !state.code.trim().includes("impl Solution")) {
+      state.code = RUST_STARTER;
+      ui.codeEditor.value = state.code;
+    }
     // Switching adapters invalidates the old session's events and any boot
     // still in flight for it.
     state.sessionGen++;
@@ -1015,8 +1039,9 @@ function initUI() {
       distroUrl: ui.cfgDistroUrl.value.trim(),
       kernelUrl: ui.cfgKernelUrl.value.trim(),
       wispUrl: ui.cfgWispUrl.value.trim(),
-      pythonDaemonPath: ui.cfgPyDaemon.value.trim() || "/mnt/lc/dbg_daemon.py",
-      cppDaemonPath: ui.cfgCppDaemon.value.trim() || "/mnt/lc/gdb_daemon.py",
+      pythonDaemonPath: ui.cfgPyDaemon.value.trim() || "/opt/lc-debug/dbg_daemon.py",
+      cppDaemonPath: ui.cfgCppDaemon.value.trim() || "/opt/lc-debug/gdb_daemon.py",
+      rustDaemonPath: ui.cfgRustDaemon.value.trim() || "/opt/lc-debug/gdb_daemon.py",
     });
     try {
       const rawMeta = ui.cfgMetaData.value.trim();

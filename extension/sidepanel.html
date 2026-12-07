@@ -28,6 +28,7 @@
           <option value="java">Java (unkernel JVM)</option>
           <option value="cpp">C++ (unkernel GDB)</option>
           <option value="c">C (unkernel GDB)</option>
+          <option value="rust">Rust (unkernel GDB)</option>
         </select>
         <select id="js-engine-select" class="select" title="JavaScript debug engine (native V8 via chrome.debugger, or the pure-JS interpreter)" style="display:none">
           <option value="auto">JS Engine: Auto</option>
@@ -81,11 +82,15 @@
         </div>
         <div class="field">
           <label for="cfg-py-daemon">Python Daemon Path (in guest)</label>
-          <input id="cfg-py-daemon" type="text" value="/mnt/lc/dbg_daemon.py" />
+          <input id="cfg-py-daemon" type="text" value="/opt/lc-debug/dbg_daemon.py" />
         </div>
         <div class="field">
           <label for="cfg-cpp-daemon">C++ GDB Daemon Path (in guest)</label>
-          <input id="cfg-cpp-daemon" type="text" value="/mnt/lc/gdb_daemon.py" />
+          <input id="cfg-cpp-daemon" type="text" value="/opt/lc-debug/gdb_daemon.py" />
+        </div>
+        <div class="field">
+          <label for="cfg-rust-daemon">Rust GDB Daemon Path (in guest)</label>
+          <input id="cfg-rust-daemon" type="text" value="/opt/lc-debug/gdb_daemon.py" />
         </div>
         <div class="field full">
           <label for="cfg-metadata">Problem metaData JSON (auto-filled by LeetCode Sync)</label>

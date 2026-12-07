@@ -13,7 +13,8 @@
 #                               from $UNKERNEL_DIR/js/web/web-wasi-entry.ts),
 #                               plus the shared chunks rolldown emits for web.js
 #                               (load-*.js, net-tunnel-*.js, client-*.js,
-#                               vk-host-*.js, vk-shader-*.js).
+#                               vk-host-*.js, vk-shader-*.js), unkernel.wasm,
+#                               and available distro images from assets/.
 #
 # Usage: scripts/sync_vendor.sh [--build]   (run from the repository root or
 # anywhere; paths are resolved relative to this script)
@@ -96,6 +97,26 @@ sed -i 's|web-wasi-entry\.ts|web-wasi-entry.js|g' "$VENDOR/unkernel/web.js"
 echo "==> Bundling $UNKERNEL_DIR/js/web/web-wasi-entry.ts -> $VENDOR/unkernel/web-wasi-entry.js"
 (cd "$UNKERNEL_DIR" && "$ROLLODOWN" js/web/web-wasi-entry.ts --format esm \
   --file "$VENDOR/unkernel/web-wasi-entry.js" --platform browser)
+
+KERNEL_WASM="$UNKERNEL_DIR/vendor/build/bundle/unkernel.wasm"
+if [[ ! -f "$KERNEL_WASM" ]]; then
+  KERNEL_WASM="$UNKERNEL_DIR/web/kernel/unkernel.wasm"
+fi
+if [[ -f "$KERNEL_WASM" ]]; then
+  echo "==> Copying unkernel.wasm into the extension"
+  cp "$KERNEL_WASM" "$VENDOR/unkernel/unkernel.wasm"
+else
+  echo "warning: unkernel.wasm not found under $UNKERNEL_DIR; Python/Java/C/C++/Rust debugging will be unavailable" >&2
+fi
+
+for image in base-thin.erofs lang-java.erofs lang-cpp.erofs lang-rust.erofs; do
+  if [[ -f "$ROOT/assets/$image" ]]; then
+    echo "==> Copying $image into the extension"
+    cp "$ROOT/assets/$image" "$VENDOR/unkernel/$image"
+  else
+    echo "warning: assets/$image not found; its unkernel language runtime will be unavailable" >&2
+  fi
+done
 
 chmod a+r "$VENDOR/unkernel"/* "$VENDOR/go"/* 2>/dev/null || true
 

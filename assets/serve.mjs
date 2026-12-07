@@ -25,6 +25,10 @@ const FILES = {
     path: path.join(ROOT, "lang-cpp.erofs"),
     mime: "application/octet-stream",
   },
+  "/lang-rust.erofs": {
+    path: path.join(ROOT, "lang-rust.erofs"),
+    mime: "application/octet-stream",
+  },
   "/go_dbg.wasm": {
     path: path.join(ROOT, "../go/go_dbg.wasm"),
     mime: "application/wasm",

@@ -1883,7 +1883,9 @@ export class JsSteppingSession {
         error = this.#throwValueMessage(err.value);
       } else {
         error = err?.message || String(err);
-        if (process.env.LC_DBG_STACK) console.error("[stack]", err?.stack || String(err));
+        if (typeof process !== "undefined" && process?.env?.LC_DBG_STACK) {
+          console.error("[stack]", err?.stack || String(err));
+        }
       }
     }
 

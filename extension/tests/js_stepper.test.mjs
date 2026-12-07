@@ -82,6 +82,26 @@ async function runCode(code, opts = {}) {
 
 const rv = (r) => r.returnValue;
 
+// Browser builds do not define Node's `process` global. Syntax errors must
+// still emit an exited event instead of failing again in the error reporter.
+{
+  const savedProcess = globalThis.process;
+  globalThis.process = undefined;
+  try {
+    const r = await Promise.race([
+      runCode("function f() { return 1; }} */", { expectError: true }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("syntax-error session timed out")), 1000)),
+    ]);
+    assertOk(
+      "syntax error exits without Node process global",
+      Boolean(r.error) && !String(r.error).includes("process is not defined"),
+      `unexpected error: ${r.error}`
+    );
+  } finally {
+    globalThis.process = savedProcess;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 1. Array/Map/Set/String methods with user callbacks (async interception)
 // ---------------------------------------------------------------------------

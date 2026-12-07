@@ -169,7 +169,13 @@ def main():
             assert "nums" in vars_text and "target" in vars_text
             page.screenshot(path=str(SHOT_DIR / "01_twoSum_paused.png"))
 
-            # stepOver: line 5 -> line 6
+            # Regression: the runner's awaitPromise Runtime.evaluate remains
+            # pending while paused. It must not inherit the normal 20s command
+            # timeout, even when a user inspects variables before stepping.
+            page.wait_for_timeout(21000)
+            assert "Paused at" in page.locator("#status-msg").inner_text()
+
+            # stepOver after >20s paused: line 5 -> line 6
             t0 = time.time()
             page.locator("#btn-step-over").click()
             wait_paused_at(page, 6, timeout=10000)

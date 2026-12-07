@@ -98,6 +98,22 @@ public:
 };
 """
 
+RUST_INVERT_TREE = """use std::rc::Rc;
+use std::cell::RefCell;
+impl Solution {
+    pub fn invert_tree(root: Option<Rc<RefCell<TreeNode>>>) -> Option<Rc<RefCell<TreeNode>>> {
+        if let Some(node) = root.clone() {
+            let left = Self::invert_tree(node.borrow_mut().left.take());
+            let right = Self::invert_tree(node.borrow_mut().right.take());
+            let mut n = node.borrow_mut();
+            n.left = right;
+            n.right = left;
+        }
+        root
+    }
+}
+"""
+
 INVERT_TREE_META = '{"name":"invertTree","params":[{"name":"root","type":"TreeNode"}],"return":{"type":"TreeNode"}}'
 
 def wait_for_server(url, timeout=10.0):
@@ -367,6 +383,38 @@ def main():
             expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=15000)
             print(f"[cpp/unkernel+wasi] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
 
+            # =========================================================
+            # TEST 6b: REAL unkernel + rustc.wasm (WASI) + GDB Rust invertTree
+            # =========================================================
+            print("\n=== TEST 6b: REAL unkernel rustc.wasm + GDB Rust invertTree ===")
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            page.locator("#lang-select").select_option("rust")
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(RUST_INVERT_TREE)
+            page.locator("#btn-toggle-edit").click()
+            # Set BP on line 9 (n.left = right;); C++ BP on line 7 was already cleared in TEST 6
+            page.locator('#code-view .code-line[data-line="9"] .gutter').click()
+            t_rs0 = time.time()
+            page.locator("#btn-debug").click()
+            try:
+                page.wait_for_selector('#code-view .code-line.active-line[data-line="9"]', timeout=120000)
+            except Exception:
+                print("[debug/rust] status-msg:", page.locator("#status-msg").inner_text())
+                print("[debug/rust] result:", page.locator("#result-banner").inner_text())
+                print("[debug/rust] console_errors:", console_errors)
+                page.screenshot(path=str(SHOT_DIR / "06b_rust_error.png"))
+                raise
+            t_rs = (time.time() - t_rs0) * 1000
+            rs_vars = page.locator("#var-list").inner_text()
+            rs_svg = page.locator("#var-list svg").count()
+            print(f"[rust/unkernel+wasi] Cold boot + rustc.wasm compile + GDB hit BP line 9 in {t_rs:.0f} ms! SVG count={rs_svg}")
+            assert "left" in rs_vars and "right" in rs_vars, f"Expected Rust locals, got: {rs_vars}"
+            page.screenshot(path=str(SHOT_DIR / "06b_rust_unkernel_stopped.png"))
+            page.locator('#code-view .code-line[data-line="9"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=30000)
+            print(f"[rust/unkernel+wasi] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
             page.locator('.tab-btn[data-tab="variables"]').click()
 
             # =========================================================
@@ -417,7 +465,7 @@ def main():
             if console_errors:
                 print("[warn] Console errors:", console_errors)
                 raise AssertionError(f"Console errors during E2E: {console_errors}")
-            print("\nALL CHROMIUM E2E TESTS PASSED (JS, TS, Python, Go, Java, C++, JS class/callbacks, Stop)")
+            print("\nALL CHROMIUM E2E TESTS PASSED (JS, TS, Python, Go, Java, C++, Rust, JS class/callbacks, Stop)")
             ctx.close()
     finally:
         srv.terminate()

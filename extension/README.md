@@ -18,7 +18,7 @@ in a disposable `about:blank` tab (fallback: sandboxed extension page
 ~10x faster on hot loops than the interpreter.
 
 | Go | Go WASM debugger (`vendor/go/go_dbg.wasm` + `wasm_exec.js`) | `scripts/sync_vendor.sh` |
-| Python / Java / C++ / C | unkernel WASM Linux in the browser (`vendor/unkernel/web.js`) + guest daemons | `scripts/sync_vendor.sh`, asset server, distro images |
+| Python / Java / C++ / C | unkernel WASM Linux in the browser (`vendor/unkernel/web.js`) + guest daemons | `scripts/sync_vendor.sh` |
 
 ## Setup
 
@@ -35,7 +35,7 @@ TypeScript debugging work; everything else needs the vendored runtimes:
 
 ```sh
 # from the repository root; UNKERNEL_DIR defaults to /data/unkernel
-scripts/sync_vendor.sh                 # copies go/ files, bundles unkernel SDK
+scripts/sync_vendor.sh                 # copies Go + all available unkernel runtime assets
 scripts/sync_vendor.sh --build         # also (re)builds go/go_dbg.wasm via go/build.sh
 UNKERNEL_DIR=/path/to/unkernel scripts/sync_vendor.sh
 ```
@@ -55,23 +55,28 @@ What it produces:
   rewritten to the shipped `.js` file). Upstream's `pnpm build` produces
   `dist/web.mjs`, but it requires a Zig/WASI kernel build first
   (`kernel/build.sh`), so the extension bundles `js/web.ts` directly —
-  equivalent code, no kernel toolchain required.
+  equivalent code, no kernel toolchain required. The script also copies
+  `unkernel.wasm` from the unkernel checkout and any available
+  `assets/*.erofs` images into this directory, making the unpacked extension
+  self-contained. At runtime, bundled EROFS images are exposed through a
+  temporary `blob:` URL so unkernel can perform the byte-range reads that
+  `chrome-extension://` resources do not provide directly.
 
 The Go adapter is imported lazily (`adapters.js` `loadGoAdapter()`): without
 `vendor/`, JS/TS debugging still works and selecting Go shows an error
 explaining to run `sync_vendor.sh` instead of failing the whole side panel.
 The same applies to the unkernel SDK URL when Python/Java/C++ is selected.
 
-### 3. Asset server (Python / Java / C++ / C, and Go when the WASM is fetched by URL)
+### 3. Optional asset server
 
 ```sh
 node assets/serve.mjs    # port 8765; serves unkernel.wasm, *.erofs, go_dbg.wasm
 ```
 
-`serve.mjs` sends the CORS/CORP/Range headers the extension's COEP
-`require-corp` page requires. The unkernel kernel image comes from
-`$UNKERNEL_DIR/vendor/build/bundle/unkernel.wasm`; the distro images
-(`base-thin.erofs`, `lang-java.erofs`, `lang-cpp.erofs`) live in `assets/`.
+The default settings use assets bundled under `extension/vendor/`, so the
+server is not required after `scripts/sync_vendor.sh` succeeds. Use it when
+testing external asset URLs. `serve.mjs` sends the CORS/CORP/Range headers the
+extension's COEP `require-corp` page requires.
 
 ### 4. Runtime settings
 

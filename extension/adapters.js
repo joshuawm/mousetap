@@ -153,14 +153,16 @@ export class BrowserJsAdapter extends DebugAdapter {
 
 export const DEFAULT_UNKERNEL_CONFIG = {
   sdkUrl: "./vendor/unkernel/web.js",
-  kernelUrl: "http://127.0.0.1:8765/unkernel.wasm",
-  distroUrl: "http://127.0.0.1:8765/base-thin.erofs",
-  javaDistroUrl: "http://127.0.0.1:8765/lang-java.erofs",
-  cppDistroUrl: "http://127.0.0.1:8765/lang-cpp.erofs",
-  goWasmUrl: "http://127.0.0.1:8765/go_dbg.wasm",
+  kernelUrl: "./vendor/unkernel/unkernel.wasm",
+  distroUrl: "./vendor/unkernel/base-thin.erofs",
+  javaDistroUrl: "./vendor/unkernel/lang-java.erofs",
+  cppDistroUrl: "./vendor/unkernel/lang-cpp.erofs",
+  rustDistroUrl: "./vendor/unkernel/lang-rust.erofs",
+  goWasmUrl: new URL("./vendor/go/go_dbg.wasm", import.meta.url).href,
   wispUrl: "", // optional Wisp WebSocket proxy for guest networking
   pythonDaemonPath: "/opt/lc-debug/dbg_daemon.py",
   cppDaemonPath: "/opt/lc-debug/gdb_daemon.py",
+  rustDaemonPath: "/opt/lc-debug/gdb_daemon.py",
 };
 
 export class UnkernelAdapter extends DebugAdapter {
@@ -174,6 +176,7 @@ export class UnkernelAdapter extends DebugAdapter {
   #encoder = new TextEncoder();
   #decoder = new TextDecoder();
   #readLoopActive = false;
+  #assetObjectUrls = [];
 
   constructor(onEvent, { language = "python", config = {} } = {}) {
     super(onEvent);
@@ -182,13 +185,15 @@ export class UnkernelAdapter extends DebugAdapter {
   }
 
   async init() {
-    const { sdkUrl, kernelUrl, distroUrl, javaDistroUrl, cppDistroUrl, wispUrl, pythonDaemonPath, cppDaemonPath } = this.#config;
+    const { sdkUrl, kernelUrl, distroUrl, javaDistroUrl, cppDistroUrl, rustDistroUrl, wispUrl, pythonDaemonPath, cppDaemonPath, rustDaemonPath } = this.#config;
     const effectiveDistro =
       this.#language === "java"
         ? javaDistroUrl || distroUrl
         : this.#language === "cpp" || this.#language === "c"
           ? cppDistroUrl || distroUrl
-          : distroUrl;
+          : this.#language === "rust"
+            ? rustDistroUrl || distroUrl
+            : distroUrl;
 
     if (!sdkUrl || !effectiveDistro) {
       const msg =
@@ -224,9 +229,13 @@ export class UnkernelAdapter extends DebugAdapter {
       }
     }
 
+    this.emit({ event: "status", message: "Checking bundled unkernel assets..." });
+    if (kernelUrl) await this.#requireAsset("kernel WASM", kernelUrl);
+    const preparedDistro = await this.#prepareDistroAsset(effectiveDistro);
+
     this.emit({ event: "status", message: "Booting Linux 7.3 WASM kernel..." });
     const kernelOpts = {
-      distro: effectiveDistro,
+      distro: preparedDistro,
       onProgress: (p) => {
         const label = typeof p === "string" ? p : p?.phase || p?.message || "Booting unkernel...";
         this.emit({ event: "status", message: label });
@@ -238,7 +247,7 @@ export class UnkernelAdapter extends DebugAdapter {
     }
 
     this.#vm = await sdk.createKernel(kernelOpts);
-    if ((this.#language === "cpp" || this.#language === "c") && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
+    if ((this.#language === "cpp" || this.#language === "c" || this.#language === "rust") && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
       this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock);
     }
 
@@ -250,15 +259,78 @@ export class UnkernelAdapter extends DebugAdapter {
         { pty: false }
       );
     } else {
-      const daemonPath = this.#language === "cpp" || this.#language === "c" ? cppDaemonPath : pythonDaemonPath;
-      this.emit({ event: "status", message: `Spawning resident daemon: python3 -u ${daemonPath}` });
-      this.#proc = await this.#vm.spawn("python3", ["-u", daemonPath], { pty: false });
+      const isCpp = this.#language === "cpp" || this.#language === "c";
+      const isRust = this.#language === "rust";
+      // Rust: same gdb_daemon script, dispatched to its Rust branch via
+      // --lang rust (harness + rustc driver + rust_inspect.py init script).
+      const daemonPath = isCpp ? cppDaemonPath : isRust ? rustDaemonPath : pythonDaemonPath;
+      const daemonArgs = isRust ? ["--lang", "rust"] : [];
+      this.emit({ event: "status", message: `Spawning resident daemon: python3 -u ${daemonPath}${daemonArgs.length ? " " + daemonArgs.join(" ") : ""}` });
+      this.#proc = await this.#vm.spawn("python3", ["-u", daemonPath, ...daemonArgs], { pty: false });
     }
     this.#writer = this.#proc.stdin.getWriter();
     this.#reader = this.#proc.stdout.getReader();
 
     this.#startReadLoop();
     this.#drainStderr(this.#proc.stderr);
+  }
+
+  async #requireAsset(label, url) {
+    let response;
+    try {
+      response = await fetch(url, { method: "HEAD", cache: "no-store" });
+    } catch (err) {
+      const msg =
+        `Required unkernel ${label} is unavailable at '${url}': ${err.message}. ` +
+        "Run scripts/sync_vendor.sh and reload the extension, or configure a reachable asset URL in Settings.";
+      this.emit({ event: "error", message: msg });
+      throw new Error(msg);
+    }
+    if (!response.ok) {
+      const msg =
+        `Required unkernel ${label} is unavailable at '${url}' (HTTP ${response.status}). ` +
+        "Run scripts/sync_vendor.sh and reload the extension, or configure a reachable asset URL in Settings.";
+      this.emit({ event: "error", message: msg });
+      throw new Error(msg);
+    }
+    return response;
+  }
+
+  async #prepareDistroAsset(url) {
+    const head = await this.#requireAsset(`${this.#language} distro image`, url);
+    if ((head.headers.get("accept-ranges") || "").toLowerCase().includes("bytes")) {
+      return url;
+    }
+
+    this.emit({ event: "status", message: `Preparing bundled ${this.#language} distro image...` });
+    let response;
+    try {
+      response = await fetch(url, { cache: "no-store" });
+    } catch (err) {
+      const msg = `Failed to read bundled ${this.#language} distro image from '${url}': ${err.message}`;
+      this.emit({ event: "error", message: msg });
+      throw new Error(msg);
+    }
+    if (!response.ok) {
+      const msg = `Failed to read bundled ${this.#language} distro image from '${url}' (HTTP ${response.status}).`;
+      this.emit({ event: "error", message: msg });
+      throw new Error(msg);
+    }
+
+    const objectUrl = URL.createObjectURL(await response.blob());
+    try {
+      const rangeProbe = await fetch(objectUrl, { headers: { Range: "bytes=0-0" } });
+      const supportsRange = rangeProbe.status === 206 && rangeProbe.headers.has("content-range");
+      await rangeProbe.body?.cancel();
+      if (!supportsRange) throw new Error("browser blob URLs do not support byte ranges");
+    } catch (err) {
+      URL.revokeObjectURL(objectUrl);
+      const msg = `Bundled ${this.#language} distro image cannot provide Range reads: ${err.message}`;
+      this.emit({ event: "error", message: msg });
+      throw new Error(msg);
+    }
+    this.#assetObjectUrls.push(objectUrl);
+    return objectUrl;
   }
 
   async send(cmdObj) {
@@ -335,6 +407,8 @@ export class UnkernelAdapter extends DebugAdapter {
     try {
       if (this.#vm) this.#vm.kill();
     } catch {}
+    for (const url of this.#assetObjectUrls) URL.revokeObjectURL(url);
+    this.#assetObjectUrls = [];
     this.#writer = null;
     this.#reader = null;
     this.#proc = null;

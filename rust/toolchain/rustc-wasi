@@ -1,0 +1,79 @@
+#!/bin/sh
+# rustc-wasi: compile a Rust source file to an aarch64-musl debug binary inside
+# the lc-debug guest, using rustc.wasm (WASI rustc, LLVM backend, run on the
+# host wasm engine via serveWasiPrograms) + ld.lld (llvm.wasm multicall).
+#
+# Usage: rustc-wasi <src.rs> -o <exe> [extra rustc flags...]
+#   - diagnostics go to stderr; exit 0 on success, nonzero on compile/link error.
+# Env:
+#   RUSTC_WASI_DEBUG=1  print the underlying commands to stderr.
+#
+# Layout inside the image (see /opt/lc-debug/rust/):
+#   /usr/local/bin/rustc.wasm        rustc 1.83.0-dev (oligamiq/rust_wasm v3.0.0)
+#   /usr/local/bin/llvm.wasm         multicall clang+lld (cpp-clang build)
+#   /opt/lc-debug/rust/sysroot       aarch64-unknown-linux-musl std rlibs + self-contained
+#   /opt/lc-debug/rust/rust_alloc_shim_a64.o   allocator/oom shim object
+#   /opt/lc-debug/rust/sysroot/lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained/{crt1.o,Scrt1.o,crti.o,crtn.o,libc.a,libunwind.a,libgcc_s.so.1}
+#   /usr/lib/gcc/aarch64-alpine-linux-musl/<v>/libgcc.a   (from gcc apk, kept like lang-cpp)
+set -eu
+
+RUST_SYSROOT=/opt/lc-debug/rust/sysroot
+SHIM=/opt/lc-debug/rust/rust_alloc_shim_a64.o
+RLIBDIR=$RUST_SYSROOT/lib/rustlib/aarch64-unknown-linux-musl/lib
+SELF=$RLIBDIR/self-contained
+
+src=
+out=
+extra=""
+prev_o=0
+for a in "$@"; do
+    case "$a" in
+        -o) prev_o=1 ;;
+        -*)
+            if [ "$prev_o" = 1 ]; then out=$a; prev_o=0; else extra="$extra $a"; fi
+            ;;
+        *)
+            if [ "$prev_o" = 1 ]; then out=$a; prev_o=0
+            elif [ -z "$src" ] && [ -f "$a" ]; then src=$a
+            else extra="$extra $a"
+            fi
+            ;;
+    esac
+done
+if [ -z "$src" ] || [ -z "$out" ]; then
+    echo "usage: rustc-wasi <src.rs> -o <exe> [extra rustc flags]" >&2
+    exit 2
+fi
+
+work=$(mktemp -d /tmp/rustc-wasi.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+obj=$work/$(basename "$src").o
+
+# 1) compile to an aarch64 ELF object with debug info (panic=abort: matches the
+#    abort sysroot; the shim provides the OOM handler accordingly).
+# shellcheck disable=SC2086
+rustc.wasm --edition 2021 -C opt-level=0 -g -C panic=abort \
+    --emit=obj --crate-type bin \
+    --sysroot "$RUST_SYSROOT" \
+    --target aarch64-unknown-linux-musl \
+    $extra "$src" -o "$obj"
+
+# 2) link with ld.lld (from llvm.wasm multicall) + musl CRT + libgcc.
+GCCLIB=$(ls -d /usr/lib/gcc/aarch64-alpine-linux-musl/* 2>/dev/null | sort | tail -n 1 || true)
+set -- ld.lld -flavor gnu \
+    -dynamic-linker /lib/ld-musl-aarch64.so.1 -pie --eh-frame-hdr \
+    -L"$SELF" -L"$RLIBDIR"
+[ -n "$GCCLIB" ] && set -- "$@" -L"$GCCLIB"
+set -- "$@" "$SELF/Scrt1.o" "$SELF/crti.o"
+[ -n "$GCCLIB" ] && [ -f "$GCCLIB/crtbeginS.o" ] && set -- "$@" "$GCCLIB/crtbeginS.o"
+set -- "$@" "$obj" "$SHIM"
+# std rlibs: fixed dependency set of the abort-sysroot (hash-suffixed names resolved at image build time)
+for r in "$RLIBDIR"/*.rlib; do set -- "$@" "$r"; done
+set -- "$@" -lc -lunwind
+[ -n "$GCCLIB" ] && [ -f "$GCCLIB/libgcc.a" ] && set -- "$@" "$GCCLIB/libgcc.a"
+set -- "$@" "$SELF/libgcc_s.so.1"
+[ -n "$GCCLIB" ] && [ -f "$GCCLIB/crtendS.o" ] && set -- "$@" "$GCCLIB/crtendS.o"
+set -- "$@" "$SELF/crtn.o" -o "$out"
+
+"$@"
+chmod 755 "$out" 2>/dev/null || true

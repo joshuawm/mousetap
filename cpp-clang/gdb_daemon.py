@@ -36,10 +36,77 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from harness_cpp import PREAMBLE, generate_harness, parse_test_case_lines
+# Language dispatch: the same daemon binary serves C++ (default) and Rust.
+# Selected via argv ("--lang rust") or LC_DEBUG_LANG=rust; the Rust branch
+# swaps the harness generator, the compile driver, the gdb init script and
+# the user-frame detection.  Kept in cpp-clang/ so the extension can boot
+# one daemon script for both languages.
+LANGUAGE = "cpp"
+
+
+def _detect_language(argv: List[str]) -> str:
+    global LANGUAGE
+    args = list(argv)
+    if "--lang" in args:
+        i = args.index("--lang")
+        if i + 1 < len(args):
+            LANGUAGE = args[i + 1].strip().lower()
+            return LANGUAGE
+    env_lang = (os.environ.get("LC_DEBUG_LANG") or "").strip().lower()
+    if env_lang:
+        LANGUAGE = env_lang
+    return LANGUAGE
+
+
+_detect_language(sys.argv)
+
+# harness_cpp is optional: the C++ branch needs it; a Rust-only image
+# (lang-rust.erofs) does not ship it.
+try:
+    from harness_cpp import PREAMBLE, generate_harness, parse_test_case_lines
+except ImportError:  # Rust-only image
+    PREAMBLE = ""
+    generate_harness = None
+    parse_test_case_lines = None
+
+
+if _detect_language(sys.argv) == "rust":
+    # harness_rust.py lives in rust/ (this daemon is shared from cpp-clang/).
+    for _p in (
+        os.path.join(os.path.dirname(SCRIPT_DIR), "rust"),
+        "/opt/lc-debug",
+    ):
+        if os.path.isfile(os.path.join(_p, "harness_rust.py")) and _p not in sys.path:
+            sys.path.insert(0, _p)
+            break
+    import harness_rust as _harness_lang
+else:
+    _harness_lang = None
+
+if LANGUAGE == "rust":
+    from harness_rust import generate_harness as _rust_generate
+    from harness_rust import parse_test_case_lines as _rust_parse_lines2
+
+    generate_harness = _rust_generate
+    parse_test_case_lines = _rust_parse_lines2
+    GDB_INIT_SCRIPT = ""
+    for _p in (
+        os.path.join(os.path.dirname(SCRIPT_DIR), "rust", "rust_inspect.py"),
+        os.path.join(SCRIPT_DIR, "rust_inspect.py"),
+        "/opt/lc-debug/rust_inspect.py",
+    ):
+        if os.path.isfile(_p):
+            GDB_INIT_SCRIPT = _p
+            break
+    if not GDB_INIT_SCRIPT:
+        # Shipped image default; gdb reports a clear error if it is missing.
+        GDB_INIT_SCRIPT = "/opt/lc-debug/rust_inspect.py"
+else:
+    GDB_INIT_SCRIPT = os.path.join(SCRIPT_DIR, "stl_inspect.py")
 
 DEFAULT_TIME_LIMIT = float(os.environ.get("LC_CPP_TIME_LIMIT") or 60)
-COMPILE_TIMEOUT = 300.0      # hard cap for one clang/g++ invocation
+RUST_TIME_LIMIT = float(os.environ.get("LC_RUST_TIME_LIMIT") or 60)
+COMPILE_TIMEOUT = 300.0      # hard cap for one clang/g++/rustc invocation
 STOP_WAIT_TIMEOUT = 45.0     # cap on waiting for *stopped after an -exec-* command
 FINISH_OUT_TIMEOUT = 90.0   # wall-clock budget for unwinding out of non-user frames
 MAX_DIAG_ERRORS = 8          # first N compile errors shown to the user
@@ -127,7 +194,123 @@ def _remap_compile_diagnostics(
 
     if truncated:
         out.append(f"... (showing first {max_errors} errors)")
-    return "\n".join(out).strip()
+    res = "\n".join(out).strip()
+    if not res and raw.strip():
+        # Do not swallow WASI/runtime failures (e.g. kwwasi vsock errors)
+        # when the compiler itself emitted no diagnostics.
+        return raw.strip()
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Rust: rustc diagnostic remapping
+# ---------------------------------------------------------------------------
+
+_RUST_LOC_RE = re.compile(r"^\s*-->\s+(?P<path>[^\s:]+):(?P<line>\d+):(?P<col>\d+)\s*$")
+_RUST_SRC_RE = re.compile(r"^(?P<path>(?:[^\s:]*/)?sol_[0-9a-f]{16}\.rs):(?P<line>\d+)(?::(?P<col>\d+))?(?P<rest>.*)$")
+
+
+def _remap_rust_diagnostics(
+    raw: str,
+    src_name: str,
+    line_offset: int,
+    user_line_count: int,
+    max_errors: int = MAX_DIAG_ERRORS,
+) -> str:
+    """Rewrite rustc diagnostics from harness-absolute to user-relative lines.
+
+    rustc emits blocks like:
+
+        error[E0308]: mismatched types
+          --> sol_abc.rs:6:9
+           |
+        6 |         let x: i32 = "hi";
+           |            ^   ^^^ expected `i32`, found `&str`
+           |            |
+           |            expected due to this
+
+    `-->` lines pointing into the user range become `sol.cpp`-style
+    user-relative locations (`--> sol.rs:6:9`); the numbered source-echo
+    lines under them are rewritten to user line numbers too.  Diagnostics
+    in the harness runtime are relabeled "[harness] ..." with their echo
+    lines dropped.  stderr may also contain plain `file:line:col:` notes
+    (link errors, panics) which are remapped the same way.
+    """
+    out: List[str] = []
+    errors_shown = 0
+    truncated = False
+    last_user_loc: Optional[int] = None  # user line of the last remapped -->
+    in_harness_diag = False  # echo lines of a harness diag are dropped
+
+    def _user_of(line_no: int) -> Optional[int]:
+        ul = line_no - line_offset
+        if 1 <= ul <= user_line_count:
+            return ul
+        return None
+
+    for ln in raw.splitlines():
+        m = _RUST_LOC_RE.match(ln)
+        plain = None
+        if m is None:
+            plain = _RUST_SRC_RE.match(ln)
+        if m is not None and (m.group("path").endswith(src_name) or src_name in m.group("path")):
+            ul = _user_of(int(m.group("line")))
+            if ul is not None:
+                out.append(f"  --> sol.rs:{ul}:{m.group('col')}")
+                last_user_loc = ul
+                in_harness_diag = False
+            else:
+                out.append("  --> [harness]")
+                last_user_loc = None
+                in_harness_diag = True
+            continue
+        if plain is not None and plain.group("path").endswith(src_name):
+            ul = _user_of(int(plain.group("line")))
+            if ul is not None:
+                out.append(f"sol.rs:{ul}" + (f":{plain.group('col')}" if plain.group("col") else "") + plain.group("rest"))
+                last_user_loc = ul
+                in_harness_diag = False
+            else:
+                msg = plain.group("rest").lstrip(": ").strip() or "diagnostic in generated code"
+                out.append(f"[harness] {msg}")
+                last_user_loc = None
+                in_harness_diag = True
+            continue
+        # Source-echo lines of a diagnostic look like " 6 |  code",
+        # " 6 |-->" or "   |      ^^^^".  The numbered echo line is rewritten
+        # to the user numbering while it matches the diag we just remapped
+        # (multi-line spans echo several harness lines).
+        echo = re.match(r"^(\s*)(\d+)\s*(\|)", ln)
+        if echo and not in_harness_diag and last_user_loc is not None:
+            hline = int(echo.group(2))
+            ul = _user_of(hline)
+            out.append(f"{echo.group(1)}{ul if ul is not None else hline} |{ln[echo.end(3):]}")
+            continue
+        if echo and in_harness_diag:
+            continue
+        # Blank line ends a diagnostic block (echo context reset).
+        if ln.strip() == "":
+            last_user_loc = None
+            in_harness_diag = False
+        # WASI runtime noise after the rustc panic=abort trap on error exits.
+        if ln.startswith("kwwasi:") or ln.startswith("wasm trap:"):
+            continue
+        m_sev = re.match(r"^error(\[E\d+\])?:", ln)
+        if m_sev:
+            errors_shown += 1
+            if errors_shown > max_errors:
+                truncated = True
+                continue
+        out.append(ln)
+
+    if truncated:
+        out.append(f"... (showing first {max_errors} errors)")
+    res = "\n".join(out).strip()
+    if not res and raw.strip():
+        # Do not swallow WASI/runtime failures (e.g. kwwasi vsock errors)
+        # when the compiler itself emitted no diagnostics.
+        return raw.strip()
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +468,27 @@ def _is_user_func_name(func: str) -> bool:
     return func == "main" or func.startswith("main(")
 
 
+_RUST_SKIP_FUNC_RE = re.compile(
+    r"^(?:std|core|alloc|hashbrown|[a-z_][a-z0-9_]*::_lc)::"
+)
+_RUST_MAIN_RE = re.compile(r"^(?:[a-z_][a-z0-9_]*::)?main(?:\:\:\{closure#\d+\})?$")
+
+
+def _is_user_func_name_rust(func: str) -> bool:
+    """Rust user-frame detection: Solution methods and the harness main.
+    std/core/alloc internals (frequently inlined into sol.rs and attributed
+    to the user's file) and the harness `mod _lc` helpers are skipped."""
+    if not func:
+        return False
+    # User Solution methods: crate::Solution::two_sum, Solution::two_sum.
+    if "Solution::" in func:
+        return True
+    # Harness main / main::{closure#0}.
+    if _RUST_MAIN_RE.match(func):
+        return True
+    return False
+
+
 class GdbMiSession:
     """A `gdb -i=mi` process with manual (select-based) line buffering.
 
@@ -315,6 +519,7 @@ class GdbMiSession:
         )
         self.mi_async = False
         self._buf = b""
+        self.last_panic_console = ""
         self._limit_check = None  # callable → bool, set per session by the daemon
         self._drain_until_prompt()
         self.token = 1
@@ -327,13 +532,24 @@ class GdbMiSession:
         # -gfi (file globs) covers out-of-line header code; -rfu (function
         # regex) covers *inlined* STL functions, which gdb attributes to the
         # includer's file (sol.cpp) and which -gfi alone does not skip.
-        for skip_cmd in (
-            "skip -gfi /usr/include/*",
-            "skip -gfi /usr/local/lib/clang/*/include/*",
-            "skip -rfu ^std::",
-            "skip -rfu ^__gnu_cxx::",
-            "skip -rfu ^__cxxabiv1::",
-        ):
+        if LANGUAGE == "rust":
+            skip_cmds = (
+                # rustc's std sources live under /rustc/<hash>/library/...
+                "skip -gfi /rustc/*",
+                "skip -gfi /usr/share/rust/*",
+                "skip -rfu ^(std|core|alloc|hashbrown)::",
+                # The harness runtime module (mod _lc in the generated file).
+                "skip -gfi *sol_*.rs",
+            )
+        else:
+            skip_cmds = (
+                "skip -gfi /usr/include/*",
+                "skip -gfi /usr/local/lib/clang/*/include/*",
+                "skip -rfu ^std::",
+                "skip -rfu ^__gnu_cxx::",
+                "skip -rfu ^__cxxabiv1::",
+            )
+        for skip_cmd in skip_cmds:
             try:
                 self.cmd(f'-interpreter-exec console "{skip_cmd}"')
             except Exception:
@@ -369,7 +585,16 @@ class GdbMiSession:
                 raise RuntimeError("GDB exited unexpectedly")
             self._buf += chunk
         raw, self._buf = self._buf.split(b"\n", 1)
-        return raw.decode("utf-8", "replace").rstrip("\r")
+        line_str = raw.decode("utf-8", "replace").rstrip("\r")
+        # Remember the panic location line the inferior prints to stderr
+        # ("panicked at <file>:<line>: <msg>"); gdb relays it on the console
+        # stream and it is the only panic record that survives a guest whose
+        # panic-path memory corruption breaks the harness's own
+        # LC_PANIC_FILE write.
+        if "panicked at " in line_str:
+            idx = line_str.find("panicked at ")
+            self.last_panic_console = line_str[idx:]
+        return line_str
 
     def _drain_until_prompt(self, tolerant: bool = False, deadline: Optional[float] = None) -> List[str]:
         lines: List[str] = []
@@ -563,26 +788,38 @@ class GdbMiSession:
             pass
         return None
 
-    def kill_inferior(self) -> None:
-        """Interrupt (if running) and kill the inferior, draining async records."""
-        try:
-            stopped = self.interrupt()
-            if stopped is None:
-                # Consume the *stopped produced by the interrupt (if any).
-                self._readline(3.0, deadline=time.monotonic() + 3.0)
-        except Exception:
-            pass
+    def kill_inferior(self, skip_interrupt: bool = False) -> None:
+        """Interrupt (if running) and kill the inferior, draining async records.
+
+        With skip_interrupt, assume the inferior is already stopped/aborted
+        and go straight to the kill commands (used after a limit-interrupt,
+        where a second -exec-interrupt can wedge gdb)."""
+        _t0 = time.monotonic()
+        if not skip_interrupt:
+            try:
+                stopped = self.interrupt()
+                if stopped is None:
+                    # Consume the *stopped produced by the interrupt (if any).
+                    self._readline(3.0, deadline=time.monotonic() + 3.0)
+            except Exception:
+                pass
+        if os.environ.get("LC_DEBUG_KILL"):
+            print(f"[kill] interrupt done at {time.monotonic()-_t0:.1f}s", file=sys.stderr, flush=True)
         for kill_cmd in ("-target-kill", '-interpreter-exec console "kill"'):
             try:
                 res, _ = self.cmd(kill_cmd, timeout=10.0)
+                if os.environ.get("LC_DEBUG_KILL"):
+                    print(f"[kill] {kill_cmd} -> {res[:40]} at {time.monotonic()-_t0:.1f}s", file=sys.stderr, flush=True)
                 if not res.startswith("^error"):
                     break
             except Exception:
                 pass
         try:
-            self._drain_until_prompt(tolerant=True, deadline=time.monotonic() + 10.0)
+            self._drain_until_prompt(tolerant=True, deadline=time.monotonic() + 3.0)
         except Exception:
             pass
+        if os.environ.get("LC_DEBUG_KILL"):
+            print(f"[kill] drain done at {time.monotonic()-_t0:.1f}s", file=sys.stderr, flush=True)
 
     def close(self) -> None:
         try:
@@ -603,6 +840,7 @@ class CppDebugDaemon:
         self.stdout_file = os.path.join(self.work_dir, "stdout.txt")
         self.ret_file = os.path.join(self.work_dir, "ret.json")
         self.tc_file = os.path.join(self.work_dir, "testcase.txt")
+        self.panic_file = os.path.join(self.work_dir, "panic.txt")
         self.bin_cache: Dict[str, Tuple[str, str, int, int]] = {}
         self.daemon_quitting = False
         self.pending_start: Optional[Dict[str, Any]] = None
@@ -691,6 +929,106 @@ class CppDebugDaemon:
     # -- compilation ---------------------------------------------------------------
 
     def _compile_source(
+        self, meta: Dict[str, Any], code: str, test_case: Any
+    ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
+        if LANGUAGE == "rust":
+            return self._compile_source_rust(meta, code, test_case)
+        return self._compile_source_cpp(meta, code, test_case)
+
+    # -- Rust compilation ---------------------------------------------------
+
+    def _rust_compile_cmd(self) -> Optional[str]:
+        """The guest-side rustc driver.  Configurable for the toolchain
+        transition: LC_RUSTC env var, then the WASI driver shipped in
+        lang-rust.erofs, then a native rustc (host development)."""
+        env_cmd = (os.environ.get("LC_RUSTC") or "").strip()
+        if env_cmd:
+            return env_cmd
+        for path in ("/opt/lc-debug/rustc-wasi", "/usr/local/bin/rustc-wasi"):
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        rustc = shutil.which("rustc")
+        if rustc:
+            return rustc
+        return None
+
+    def _compile_source_rust(
+        self, meta: Dict[str, Any], code: str, test_case: Any
+    ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
+        try:
+            gen = generate_harness(meta, code, test_case)
+        except ValueError as e:
+            # Unsupported problem shape (system design, unknown type): clear
+            # user-facing error, no stack trace.
+            return None, None, 0, 0, f"Unsupported problem: {e}"
+        source = gen["source"]
+        line_offset = gen["line_offset"]
+        user_line_count = gen["user_line_count"]
+
+        cache_key = hashlib.sha256(
+            (json.dumps(meta, sort_keys=True) + "\0" + code).encode("utf-8")
+        ).hexdigest()[:16]
+        if cache_key in self.bin_cache:
+            bin_path, src_name, lo, ulc = self.bin_cache[cache_key]
+            if os.path.isfile(bin_path):
+                return bin_path, src_name, lo, ulc, None
+
+        src_name = f"sol_{cache_key}.rs"
+        src_path = os.path.join(self.work_dir, src_name)
+        bin_path = os.path.join(self.work_dir, f"sol_{cache_key}")
+
+        with open(src_path, "w", encoding="utf-8") as f:
+            f.write(source)
+
+        rustc = self._rust_compile_cmd()
+        if not rustc:
+            return None, None, 0, 0, "No Rust compiler (rustc-wasi or rustc) found"
+
+        cmd = [rustc, src_path, "-o", bin_path]
+        # The WASI driver takes <src> -o <exe> plus passthrough flags; a
+        # native rustc needs explicit flags (the driver bakes them in).
+        if os.path.basename(rustc) in ("rustc",) or rustc.endswith("/rustc"):
+            cmd = [
+                rustc, "--edition", "2021", "-g", "-C", "opt-level=0",
+                "-C", "panic=abort", "-C", "debuginfo=2",
+                src_path, "-o", bin_path,
+            ]
+
+        try:
+            p1 = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            )
+            with self._compile_proc_lock:
+                self._compile_proc = p1
+            try:
+                c_out, c_err = p1.communicate(timeout=COMPILE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                p1.kill()
+                c_out, c_err = p1.communicate()
+                return None, None, 0, 0, (
+                    f"CompileError:\nrustc timed out after {COMPILE_TIMEOUT:g}s"
+                )
+        finally:
+            with self._compile_proc_lock:
+                self._compile_proc = None
+        if self._abort_requested():
+            return None, None, 0, 0, None  # aborted mid-compile: no event
+        if p1.returncode != 0 or not os.path.isfile(bin_path):
+            err_msg = (c_err or c_out or "Compilation failed").strip()
+            err_msg = _remap_rust_diagnostics(err_msg, src_name, line_offset, user_line_count)
+            comp_err = f"CompileError:\n{err_msg}"
+            # Surface the first user-relative error line so the UI can mark it.
+            m_line = re.search(r"^  --> sol\.rs:(\d+)", err_msg, re.M)
+            err = {
+                "error": comp_err,
+                "line": int(m_line.group(1)) if m_line else None,
+            }
+            return None, None, 0, 0, err
+
+        self.bin_cache[cache_key] = (bin_path, src_name, line_offset, user_line_count)
+        return bin_path, src_name, line_offset, user_line_count, None
+
+    def _compile_source_cpp(
         self, meta: Dict[str, Any], code: str, test_case: Any
     ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
         gen = generate_harness(meta, code, test_case)
@@ -876,8 +1214,13 @@ class CppDebugDaemon:
 
     def _quiet_kill(self) -> None:
         """Abort cleanup: kill the inferior and drain async output. No events."""
+        # The post-limit wait already disarmed the limit check and confirmed
+        # the stop/exit; skip kill_inferior's redundant interrupt round-trip
+        # (a second -exec-interrupt can wedge gdb and block for its full
+        # command timeout).
+        self.gdb._limit_check = None
         try:
-            self.gdb.kill_inferior()
+            self.gdb.kill_inferior(skip_interrupt=True)
         except Exception:
             pass
         self._mark_stopped()
@@ -898,11 +1241,17 @@ class CppDebugDaemon:
 
     def _interrupt_for_limit(self) -> None:
         """Time limit fired: interrupt+kill inferior and drain GDB output."""
+        # Disarm the limit check first: interrupt()/kill_inferior() run MI
+        # commands whose _readline would otherwise see "limit" again, send
+        # another SIGINT, and spin without ever consuming the stop record.
+        self.gdb._limit_check = None
         try:
             stopped = self.gdb.interrupt()
             if stopped is None:
-                # Consume the *stopped produced by the interrupt (if any).
-                self._readline_drain(3.0)
+                # Wait for the *stopped the interrupt produces (async MI
+                # delivers it after ^done; a single-line drain would miss it
+                # and leave the kill commands racing a still-running inferior).
+                self.gdb.wait_stopped(0.25, deadline=time.monotonic() + 10.0)
         except Exception:
             pass
         try:
@@ -986,18 +1335,31 @@ class CppDebugDaemon:
             if self._abort_requested():
                 return
             if comp_err is not None or bin_path is None or src_name is None:
-                self.emit(
-                    {
-                        "event": "exited",
-                        "returnValue": None,
-                        "stdout": "",
-                        "error": comp_err or "Compilation failed",
-                    }
-                )
+                # comp_err may be a plain string or {"error", "line"} when the
+                # compiler mapped the first error to a user line (Rust).
+                if isinstance(comp_err, dict):
+                    self.emit(
+                        {
+                            "event": "exited",
+                            "returnValue": None,
+                            "stdout": "",
+                            "error": comp_err.get("error") or "Compilation failed",
+                            "line": comp_err.get("line"),
+                        }
+                    )
+                else:
+                    self.emit(
+                        {
+                            "event": "exited",
+                            "returnValue": None,
+                            "stdout": "",
+                            "error": comp_err or "Compilation failed",
+                        }
+                    )
                 return
 
         # Reset per-run temp files
-        for p in (self.stdout_file, self.ret_file):
+        for p in (self.stdout_file, self.ret_file, self.panic_file):
             try:
                 os.remove(p)
             except FileNotFoundError:
@@ -1013,6 +1375,12 @@ class CppDebugDaemon:
 
         self.gdb.cmd(f"-gdb-set environment LC_STDOUT_FILE {self.stdout_file}")
         self.gdb.cmd(f"-gdb-set environment LC_RET_FILE {self.ret_file}")
+        if LANGUAGE == "rust":
+            self.gdb.cmd(f"-gdb-set environment LC_PANIC_FILE {self.panic_file}")
+            # Remember the mapping for panic-line reporting.
+            self._cur_line_offset = line_offset
+            self._cur_user_lines = user_line_count
+            self._cur_src_name = src_name
 
         self._t_running_total = 0.0
         self._t_running_since = None
@@ -1090,24 +1458,10 @@ class CppDebugDaemon:
                 if wait_res == "limit":
                     # Running-time budget exhausted while the inferior ran on:
                     # interrupt it and treat the resulting stop as the limit.
+                    # _interrupt_for_limit consumed the interrupt's *stopped
+                    # record when one arrived, so no further stop is pending.
                     self._interrupt_for_limit()
-                    stop_line = self.gdb.wait_stopped(0.25, abort_check=self._abort_requested)
-                    if isinstance(stop_line, str):
-                        self._quiet_kill()
-                        return
                     self._mark_stopped()
-                    reason, sig = _parse_stop_reason(stop_line)
-                    if reason in ("exited-normally", "exited"):
-                        ret_val, ret_err = self._read_return_value()
-                        self.emit(
-                            {
-                                "event": "exited",
-                                "returnValue": ret_val,
-                                "stdout": self._read_stdout(),
-                                "error": ret_err,
-                            }
-                        )
-                        return
                     raise _TimeLimitExceeded()
                 stop_line = wait_res
             self._mark_stopped()
@@ -1121,6 +1475,23 @@ class CppDebugDaemon:
             reason, sig = _parse_stop_reason(stop_line)
 
             if reason in ("exited-normally", "exited"):
+                # Rust panic path when the guest reports the abort as a plain
+                # exit (signal-stop support varies by kernel): the harness
+                # hook's LC_PANIC_FILE record turns any exit after a panic
+                # into the user-facing panic error.
+                if LANGUAGE == "rust":
+                    p_line, p_msg = self._rust_panic_record_only()
+                    if p_msg:
+                        self.emit(
+                            {
+                                "event": "exited",
+                                "returnValue": None,
+                                "stdout": self._read_stdout(),
+                                "error": p_msg,
+                                "line": p_line,
+                            }
+                        )
+                        return
                 ret_val, ret_err = self._read_return_value()
                 self.emit(
                     {
@@ -1140,6 +1511,33 @@ class CppDebugDaemon:
                     if self._limit_exceeded():
                         self._interrupt_for_limit()
                         raise _TimeLimitExceeded()
+                if LANGUAGE == "rust" and sig in ("SIGABRT", "SIGTRAP", "SIGILL", "SIGSEGV"):
+                    # Rust panic path: the harness panic hook abort()s, so a
+                    # panic stops here with the user frame on the stack
+                    # (unlike a plain exit(101)).  Report the user line from
+                    # the innermost Solution frame and end the run.
+                    user_line, panic_msg = self._rust_panic_record_only()
+                    if not panic_msg:
+                        user_line, panic_msg = self._rust_panic_user_line()
+                    # The inferior is already dead or stopped by the signal;
+                    # skip kill_inferior's -exec-interrupt round-trip (in
+                    # sync-MI mode it SIGINTs gdb itself and wedges).
+                    self.gdb._limit_check = None
+                    try:
+                        self.gdb.kill_inferior(skip_interrupt=True)
+                    except Exception:
+                        pass
+                    self._mark_stopped()
+                    self.emit(
+                        {
+                            "event": "exited",
+                            "returnValue": None,
+                            "stdout": self._read_stdout(),
+                            "error": panic_msg or f"Signal {sig or reason}",
+                            "line": user_line,
+                        }
+                    )
+                    return
                 self.gdb.kill_inferior()
                 self.emit(
                     {
@@ -1161,7 +1559,10 @@ class CppDebugDaemon:
             # apart ("std::vector<int, ...>::vector(...)" vs "Solution::twoSum").
             loc = self.gdb.stack_frame_loc()
             frame_func = loc.get("func") or ""
-            user_func = _is_user_func_name(frame_func)
+            if LANGUAGE == "rust":
+                user_func = _is_user_func_name_rust(frame_func)
+            else:
+                user_func = _is_user_func_name(frame_func)
             user_loc = user_func and self._is_user_loc(
                 {"file": loc.get("file"), "line": loc.get("line")},
                 src_name,
@@ -1321,6 +1722,112 @@ class CppDebugDaemon:
                         pass
                 break  # resume the stop-wait loop
 
+    # -- Rust panic reporting -------------------------------------------------
+
+    def _rust_panic_record_only(self) -> Tuple[Optional[int], str]:
+        """Panic report from the hook's LC_PANIC_FILE alone (no backtrace)."""
+        try:
+            with open(self.panic_file, "r", encoding="utf-8", errors="replace") as f:
+                raw = f.read().strip()
+        except Exception:
+            return None, ""
+        if not raw:
+            # Fall back to the panic line gdb relayed from the inferior's
+            # stderr ("panicked at <file>:<line>: <msg>").
+            console = getattr(self.gdb, "last_panic_console", "") or ""
+            m = re.match(r"panicked at ([^:]+):(\d+):\s*(.*)", console)
+            if not m:
+                return None, ""
+            c_file, c_line, c_msg = m.group(1), int(m.group(2)), m.group(3)
+            user_line = None
+            loc = None
+            ul = c_line - getattr(self, "_cur_line_offset", 0)
+            if os.path.basename(c_file) == getattr(self, "_cur_src_name", "") and (
+                1 <= ul <= getattr(self, "_cur_user_lines", 0)
+            ):
+                user_line = ul
+                loc = f"sol.rs:{ul}"
+            elif "/rustc/" not in c_file and "library/" not in c_file:
+                loc = f"{os.path.basename(c_file)}:{c_line}"
+            msg = f"panicked at {loc}: {c_msg}" if loc and c_msg else (f"panicked at {loc}" if loc else "panicked")
+            return user_line, msg
+        parts = raw.split(":", 2)
+        if not parts or not parts[0]:
+            return None, ""
+        hook_file, hook_line = parts[0], int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+        hook_msg = parts[2] if len(parts) > 2 else ""
+        user_line = None
+        loc = None
+        if hook_line:
+            ul = hook_line - getattr(self, "_cur_line_offset", 0)
+            if 1 <= ul <= getattr(self, "_cur_user_lines", 0):
+                user_line = ul
+                loc = f"sol.rs:{ul}"
+            else:
+                loc = f"{os.path.basename(hook_file)}:{hook_line}"
+        if loc and hook_msg:
+            return user_line, f"panicked at {loc}: {hook_msg}"
+        if loc:
+            return user_line, f"panicked at {loc}"
+        return user_line, "panicked"
+
+    def _rust_panic_user_line(self) -> Tuple[Optional[int], str]:
+        """On a panic SIGABRT stop: find the innermost Solution frame and
+        build a user-facing error with the user-relative line.  The harness
+        panic hook wrote "file:line:msg" to $LC_PANIC_FILE."""
+        # 1) The hook's own record (authoritative location + message).
+        hook_file, hook_line, hook_msg = "", 0, ""
+        try:
+            with open(self.panic_file, "r", encoding="utf-8", errors="replace") as f:
+                raw = f.read().strip()
+            parts = raw.split(":", 2)
+            if len(parts) == 3:
+                hook_file, hook_line, hook_msg = parts[0], int(parts[1]), parts[2]
+            elif len(parts) == 2:
+                hook_file, hook_line = parts[0], int(parts[1])
+        except Exception:
+            pass
+        # 2) Innermost Solution frame from the backtrace (user-relative line).
+        user_line = None
+        try:
+            res, _ = self.gdb.cmd("-stack-list-frames", timeout=30.0)
+            if res.startswith("^done"):
+                for fm in re.finditer(r"frame=\{[^}]*\}", res):
+                    m_name = re.search(r'func="((?:[^"\\]|\\.)*)"', fm.group(0))
+                    fname = _unescape_mi_cstring(m_name.group(1)) if m_name else ""
+                    if "Solution::" in fname:
+                        m_line = re.search(r'\bline="(\d+)"', fm.group(0))
+                        if m_line:
+                            ul = int(m_line.group(1)) - getattr(self, "_cur_line_offset", 0)
+                            if 1 <= ul <= getattr(self, "_cur_user_lines", 0):
+                                user_line = ul
+                        break
+        except Exception:
+            pass
+        # 3) Compose the message.  If the hook's file is the generated
+        # source, remap its line to the user view; if it is inside std
+        # (/rustc/...), the Solution frame's line is the one to show.
+        loc = None
+        if hook_file and hook_line:
+            if src_hint := getattr(self, "_cur_src_name", ""):
+                if os.path.basename(hook_file) == src_hint:
+                    ul = hook_line - getattr(self, "_cur_line_offset", 0)
+                    if 1 <= ul <= getattr(self, "_cur_user_lines", 0):
+                        loc = f"sol.rs:{ul}"
+                        if user_line is None:
+                            user_line = ul
+            if loc is None and "/rustc/" not in hook_file and "library/" not in hook_file:
+                loc = f"{os.path.basename(hook_file)}:{hook_line}"
+        if loc and hook_msg:
+            panic_msg = f"panicked at {loc}: {hook_msg}"
+        elif loc:
+            panic_msg = f"panicked at {loc}"
+        elif hook_msg:
+            panic_msg = f"panicked: {hook_msg}"
+        else:
+            panic_msg = ""
+        return user_line, panic_msg
+
     # -- stdin serving ------------------------------------------------------------
 
     def _dispatch_active(self, msg: Dict[str, Any]) -> None:
@@ -1454,11 +1961,13 @@ class CppDebugDaemon:
 
 
 def main() -> None:
-    init_script = os.path.join(SCRIPT_DIR, "stl_inspect.py")
-    if len(sys.argv) >= 2 and sys.argv[1] != "--init-script":
+    init_script = GDB_INIT_SCRIPT
+    if len(sys.argv) >= 2 and sys.argv[1] != "--init-script" and sys.argv[1] != "--lang":
         init_script = sys.argv[1]
-    elif len(sys.argv) >= 3 and sys.argv[1] == "--init-script":
-        init_script = sys.argv[2]
+    elif "--init-script" in sys.argv:
+        i = sys.argv.index("--init-script")
+        if i + 1 < len(sys.argv):
+            init_script = sys.argv[i + 1]
 
     daemon = CppDebugDaemon(init_script)
     try:
