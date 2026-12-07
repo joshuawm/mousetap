@@ -189,6 +189,9 @@ if [[ ! -d "$LLVM_SRC/.git" ]]; then
     git -C "$LLVM_SRC" sparse-checkout init --cone
     git -C "$LLVM_SRC" sparse-checkout set cmake libunwind/include llvm clang lld third-party
     git -C "$LLVM_SRC" checkout
+    if [[ -f "$SCRIPT_DIR/llvm-wasi.patch" ]]; then
+        git -C "$LLVM_SRC" apply "$SCRIPT_DIR/llvm-wasi.patch"
+    fi
 fi
 
 # 3. Stage 1: Build native llvm-tblgen & clang-tblgen

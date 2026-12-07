@@ -24,7 +24,60 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from harness_cpp import generate_harness, parse_test_case_lines
+from harness_cpp import PREAMBLE, generate_harness, parse_test_case_lines
+
+
+def _is_wasm_file(path: Optional[str]) -> bool:
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x00asm"
+    except OSError:
+        return False
+
+
+def _find_wasi_llvm() -> Optional[Tuple[str, str]]:
+    """Return (clangxx_path, ldlld_path) if WASI llvm.wasm toolchain is available."""
+    env_wasm = os.environ.get("LC_LLVM_WASM")
+    candidates = [
+        ("/usr/local/bin/clang++", "/usr/local/bin/ld.lld"),
+        ("/opt/lc-debug/clang++", "/opt/lc-debug/ld.lld"),
+    ]
+    for cxx, lld in candidates:
+        if _is_wasm_file(cxx) and _is_wasm_file(lld):
+            return cxx, lld
+    if env_wasm and _is_wasm_file(env_wasm):
+        # Create symlinks in /tmp for multicall argv[0] dispatch
+        cxx = "/tmp/_lc_clang++"
+        lld = "/tmp/_lc_ld.lld"
+        for link in (cxx, lld):
+            if not os.path.exists(link):
+                os.symlink(env_wasm, link)
+        return cxx, lld
+    return None
+
+
+def _detect_alpine_cxx_paths() -> Tuple[str, str, str]:
+    """Return (gcc_ver, gcc_lib_dir, clang_res_dir)."""
+    cxx_root = "/usr/include/c++"
+    gcc_ver = ""
+    if os.path.isdir(cxx_root):
+        vers = sorted(os.listdir(cxx_root))
+        if vers:
+            gcc_ver = vers[-1]
+    gcc_lib = f"/usr/lib/gcc/aarch64-alpine-linux-musl/{gcc_ver}" if gcc_ver else ""
+    clang_res = ""
+    for base in ("/usr/local/lib/clang", "/usr/lib/clang", "/opt/lc-debug/clang-res"):
+        if os.path.isdir(base):
+            if os.path.isdir(os.path.join(base, "include")):
+                clang_res = base
+                break
+            vers = sorted(os.listdir(base))
+            if vers and os.path.isdir(os.path.join(base, vers[-1], "include")):
+                clang_res = os.path.join(base, vers[-1])
+                break
+    return gcc_ver, gcc_lib, clang_res
 
 
 def _unescape_mi_cstring(raw: str) -> str:
@@ -253,13 +306,88 @@ class CppDebugDaemon:
 
         src_name = f"sol_{cache_key}.cpp"
         src_path = os.path.join(self.work_dir, src_name)
+        obj_path = os.path.join(self.work_dir, f"sol_{cache_key}.o")
         bin_path = os.path.join(self.work_dir, f"sol_{cache_key}")
+
+        wasi_llvm = _find_wasi_llvm()
+        if wasi_llvm is not None:
+            clangxx, ldlld = wasi_llvm
+            gcc_ver, gcc_lib, clang_res = _detect_alpine_cxx_paths()
+            pch_path = os.environ.get("LC_CPP_PCH", "/opt/lc-debug/lc_preamble.hpp.pch")
+            use_pch = os.path.isfile(pch_path) and source.startswith(PREAMBLE)
+
+            if use_pch:
+                with open(src_path, "w", encoding="utf-8") as f:
+                    f.write(source[len(PREAMBLE):])
+                line_offset = 0
+            else:
+                with open(src_path, "w", encoding="utf-8") as f:
+                    f.write(source)
+
+            compile_cmd = [
+                clangxx, "-std=c++17", "-g", "-O0", "-c", "-fintegrated-cc1",
+                "-target", "aarch64-alpine-linux-musl",
+                "-fPIE",
+            ]
+            if clang_res:
+                compile_cmd += ["-resource-dir", clang_res]
+            if gcc_ver:
+                compile_cmd += [
+                    "-isystem", f"/usr/include/c++/{gcc_ver}",
+                    "-isystem", f"/usr/include/c++/{gcc_ver}/aarch64-alpine-linux-musl",
+                    "-isystem", f"/usr/include/c++/{gcc_ver}/backward",
+                ]
+            if clang_res:
+                compile_cmd += ["-isystem", os.path.join(clang_res, "include")]
+            compile_cmd += ["-isystem", "/usr/include"]
+            if use_pch:
+                compile_cmd += ["-include-pch", pch_path]
+            compile_cmd += [src_path, "-o", obj_path]
+
+            p1 = subprocess.run(compile_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if p1.returncode != 0:
+                err_msg = (p1.stderr or p1.stdout or "Compilation failed").strip()
+                return None, None, 0, 0, f"CompileError:\n{err_msg}"
+
+            link_cmd = [
+                ldlld, "-flavor", "gnu",
+                "-dynamic-linker", "/lib/ld-musl-aarch64.so.1",
+                "-pie", "--eh-frame-hdr",
+                "-L/usr/lib", "-L/lib",
+            ]
+            if gcc_lib:
+                link_cmd.append(f"-L{gcc_lib}")
+            link_cmd += ["/usr/lib/Scrt1.o", "/usr/lib/crti.o"]
+            if gcc_lib and os.path.isfile(os.path.join(gcc_lib, "crtbeginS.o")):
+                link_cmd.append(os.path.join(gcc_lib, "crtbeginS.o"))
+            link_cmd += [
+                obj_path,
+                "-lstdc++", "-lm", "-lgcc_s", "-lgcc", "-lc", "-lgcc_s", "-lgcc",
+            ]
+            if gcc_lib and os.path.isfile(os.path.join(gcc_lib, "crtendS.o")):
+                link_cmd.append(os.path.join(gcc_lib, "crtendS.o"))
+            link_cmd += ["/usr/lib/crtn.o", "-o", bin_path]
+
+            p2 = subprocess.run(link_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if p2.returncode != 0:
+                err_msg = (p2.stderr or p2.stdout or "Link failed").strip()
+                return None, None, 0, 0, f"LinkError:\n{err_msg}"
+
+            os.chmod(bin_path, 0o755)
+            try:
+                os.remove(obj_path)
+            except OSError:
+                pass
+            self.bin_cache[cache_key] = (bin_path, src_name, line_offset, user_line_count)
+            return bin_path, src_name, line_offset, user_line_count, None
+
+        # Fallback: native g++ / clang++
         with open(src_path, "w", encoding="utf-8") as f:
             f.write(source)
 
-        compiler = shutil.which("clang++") or shutil.which("g++")
+        compiler = shutil.which("g++") or shutil.which("clang++")
         if not compiler:
-            return None, None, 0, 0, "No C++ compiler (clang++ or g++) found in PATH"
+            return None, None, 0, 0, "No C++ compiler (llvm.wasm, g++, or clang++) found"
 
         cmd = [compiler, "-std=c++17", "-g", "-O0", src_path, "-o", bin_path]
         if shutil.which("ld.lld"):

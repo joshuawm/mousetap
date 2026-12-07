@@ -50,6 +50,29 @@ JAVA_INVERT_TREE = """class Solution {
 }
 """
 
+TS_INVERT_TREE = """function invertTree(root: TreeNode | null): TreeNode | null {
+    if (!root) return null;
+    const left: TreeNode | null = invertTree(root!.left);
+    const right: TreeNode | null = invertTree(root!.right);
+    root!.left = right;
+    root!.right = left;
+    return root;
+}
+"""
+
+CPP_INVERT_TREE = """class Solution {
+public:
+    TreeNode* invertTree(TreeNode* root) {
+        if (!root) return nullptr;
+        TreeNode* left = invertTree(root->left);
+        TreeNode* right = invertTree(root->right);
+        root->left = right;
+        root->right = left;
+        return root;
+    }
+};
+"""
+
 INVERT_TREE_META = '{"name":"invertTree","params":[{"name":"root","type":"TreeNode"}],"return":{"type":"TreeNode"}}'
 
 def wait_for_server(url, timeout=10.0):
@@ -253,9 +276,66 @@ def main():
             expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=15000)
             print(f"[java/unkernel] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
 
+            # =========================================================
+            # TEST 5: BrowserTS (TypeScript) invertTree + SVG TreeNode
+            # =========================================================
+            print("\n=== TEST 5: BrowserTS (TypeScript) invertTree ===")
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            page.locator("#lang-select").select_option("typescript")
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(TS_INVERT_TREE)
+            page.locator("#btn-toggle-edit").click()
+            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+
+            t_ts0 = time.time()
+            page.locator("#btn-debug").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="5"]', timeout=5000)
+            t_ts = (time.time() - t_ts0) * 1000
+            ts_svg = page.locator("#var-list svg").count()
+            print(f"[ts/browser] Hit BP line 5 in {t_ts:.1f} ms! SVG count={ts_svg}")
+            assert ts_svg >= 1, "Expected TreeNode SVG in TypeScript Variables!"
+            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=5000)
+            print(f"[ts/browser] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
+
+            # =========================================================
+            # TEST 6: REAL unkernel --wasi + llvm.wasm + GDB C++!
+            # =========================================================
+            print("\n=== TEST 6: REAL unkernel --wasi llvm.wasm + GDB C++ invertTree ===")
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            page.locator("#lang-select").select_option("cpp")
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(CPP_INVERT_TREE)
+            page.locator("#btn-toggle-edit").click()
+            # Set BP on line 7 (root->left = right;)
+            page.locator('#code-view .code-line[data-line="7"] .gutter').click()
+
+            t_cpp0 = time.time()
+            page.locator("#btn-debug").click()
+            try:
+                page.wait_for_selector('#code-view .code-line.active-line[data-line="7"]', timeout=90000)
+            except Exception:
+                print("[debug/cpp] status-msg:", page.locator("#status-msg").inner_text())
+                print("[debug/cpp] console_errors:", console_errors)
+                page.screenshot(path=str(SHOT_DIR / "06_cpp_error.png"))
+                raise
+            t_cpp = (time.time() - t_cpp0) * 1000
+            cpp_svg = page.locator("#var-list svg").count()
+            print(f"[cpp/unkernel+wasi] Cold boot + llvm.wasm compile + GDB hit BP line 7 in {t_cpp:.0f} ms! SVG count={cpp_svg}")
+            assert cpp_svg >= 1, "Expected TreeNode SVG in C++ Variables!"
+            page.screenshot(path=str(SHOT_DIR / "06_cpp_unkernel_stopped.png"))
+            # Live-remove BP line 7 -> single Continue finishes!
+            page.locator('#code-view .code-line[data-line="7"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=15000)
+            print(f"[cpp/unkernel+wasi] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
+
             if console_errors:
                 print("[warn] Console errors:", console_errors)
-            print("\nALL 4-LANGUAGE (JS + Python + Go + Java) CHROMIUM E2E TESTS PASSED!")
+            print("\nALL 6-LANGUAGE (JS + TS + Python + Go + Java + C++) CHROMIUM E2E TESTS PASSED!")
             ctx.close()
     finally:
         srv.terminate()

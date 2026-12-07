@@ -11,6 +11,28 @@ index e1ae3eda4..0e027e5ea 100644
  #define CLANG_ABI LLVM_ATTRIBUTE_VISIBILITY_DEFAULT
  #define CLANG_TEMPLATE_ABI
  #define CLANG_EXPORT_TEMPLATE
+diff --git a/clang/tools/driver/cc1_main.cpp b/clang/tools/driver/cc1_main.cpp
+index 1adb21701..3216a93a6 100644
+--- a/clang/tools/driver/cc1_main.cpp
++++ b/clang/tools/driver/cc1_main.cpp
+@@ -55,7 +55,7 @@
+ #include "llvm/TargetParser/RISCVISAInfo.h"
+ #include <cstdio>
+ 
+-#ifdef CLANG_HAVE_RLIMITS
++#if defined(CLANG_HAVE_RLIMITS) && !defined(__wasi__)
+ #include <sys/resource.h>
+ #endif
+ 
+@@ -82,7 +82,7 @@ static void LLVMErrorHandler(void *UserData, const char *Message,
+   llvm::sys::Process::Exit(GenCrashDiag ? 70 : 1);
+ }
+ 
+-#ifdef CLANG_HAVE_RLIMITS
++#if defined(CLANG_HAVE_RLIMITS) && !defined(__wasi__)
+ /// Attempt to ensure that we have at least 8MiB of usable stack space.
+ static void ensureSufficientStack() {
+   struct rlimit rlim;
 diff --git a/llvm/include/llvm/ADT/bit.h b/llvm/include/llvm/ADT/bit.h
 index 5971b7504..f28943ab3 100644
 --- a/llvm/include/llvm/ADT/bit.h
@@ -118,9 +140,18 @@ index 1ba0c2383..6998b7870 100644
  #else
    llvm::sys::unregisterHandlers();
 diff --git a/llvm/lib/Support/LockFileManager.cpp b/llvm/lib/Support/LockFileManager.cpp
-index 0891ef980..8087f8e24 100644
+index 0891ef980..4ae3f2af1 100644
 --- a/llvm/lib/Support/LockFileManager.cpp
 +++ b/llvm/lib/Support/LockFileManager.cpp
+@@ -95,7 +95,7 @@ static std::error_code getHostID(SmallVectorImpl<char> &HostID) {
+   StringRef UUIDRef(UUIDStr);
+   HostID.append(UUIDRef.begin(), UUIDRef.end());
+ 
+-#elif LLVM_ON_UNIX
++#elif LLVM_ON_UNIX && !defined(__wasi__)
+   char HostName[256];
+   HostName[255] = 0;
+   HostName[0] = 0;
 @@ -112,7 +112,7 @@ static std::error_code getHostID(SmallVectorImpl<char> &HostID) {
  }
  
@@ -166,7 +197,7 @@ index 300fb5e55..35ae748ae 100644
    case JobserverConfig::PosixFifo:
      // Open the FIFO for reading. It must be non-blocking and close-on-exec.
 diff --git a/llvm/lib/Support/Unix/Path.inc b/llvm/lib/Support/Unix/Path.inc
-index fc71ca46d..6b2ef1bf0 100644
+index fc71ca46d..41c25a42d 100644
 --- a/llvm/lib/Support/Unix/Path.inc
 +++ b/llvm/lib/Support/Unix/Path.inc
 @@ -31,7 +31,9 @@
@@ -335,6 +366,24 @@ index fc71ca46d..6b2ef1bf0 100644
  }
  
  std::error_code setLastAccessAndModificationTime(int FD, TimePoint<> AccessTime,
+@@ -916,7 +957,7 @@ void mapped_file_region::dontNeedImpl() {
+   assert(Mode == mapped_file_region::readonly);
+   if (!Mapping)
+     return;
+-#if defined(__MVS__) || defined(_AIX)
++#if defined(__MVS__) || defined(_AIX) || defined(__wasi__)
+     // If we don't have madvise, or it isn't beneficial, treat this as a no-op.
+ #elif defined(POSIX_MADV_DONTNEED)
+   ::posix_madvise(Mapping, Size, POSIX_MADV_DONTNEED);
+@@ -929,7 +970,7 @@ void mapped_file_region::willNeedImpl() {
+   assert(Mode == mapped_file_region::readonly);
+   if (!Mapping)
+     return;
+-#if defined(__MVS__) || defined(_AIX)
++#if defined(__MVS__) || defined(_AIX) || defined(__wasi__)
+   // If we don't have madvise, or it isn't beneficial, treat this as a no-op.
+ #elif defined(POSIX_MADV_WILLNEED)
+   ::posix_madvise(Mapping, Size, POSIX_MADV_WILLNEED);
 @@ -1292,6 +1333,10 @@ Expected<size_t> readNativeFileSlice(file_t FD, MutableArrayRef<char> Buf,
  
  std::error_code tryLockFile(int FD, std::chrono::milliseconds Timeout,

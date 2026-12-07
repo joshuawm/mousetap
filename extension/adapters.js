@@ -142,6 +142,7 @@ export class UnkernelAdapter extends DebugAdapter {
   #config;
   #language;
   #vm = null;
+  #wasiServer = null;
   #proc = null;
   #writer = null;
   #reader = null;
@@ -212,6 +213,9 @@ export class UnkernelAdapter extends DebugAdapter {
     }
 
     this.#vm = await sdk.createKernel(kernelOpts);
+    if ((this.#language === "cpp" || this.#language === "c") && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
+      this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock);
+    }
 
     if (this.#language === "java") {
       this.emit({ event: "status", message: "Spawning resident Java JVM daemon..." });
@@ -299,6 +303,10 @@ export class UnkernelAdapter extends DebugAdapter {
     try {
       if (this.#reader) this.#reader.releaseLock();
     } catch {}
+    try {
+      if (this.#wasiServer) this.#wasiServer.close?.();
+    } catch {}
+    this.#wasiServer = null;
     try {
       if (this.#vm) this.#vm.kill();
     } catch {}

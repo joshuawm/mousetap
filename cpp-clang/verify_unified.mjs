@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createKernel, fetchDistro, nodeFs, openDisk } from "../../js/node.ts";
+import { createKernel, openDisk, serveWasiPrograms } from "/data/unkernel/js/node.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -112,63 +112,20 @@ public:
 
 async function main() {
 	const t0 = performance.now();
-	const distro = await fetchDistro("alpine");
-	const dataDisk = await openDisk(path.join(__dirname, "data.ext4"));
+	const erofsPath = process.env.LANG_CPP_EROFS || path.resolve(__dirname, "../assets/lang-cpp.erofs");
+	const distro = await openDisk(erofsPath, { readOnly: true });
 	const vm = await createKernel({
 		distro,
-		disks: [dataDisk],
-		mounts: {
-			"/work": { fs: nodeFs(__dirname), readOnly: true },
-		},
 	});
+	const wasi = serveWasiPrograms(vm.vsock);
 
 	try {
 		const uname = await vm.exec("uname", ["-a"]);
 		console.log(`[boot] ${uname.stdout.trim()} (${(performance.now() - t0).toFixed(0)} ms)`);
 
-		// Precompile twoSum and invertTree binaries via harness_cpp.py (cached in /home/user/lc_bins)
-		const prepScript = `
-import json, os, shutil, subprocess, sys
-sys.path.insert(0, "/work")
-from harness_cpp import generate_harness
-
-os.makedirs("/home/user/lc_bins", exist_ok=True)
-specs = [
-    ("twosum_unified", ${JSON.stringify(TWO_SUM_META)}, ${JSON.stringify(TWO_SUM_CODE)}, "[2,7,11,15]\\n9"),
-    ("inverttree_unified", ${JSON.stringify(INVERT_TREE_META)}, ${JSON.stringify(INVERT_TREE_CODE)}, "[4,2,7,1,3,6,9]"),
-]
-info = {}
-compiler = shutil.which("clang++") or shutil.which("g++")
-for name, meta, code, tc in specs:
-    gen = generate_harness(meta, code, tc)
-    src = f"/home/user/lc_bins/{name}.cpp"
-    exe = f"/home/user/lc_bins/{name}"
-    need_build = True
-    if os.path.isfile(src) and os.path.isfile(exe):
-        if open(src).read() == gen["source"]:
-            need_build = False
-    if need_build:
-        open(src, "w").write(gen["source"])
-        cmd = [compiler, "-std=c++17", "-g", "-O0", "-fuse-ld=lld", src, "-o", exe]
-        subprocess.run(cmd, check=True)
-    info[name] = {
-        "binary": exe,
-        "sourceFile": f"{name}.cpp",
-        "lineOffset": gen["line_offset"],
-        "userLineCount": gen["user_line_count"],
-        "rebuilt": need_build,
-    }
-print(json.dumps(info))
-`;
-		const tPrep = performance.now();
-		const prepRes = await vm.exec("python3", ["-c", prepScript]);
-		assert.equal(prepRes.exitCode, 0, `prep failed: ${prepRes.stderr}\n${prepRes.stdout}`);
-		const binInfo = JSON.parse(prepRes.stdout.trim());
-		console.log(`[prep] (${(performance.now() - tPrep).toFixed(0)} ms):`, JSON.stringify(binInfo));
-
-		// Start resident GDB daemon speaking Unified JSON Debug Protocol
+		// Start resident GDB daemon speaking Unified JSON Debug Protocol (directly from lang-cpp.erofs)
 		const tCold = performance.now();
-		const proc = await vm.spawn("python3", ["-u", "/work/gdb_daemon.py", "/work/stl_inspect.py"], { pty: false });
+		const proc = await vm.spawn("python3", ["-u", "/opt/lc-debug/gdb_daemon.py", "/opt/lc-debug/stl_inspect.py"], { pty: false });
 		const stderrPromise = drainStream(proc.stderr);
 		const client = new JsonLineClient(proc);
 
@@ -177,9 +134,9 @@ print(json.dumps(info))
 		assert.equal(readyEv.event, "ready");
 
 		// ---------------------------------------------------------------
-		// Test 1: twoSum (breakpoint, locals, stdout, eval, stepOver, continue -> exited)
+		// Test 1: twoSum (REAL on-the-fly WASI clang+lld compile, breakpoint, locals, stdout, eval, stepOver, continue -> exited)
 		// ---------------------------------------------------------------
-		console.log("\n=== Test 1: twoSum ===");
+		console.log("\n=== Test 1: twoSum (on-the-fly llvm.wasm compile) ===");
 		const t1 = performance.now();
 		await client.send({
 			cmd: "start",
@@ -187,11 +144,10 @@ print(json.dumps(info))
 			code: TWO_SUM_CODE,
 			testCase: "[2,7,11,15]\n9",
 			breakpoints: [7],
-			...binInfo.twosum_unified,
 		});
 
 		const tsStop1 = await client.recv();
-		console.log(`  stop1 (${(performance.now() - t1).toFixed(0)} ms):`, JSON.stringify(tsStop1));
+		console.log(`  stop1 (compile+link+load+run: ${(performance.now() - t1).toFixed(0)} ms):`, JSON.stringify(tsStop1));
 		assert.equal(tsStop1.event, "stopped");
 		assert.equal(tsStop1.line, 7);
 		assert.equal(tsStop1.function, "twoSum");
@@ -231,9 +187,9 @@ print(json.dumps(info))
 		assert.equal(tsExit.error, null);
 
 		// ---------------------------------------------------------------
-		// Test 2: invertTree (warm reload in SAME GDB, TreeNode* locals + eval + exited)
+		// Test 2: invertTree (REAL on-the-fly WASI compile + warm reload in SAME GDB, TreeNode* locals + eval + exited)
 		// ---------------------------------------------------------------
-		console.log("\n=== Test 2: invertTree (TreeNode*, warm reload) ===");
+		console.log("\n=== Test 2: invertTree (TreeNode*, on-the-fly llvm.wasm compile + warm GDB reload) ===");
 		const t2 = performance.now();
 		await client.send({
 			cmd: "start",
@@ -241,11 +197,10 @@ print(json.dumps(info))
 			code: INVERT_TREE_CODE,
 			testCase: "[4,2,7,1,3,6,9]",
 			breakpoints: [5],
-			...binInfo.inverttree_unified,
 		});
 
 		const invStop1 = await client.recv();
-		console.log(`  stop1 (${(performance.now() - t2).toFixed(0)} ms):`, JSON.stringify(invStop1));
+		console.log(`  stop1 (warm compile+link+reload+run: ${(performance.now() - t2).toFixed(0)} ms):`, JSON.stringify(invStop1));
 		assert.equal(invStop1.event, "stopped");
 		assert.equal(invStop1.line, 5);
 		assert.equal(invStop1.function, "invertTree");
@@ -304,7 +259,10 @@ print(json.dumps(info))
 		console.log("\nALL UNIFIED C++ PROTOCOL CHECKS PASSED!");
 	} finally {
 		try {
-			vm.kill();
+			wasi.close();
+		} catch {}
+		try {
+			await vm.stop?.();
 		} catch {}
 	}
 	process.exit(0);
