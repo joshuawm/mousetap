@@ -2,56 +2,136 @@
 
 A zero-build Chrome Extension (Manifest V3, Side Panel) for local, step-by-step LeetCode debugging with visual `TreeNode` (SVG) and `ListNode` (box-and-arrow) inspection.
 
-## Features
+## Supported languages
 
-- **LeetCode Page Sync (`content.js` + `page_bridge.js`)**:
-  - Works on `https://leetcode.com/problems/*` and `https://leetcode.cn/problems/*`.
-  - Fetches problem `metaData`, `exampleTestcaseList`, and starter snippets via same-origin `/graphql`.
-  - Reads the live Monaco editor buffer via `window.monaco.editor.getModels()` (injected main-world bridge) with DOM scraping and manual paste fallbacks.
-- **Unified JSON Debug Protocol (`adapters.js`)**:
-  - Commands: `start` (`metaData`, `code`, `testCase`, `breakpoints`), `continue`, `stepOver`, `stepInto`, `stepOut`, `eval`, `quit`.
-  - Events: `ready`, `stopped` (`line`, `function`, `locals`, `stdout`), `evalResult`, `exited` (`returnValue`, `stdout`, `error`), `error`.
-  - **`BrowserJsAdapter` (`js_stepper.js`)**: Works immediately out-of-the-box with zero downloads and **zero `eval()` / `new Function()`** (100% MV3 CSP compliant).
-  - **`UnkernelAdapter`**: Ready-to-wire browser `unkernel` adapter (`createKernel` + `vm.spawn("python3", ["-u", daemonPath], { pty: false })`) speaking the exact same line-delimited JSON protocol to `dbg_daemon.py` (Python) or `gdb_daemon.py` (C++).
-- **Developer-Tool Side Panel UI (`sidepanel.html`, `sidepanel.css`, `sidepanel.js`)**:
-  - Clickable line-number gutter for breakpoints and active-line highlight.
-  - Keyboard shortcuts: `F8` (Continue), `F10` (Step Over), `F11` (Step Into), `Shift+F11` (Step Out).
-  - **Variables**: Renders primitives, arrays, objects, inline **SVG binary tree diagrams** for `{"$type": "TreeNode", ...}`, and **linked-list box-and-arrow diagrams** for `{"$type": "ListNode", ...}`.
-  - **Watch / Eval**: Evaluate expressions in the currently paused lexical frame.
-  - **Test Case & Console**: Editable testcase input, live `stdout`, and structured return value / error display.
+| Language | Runtime | Requirements |
+|---|---|---|
+| JavaScript | Native V8 via `chrome.debugger` (CDP) — `cdp_adapter.js`; falls back to the in-browser AST stepper (`js_stepper.js`, no eval, MV3 CSP-safe) | "debugger" optional permission (requested on first Native run) |
+| TypeScript | Same two engines after `ts_strip.js` erases types (line-preserving) | as above |
 
-## Quick Test (Standalone Preview)
+The JS engine selector ("JS Engine: Auto / Native (CDP) / Interpreter" in the
+toolbar, shown for JS/TS) picks per session. Auto = Native when the debugger
+permission is already granted, otherwise Interpreter. Native runs the solution
+in a disposable `about:blank` tab (fallback: sandboxed extension page
+`cdp_sandbox.html`) through `Debugger.setBreakpointByUrl` / `Debugger.paused` /
+`evaluateOnCallFrame` — real V8 semantics (classes, async/await, callbacks),
+~10x faster on hot loops than the interpreter.
 
-ES modules require HTTP rather than `file://`:
+| Go | Go WASM debugger (`vendor/go/go_dbg.wasm` + `wasm_exec.js`) | `scripts/sync_vendor.sh` |
+| Python / Java / C++ / C | unkernel WASM Linux in the browser (`vendor/unkernel/web.js`) + guest daemons | `scripts/sync_vendor.sh`, asset server, distro images |
 
-```sh
-cd /data/lc-debug/extension
-python3 -m http.server 8765
-```
+## Setup
 
-Open `http://localhost:8765/test_standalone.html` in Chrome (or any modern browser):
-1. Switch between **1. Two Sum**, **226. Invert Binary Tree (SVG)**, and **206. Reverse Linked List**.
-2. Click **▶ Debug** — execution pauses on the pre-set breakpoint (yellow highlight).
-3. Inspect the **Variables** tab (including the live SVG binary tree for `root` / `left` / `right`), step with `F10`/`F11`/`Shift+F11`, or evaluate expressions in **Watch / Eval**.
-
-## Load Unpacked in Chrome (MV3)
+### 1. Load the extension
 
 1. Open `chrome://extensions`.
-2. Enable **Developer mode** (top right).
-3. Click **Load unpacked** and select `/data/lc-debug/extension`.
-4. Navigate to any problem on `https://leetcode.com/problems/...` (or `leetcode.cn`), click the extension icon to open the Side Panel, and click **↻ Sync LeetCode**.
+2. Enable **Developer mode**.
+3. **Load unpacked** → select `/data/lc-debug/extension`.
 
-## Wiring `unkernel` for Python & C++
+### 2. Populate `extension/vendor/` (required for Go / Python / Java / C++ / C)
 
-1. Host the browser `unkernel` SDK (`web.js` + `unkernel.wasm`) and `alpine.erofs` (with `Cross-Origin-Resource-Policy: cross-origin` and CORS headers, plus HTTP Range support).
-2. Click **⚙** in the Side Panel and configure:
-   - **unkernel Browser SDK URL**: e.g. `http://localhost:8080/js/web.js`
-   - **Alpine Distro URL**: e.g. `http://localhost:8080/distros/alpine.erofs`
-   - **Python / C++ Daemon Path**: `/mnt/lc/dbg_daemon.py` or `/mnt/lc/gdb_daemon.py`
-3. Switch Language to **Python (unkernel)** or **C++ (unkernel GDB)** and press **▶ Debug**.
+`extension/vendor/` is gitignored. On a fresh clone only JavaScript and
+TypeScript debugging work; everything else needs the vendored runtimes:
 
-## Chrome MV3 Caveats
+```sh
+# from the repository root; UNKERNEL_DIR defaults to /data/unkernel
+scripts/sync_vendor.sh                 # copies go/ files, bundles unkernel SDK
+scripts/sync_vendor.sh --build         # also (re)builds go/go_dbg.wasm via go/build.sh
+UNKERNEL_DIR=/path/to/unkernel scripts/sync_vendor.sh
+```
 
-- **COOP / COEP & `wasm-unsafe-eval`**: `manifest.json` sets `cross_origin_opener_policy: same-origin`, `cross_origin_embedder_policy: require-corp`, and `script-src 'self' 'wasm-unsafe-eval'` so `unkernel.wasm` (and SharedArrayBuffer / JSPI) can run in extension pages. Because of COEP `require-corp`, any cross-origin `alpine.erofs` or `web.js` server must send `Cross-Origin-Resource-Policy: cross-origin` + `Access-Control-Allow-Origin`.
-- **No `eval` / `new Function` in MV3**: Extension pages forbid `'unsafe-eval'`. `BrowserJsAdapter` uses a pure-JS AST parser and async stepping interpreter (`js_stepper.js`) so JavaScript debugging works natively inside the Side Panel without CSP violations.
-- **Monaco DOM virtualization**: `page_bridge.js` reads `window.monaco.editor.getModels()` in the page's main world. If LeetCode changes how Monaco is exposed, `content.js` falls back to visible `.view-line` DOM scraping and the user can always paste/edit directly via **Edit Code**.
+What it produces:
+
+- `extension/vendor/go/` — `go_adapter.mjs`, `wasm_exec.js`, `go_dbg.wasm`
+  (copied from `go/`; `go_dbg.wasm` is built by `go/build.sh` when it is
+  missing or `--build` is passed).
+- `extension/vendor/unkernel/` — `web.js` and `web-wasi-entry.js` plus the
+  shared chunks rolldown emits (`load-*.js`, `net-tunnel-*.js`,
+  `client-*.js`, `vk-host-*.js`, `vk-shader-*.js`). These are bundled from
+  the unkernel checkout (`$UNKERNEL_DIR`, default `/data/unkernel`) with
+  rolldown from its `node_modules`:
+  `js/web.ts` → `web.js` and `js/web/web-wasi-entry.ts` →
+  `web-wasi-entry.js` (the bundle's `./web-wasi-entry.ts` worker URL is
+  rewritten to the shipped `.js` file). Upstream's `pnpm build` produces
+  `dist/web.mjs`, but it requires a Zig/WASI kernel build first
+  (`kernel/build.sh`), so the extension bundles `js/web.ts` directly —
+  equivalent code, no kernel toolchain required.
+
+The Go adapter is imported lazily (`adapters.js` `loadGoAdapter()`): without
+`vendor/`, JS/TS debugging still works and selecting Go shows an error
+explaining to run `sync_vendor.sh` instead of failing the whole side panel.
+The same applies to the unkernel SDK URL when Python/Java/C++ is selected.
+
+### 3. Asset server (Python / Java / C++ / C, and Go when the WASM is fetched by URL)
+
+```sh
+node assets/serve.mjs    # port 8765; serves unkernel.wasm, *.erofs, go_dbg.wasm
+```
+
+`serve.mjs` sends the CORS/CORP/Range headers the extension's COEP
+`require-corp` page requires. The unkernel kernel image comes from
+`$UNKERNEL_DIR/vendor/build/bundle/unkernel.wasm`; the distro images
+(`base-thin.erofs`, `lang-java.erofs`, `lang-cpp.erofs`) live in `assets/`.
+
+### 4. Runtime settings
+
+Click **⚙** in the side panel to set the unkernel SDK URL (default
+`./vendor/unkernel/web.js`), distro URLs, kernel URL, optional Wisp proxy,
+and the guest daemon paths. Settings persist in `localStorage`.
+
+## Syncing from LeetCode
+
+`content.js` reads the live Monaco buffer (via the injected
+`page_bridge.js`), the problem's `metaData`/testcases via same-origin
+`/graphql`, and the editor language. Language mapping is normalized to one
+of `javascript`, `typescript`, `python`, `go`, `java`, `cpp`, `c` — matching
+the `lang-select` options in `sidepanel.html`. DOM-scraped long files can be
+partial (Monaco virtualization); use **Edit Code** to paste manually.
+
+## TypeScript support
+
+`ts_strip.js` erases TS types while preserving exact line numbers (stripped
+spans are replaced with spaces, never deleted), so breakpoints and the
+active-line highlight line up with the original source. Supported: class
+field annotations (incl. `private`/`readonly`/`static`/`declare`/`?`/`!`/
+index signatures), constructor parameter properties (assignments are emitted
+at the start of the constructor body, after `super(...)` when present),
+`enum`/`const enum` (rewritten to a JS object; numeric enums get explicit
+indices), function overload signatures, `interface`/`type` (incl.
+`export`), generics (incl. constraints/defaults and arrow-function
+generics), `as const`/`satisfies`, non-null `!`, `declare`, `abstract`.
+The generic-vs-comparison heuristic (`a < b >> c`) avoids silent
+mis-stripping by refusing ambiguous cases rather than blanking them.
+
+## Session lifecycle
+
+Each Debug/Stop/language switch bumps a session generation token;
+adapter events tagged with an older generation are dropped, so a slow
+unkernel boot from a cancelled session cannot reset the UI mid-run.
+Stop cancels a pending boot (the in-flight adapter is disposed), and the
+Debug button is guarded against double-click booting two VMs.
+
+## Tests
+
+```sh
+node extension/tests/ts_strip.test.mjs   # TS stripper: line counts, syntax, behavior
+python3 test_chrome_e2e.py               # full Chromium E2E (JS/TS/Python/Go/Java/C++)
+```
+
+The standalone preview (`test_standalone.html` served over HTTP) exercises
+the JS/TS stepper without loading the extension.
+
+## Known limitations
+
+- The TS stripper is a heuristic tokenizer, not a full TS parser. It does
+  not support `namespace`/`module` code with runtime bodies, decorators, or
+  `enum` members too dense to reflow (single-line enums whose member
+  separators have no spare width fall back to shorthand members with
+  undefined values). Reverse numeric enum mapping (`Color[5]`) is not
+  emitted. Pathological one-line constructors cannot receive the parameter
+  property assignments if no whitespace is available after `{`.
+- Go debugging requires `vendor/go/go_dbg.wasm`; without it the adapter
+  fails at start with a fetch error.
+- Python/Java/C++/C require the unkernel images on the asset server; the
+  kernel WASM must be built in the unkernel checkout (`kernel/build.sh`).
+- Monaco DOM scraping can truncate very long files.

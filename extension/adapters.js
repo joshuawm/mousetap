@@ -7,7 +7,30 @@
 
 import { JsSteppingSession } from "./js_stepper.js";
 import { stripTypeScriptTypes } from "./ts_strip.js";
-export { BrowserGoAdapter } from "./vendor/go/go_adapter.mjs";
+
+// The Go adapter lives in extension/vendor/ (gitignored; populated by
+// scripts/sync_vendor.sh), so it is imported lazily: a fresh clone without
+// vendor/ still loads the side panel and can debug JS/TS, and selecting Go
+// yields a clear error instead of a failed module graph.
+let goAdapterModule = null;
+
+/**
+ * Dynamically import the browser Go adapter.
+ * @returns {Promise<typeof import("./vendor/go/go_adapter.mjs").BrowserGoAdapter>}
+ */
+export async function loadGoAdapter() {
+  if (!goAdapterModule) {
+    try {
+      goAdapterModule = await import("./vendor/go/go_adapter.mjs");
+    } catch (err) {
+      throw new Error(
+        `Go debugging is unavailable: extension/vendor/go/go_adapter.mjs could not be loaded (${err.message}). ` +
+          `Run scripts/sync_vendor.sh from the repository root to populate extension/vendor/ and reload the extension.`
+      );
+    }
+  }
+  return goAdapterModule.BrowserGoAdapter;
+}
 
 /**
  * Base interface for all debug adapters speaking the Unified JSON Debug Protocol.
@@ -84,7 +107,9 @@ export class BrowserJsAdapter extends DebugAdapter {
         testCase: cmdObj.testCase || "",
         breakpoints: Array.isArray(cmdObj.breakpoints) ? cmdObj.breakpoints : [],
         onEvent: (ev) => {
-          if (ev.event === "exited" && this.#session === session) {
+          // Drop events from a session that was replaced by a newer start/quit.
+          if (this.#session !== session) return;
+          if (ev.event === "exited") {
             this.#session = null;
           }
           this.emit(ev);

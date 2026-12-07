@@ -3,7 +3,35 @@
 // Side Panel controller: LeetCode sync, breakpoint gutter, unified JSON protocol dispatch,
 // SVG TreeNode diagram renderer, and ListNode box-and-arrow diagram renderer.
 
-import { BrowserGoAdapter, BrowserJsAdapter, DEFAULT_UNKERNEL_CONFIG, UnkernelAdapter } from "./adapters.js";
+import { BrowserJsAdapter, DEFAULT_UNKERNEL_CONFIG, UnkernelAdapter, loadGoAdapter } from "./adapters.js";
+import { CdpJsAdapter } from "./cdp_adapter.js";
+
+// JS debug engine: "cdp" = native V8 via chrome.debugger, "interp" = pure-JS
+// stepper. Persisted; effective default is Native when the debugger permission
+// is granted, otherwise Interpreter.
+const ENGINE_KEY = "lc_debug_js_engine";
+
+function loadEnginePref() {
+  try {
+    const v = localStorage.getItem(ENGINE_KEY);
+    if (v === "cdp" || v === "interp") return v;
+  } catch {}
+  return "auto"; // auto => Native if permission granted, else Interpreter
+}
+
+function saveEnginePref(v) {
+  try {
+    localStorage.setItem(ENGINE_KEY, v);
+  } catch {}
+}
+
+async function debuggerPermissionGranted() {
+  try {
+    return await chrome.permissions.contains({ permissions: ["debugger"] });
+  } catch {
+    return false;
+  }
+}
 
 // ============================================================================
 // Built-in Sample Presets (used in standalone preview & initial empty state)
@@ -93,6 +121,7 @@ const ui = {
   btnSync: $("btn-sync"),
   presetSelect: $("preset-select"),
   langSelect: $("lang-select"),
+  jsEngineSelect: $("js-engine-select"),
   btnDebug: $("btn-debug"),
   btnContinue: $("btn-continue"),
   btnStepOver: $("btn-step-over"),
@@ -145,7 +174,14 @@ const state = {
   pendingEvalExpr: null,
   adapter: null,
   adapterKey: "",
+  usingCdp: false,
+  jsEngine: loadEnginePref(), // 'cdp' | 'interp' | 'auto'
   unkernelConfig: loadUnkernelConfig(),
+  // Session generation token: bumped on every Debug/Stop/language switch.
+  // Adapter events carry (or are bound to) a generation; stale ones are dropped.
+  sessionGen: 0,
+  // In-flight Debug boot: prevents double-click from booting two VMs.
+  startingSession: false,
 };
 
 function loadUnkernelConfig() {
@@ -183,9 +219,9 @@ function updateControls() {
   ui.btnStop.disabled = !active;
   ui.runtimeBadge.textContent =
     state.language === "javascript"
-      ? "BrowserJS"
+      ? state.usingCdp ? "BrowserJS (Native CDP)" : "BrowserJS"
       : state.language === "typescript"
-        ? "BrowserTS"
+        ? state.usingCdp ? "BrowserTS (Native CDP)" : "BrowserTS"
         : state.language === "go"
           ? "BrowserGo (WASM)"
           : `unkernel (${state.language})`;
@@ -557,42 +593,96 @@ function appendEvalResult(expr, ev) {
 // ============================================================================
 
 async function ensureAdapter() {
+  // Effective JS engine for JS/TS: explicit pref, or auto => CDP when the
+  // debugger permission is already granted (never prompts from "auto").
+  let useCdp = false;
+  if (state.language === "javascript" || state.language === "typescript") {
+    if (state.jsEngine === "cdp") useCdp = true;
+    else if (state.jsEngine === "auto") useCdp = isChromeExtension && (await debuggerPermissionGranted());
+  }
+
   const key =
     state.language === "javascript"
-      ? "js"
+      ? useCdp ? "js-cdp" : "js"
       : state.language === "typescript"
-        ? "ts"
+        ? useCdp ? "ts-cdp" : "ts"
         : state.language === "go"
           ? `go:${state.unkernelConfig.goWasmUrl}`
           : `unkernel:${state.language}:${state.unkernelConfig.sdkUrl}:${state.unkernelConfig.distroUrl}`;
 
-  if (state.adapter && state.adapterKey === key && state.adapter.ready) {
+  // Reuse a live adapter (keeps the resident unkernel daemon / Go runtime warm).
+  // Rebind it to the current generation so its events for the new run are accepted.
+  if (state.adapter && state.adapterKey === key && state.adapter.ready && state.adapter.sessionGen !== -1) {
+    state.adapter.sessionGen = state.sessionGen;
+    state.reusedAdapterStart = true;
     return state.adapter;
   }
 
   if (state.adapter) {
+    state.adapter.sessionGen = -1; // orphan: its events are now stale
     await state.adapter.dispose();
     state.adapter = null;
   }
 
+  const gen = state.sessionGen;
+  state.reusedAdapterStart = false;
+  // Tag events with the adapter's *current* generation: it is rebound on reuse
+  // and set to -1 when orphaned, so stale events are dropped either way.
+  let adapterRef = null;
+  const onEvent = (ev) => handleAdapterEvent({ ...ev, sessionGen: adapterRef ? adapterRef.sessionGen : gen });
+
   const adapter =
     state.language === "javascript" || state.language === "typescript"
-      ? new BrowserJsAdapter(handleAdapterEvent, { isTypeScript: state.language === "typescript" })
+      ? useCdp
+        ? (state.usingCdp = true, new CdpJsAdapter(onEvent, { isTypeScript: state.language === "typescript" }))
+        : (state.usingCdp = false, new BrowserJsAdapter(onEvent, { isTypeScript: state.language === "typescript" }))
       : state.language === "go"
-        ? new BrowserGoAdapter(handleAdapterEvent, { wasmUrl: state.unkernelConfig.goWasmUrl })
-        : new UnkernelAdapter(handleAdapterEvent, {
+        ? new (await loadGoAdapter())(onEvent, { wasmUrl: state.unkernelConfig.goWasmUrl })
+        : new UnkernelAdapter(onEvent, {
             language: state.language,
             config: state.unkernelConfig,
           });
 
+  adapter.sessionGen = gen;
+  adapterRef = adapter;
+  // If the generation moved on while we were booting (Stop pressed or another
+  // Debug clicked), abandon this adapter instead of attaching it.
+  if (state.sessionGen !== gen) {
+    await adapter.dispose();
+    throw new Error("Session cancelled.");
+  }
   state.adapter = adapter;
   state.adapterKey = key;
   await adapter.init();
+  if (state.sessionGen !== gen) {
+    adapter.sessionGen = -1;
+    await adapter.dispose();
+    if (state.adapter === adapter) {
+      state.adapter = null;
+      state.adapterKey = "";
+    }
+    throw new Error("Session cancelled.");
+  }
   return adapter;
 }
 
 function handleAdapterEvent(ev) {
   if (!ev || typeof ev !== "object") return;
+  // Drop stale events from an old adapter/session (after Stop, restart or a
+  // language switch): only events from the current generation reach the UI.
+  if (ev.sessionGen !== undefined && ev.sessionGen !== state.sessionGen) return;
+  // A reused adapter may first report the end of the run that the new `start`
+  // interrupted ("Stopped by user"); that belongs to the previous session.
+  if (state.reusedAdapterStart && ev.event !== "status") {
+    const interrupted = ev.event === "exited" && ev.error === "Stopped by user";
+    if (ev.event !== "ready") state.reusedAdapterStart = false;
+    if (interrupted) return;
+  }
+  if (state.adapter && ev.sessionGen === undefined) {
+    // Adapters that do not tag events are still filtered by which adapter is
+    // bound to the current generation.
+    if (state.adapter.sessionGen !== undefined && state.adapter.sessionGen !== state.sessionGen) return;
+  }
 
   switch (ev.event) {
     case "ready":
@@ -675,6 +765,8 @@ function handleAdapterEvent(ev) {
 // ============================================================================
 
 async function startDebugSession() {
+  // In-flight guard: a double-click on Debug must not boot two VMs.
+  if (state.startingSession) return;
   if (state.editing) setEditing(false);
 
   // Sync metaData from settings textarea if edited
@@ -686,6 +778,8 @@ async function startDebugSession() {
     return;
   }
 
+  state.startingSession = true;
+  state.sessionGen++; // invalidate any previous session's events
   state.stdout = "";
   ui.consoleOutput.textContent = "";
   ui.resultContainer.style.display = "none";
@@ -696,8 +790,10 @@ async function startDebugSession() {
   updateControls();
   setStatus("running", "Starting debug session...");
 
+  const gen = state.sessionGen;
   try {
     const adapter = await ensureAdapter();
+    if (gen !== state.sessionGen) return; // cancelled meanwhile (Stop / restart)
     await adapter.send({
       cmd: "start",
       metaData: state.metaData || {},
@@ -706,16 +802,33 @@ async function startDebugSession() {
       breakpoints: Array.from(state.breakpoints).sort((a, b) => a - b),
     });
   } catch (err) {
-    state.sessionState = "idle";
-    updateControls();
-    setStatus("error", err?.message || String(err));
+    if (gen === state.sessionGen) {
+      state.sessionState = "idle";
+      updateControls();
+      setStatus("error", err?.message || String(err));
+    }
+  } finally {
+    state.startingSession = false;
   }
 }
 
 async function sendStepCommand(cmd) {
   if (!state.adapter) return;
   if (cmd === "quit") {
-    await state.adapter.send({ cmd: "quit" });
+    // Bump the generation first: every event the adapter still emits (its own
+    // exited/error, a slow boot's ready/stopped) becomes stale and is dropped.
+    state.sessionGen++;
+    if (state.adapter) state.adapter.sessionGen = -1;
+    try {
+      await state.adapter.send({ cmd: "quit" });
+    } catch {}
+    if (state.adapter) {
+      const dying = state.adapter;
+      state.adapter = null;
+      state.adapterKey = "";
+      // Dispose asynchronously: a boot still in progress is torn down.
+      dying.dispose().catch(() => {});
+    }
     state.sessionState = "idle";
     state.activeLine = null;
     renderCodeView();
@@ -738,6 +851,8 @@ function loadProblemData(data) {
     state.language = data.language;
     ui.langSelect.value = data.language;
   }
+  const isJsLang = state.language === "javascript" || state.language === "typescript";
+  ui.jsEngineSelect.style.display = isJsLang ? "inline-block" : "none";
   state.breakpoints = new Set(Array.isArray(data.breakpoints) ? data.breakpoints : []);
   state.activeLine = null;
   state.sessionState = "idle";
@@ -779,7 +894,9 @@ async function syncFromLeetCode() {
       slug: res.slug,
       metaData: res.metaData,
       code: res.code,
-      language: ["javascript", "python", "cpp"].includes(res.language) ? res.language : "python",
+      language: ["javascript", "typescript", "python", "go", "java", "cpp", "c"].includes(res.language)
+        ? res.language
+        : "python",
       testCase: res.testCase,
       breakpoints: [],
     });
@@ -830,10 +947,59 @@ function initUI() {
 
   ui.langSelect.addEventListener("change", () => {
     state.language = ui.langSelect.value;
+    // Engine selector only applies to JS/TS.
+    const isJs = state.language === "javascript" || state.language === "typescript";
+    ui.jsEngineSelect.style.display = isJs ? "inline-block" : "none";
+    // Switching adapters invalidates the old session's events and any boot
+    // still in flight for it.
+    state.sessionGen++;
+    if (state.adapter) {
+      state.adapter.sessionGen = -1;
+      const dying = state.adapter;
+      state.adapter = null;
+      state.adapterKey = "";
+      dying.dispose().catch(() => {});
+    }
+    state.sessionState = "idle";
+    state.activeLine = null;
+    renderCodeView();
     updateControls();
   });
 
   ui.btnDebug.addEventListener("click", startDebugSession);
+
+  // JS engine selector: switching engines drops the active session.
+  ui.jsEngineSelect.value = state.jsEngine;
+  ui.jsEngineSelect.addEventListener("change", async () => {
+    state.jsEngine = ui.jsEngineSelect.value;
+    saveEnginePref(state.jsEngine);
+    // "cdp" needs the debugger permission; request it right here (this change
+    // handler runs inside a user gesture). If declined, revert to Interpreter.
+    if (state.jsEngine === "cdp" && isChromeExtension && !(await debuggerPermissionGranted())) {
+      let ok = false;
+      try {
+        ok = await chrome.permissions.request({ permissions: ["debugger"] });
+      } catch {}
+      if (!ok) {
+        state.jsEngine = "interp";
+        ui.jsEngineSelect.value = "interp";
+        saveEnginePref("interp");
+        setStatus("ready", 'Debugger permission declined — JS engine set to Interpreter.');
+      }
+    }
+    state.sessionGen++;
+    if (state.adapter) {
+      state.adapter.sessionGen = -1;
+      const dying = state.adapter;
+      state.adapter = null;
+      state.adapterKey = "";
+      dying.dispose().catch(() => {});
+    }
+    state.sessionState = "idle";
+    state.activeLine = null;
+    renderCodeView();
+    updateControls();
+  });
   ui.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
   ui.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
   ui.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));

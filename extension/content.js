@@ -30,7 +30,11 @@
     if (!s) return "";
     if (s.includes("python")) return "python";
     if (s === "cpp" || s === "c++" || s.includes("c++")) return "cpp";
-    if (s === "javascript" || s === "typescript" || s === "js" || s === "ts") return "javascript";
+    if (s === "c") return "c";
+    if (s === "javascript" || s === "js") return "javascript";
+    if (s === "typescript" || s === "ts") return "typescript";
+    if (s === "golang" || s === "go") return "go";
+    if (s === "java") return "java";
     return s;
   }
 
@@ -96,6 +100,9 @@
     return "";
   }
 
+  // Languages the side panel can select (sidepanel.html lang-select).
+  const KNOWN_LANGS = ["javascript", "typescript", "python", "go", "java", "cpp", "c"];
+
   function extractLanguageFromDom() {
     const selectors = [
       'button[id^="headlessui-listbox-button"]',
@@ -108,7 +115,7 @@
       for (const el of nodes) {
         const text = (el.textContent || "").trim();
         const norm = normalizeLanguage(text);
-        if (norm === "python" || norm === "javascript" || norm === "cpp") {
+        if (KNOWN_LANGS.includes(norm)) {
           return norm;
         }
       }

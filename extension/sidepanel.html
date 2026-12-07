@@ -29,6 +29,11 @@
           <option value="cpp">C++ (unkernel GDB)</option>
           <option value="c">C (unkernel GDB)</option>
         </select>
+        <select id="js-engine-select" class="select" title="JavaScript debug engine (native V8 via chrome.debugger, or the pure-JS interpreter)" style="display:none">
+          <option value="auto">JS Engine: Auto</option>
+          <option value="cdp">JS Engine: Native (CDP)</option>
+          <option value="interp">JS Engine: Interpreter</option>
+        </select>
       </div>
 
       <span class="toolbar-sep"></span>

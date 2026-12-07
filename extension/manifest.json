@@ -9,6 +9,9 @@
     "scripting",
     "storage"
   ],
+  "optional_permissions": [
+    "debugger"
+  ],
   "host_permissions": [
     "https://leetcode.com/*",
     "https://leetcode.cn/*"
@@ -52,7 +55,13 @@
   "cross_origin_embedder_policy": {
     "value": "require-corp"
   },
+  "sandbox": {
+    "pages": [
+      "cdp_sandbox.html"
+    ]
+  },
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+    "sandbox": "sandbox allow-scripts; script-src 'self' 'unsafe-eval'; child-src 'self'"
   }
 }
