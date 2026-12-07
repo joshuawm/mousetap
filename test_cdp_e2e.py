@@ -149,10 +149,8 @@ def main():
             page.goto(f"chrome-extension://{ext_id}/sidepanel.html?standalone=1&preset=twoSum", wait_until="domcontentloaded")
             page.wait_for_selector("#code-view .code-line")
 
-            # Select Native (CDP) engine (test copy already has the permission,
-            # so no dialog fires even though we are in a user-gesture handler).
             page.locator("#lang-select").select_option("javascript")
-            page.locator("#js-engine-select").select_option("cdp")
+            assert page.locator("#js-engine-select").count() == 0
 
             # ================= TEST 1: twoSum BP + stepOver + live BP removal + continue
             print("\n=== TEST 1: CDP twoSum ===")
@@ -413,49 +411,6 @@ def main():
             t_loop = (time.time() - t_loop0) * 1000
             assert "499999500000" in res_text, res_text
             print(f"[cdp] 10^6 loop: {t_loop:.0f} ms, result {res_text.splitlines()[0]} (interpreter baseline ~2222 ms)")
-
-            # ================= TEST 10: switch engine to Interpreter still works
-            print("\n=== TEST 10: interpreter fallback ===")
-            page.locator('.tab-btn[data-tab="variables"]').click()
-            page.locator("#js-engine-select").select_option("interp")
-            page.locator("#btn-settings").click()
-            page.locator("#cfg-metadata").fill(TWOSUM_META)
-            page.locator("#btn-save-settings").click()
-            page.locator('.tab-btn[data-tab="console"]').click()
-            page.locator("#testcase-input").fill("[2,7,11,15]\n9")
-            page.locator('.tab-btn[data-tab="variables"]').click()
-            page.locator("#btn-toggle-edit").click()
-            page.locator("#code-editor").fill(
-                "function twoSum(nums, target) {\n"
-                "    const seen = {};\n"
-                "    for (let i = 0; i < nums.length; i++) {\n"
-                "        const x = nums[i];\n"
-                "        const need = target - x;\n"
-                "        if (need in seen) {\n"
-                "            return [seen[need], i];\n"
-                "        }\n"
-                "        seen[x] = i;\n"
-                "    }\n"
-                "    return [];\n"
-                "}\n"
-            )
-            page.locator("#btn-toggle-edit").click()
-            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
-            page.locator("#btn-debug").click()
-            wait_paused_at(page, 5, timeout=15000)
-            print("[cdp->interp] interpreter paused at line 5")
-            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
-            page.locator("#btn-continue").click()
-            page.locator('.tab-btn[data-tab="console"]').click()
-            deadline = time.time() + 15
-            res_text = ""
-            while time.time() < deadline:
-                res_text = page.locator("#result-banner").inner_text()
-                if "[0,1]" in res_text:
-                    break
-                time.sleep(0.3)
-            assert "[0,1]" in res_text, res_text
-            print(f"[cdp->interp] interpreter result: {res_text.splitlines()[0]}")
 
             # per-step latency summary (measured live): stepOver measured in TEST 1
             print(f"\n[summary] start->pause {t_start:.0f} ms; stepOver {t_step:.1f} ms")

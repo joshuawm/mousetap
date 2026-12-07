@@ -6,33 +6,6 @@
 import { BrowserJsAdapter, DEFAULT_UNKERNEL_CONFIG, UnkernelAdapter, loadGoAdapter } from "./adapters.js";
 import { CdpJsAdapter } from "./cdp_adapter.js";
 
-// JS debug engine: "cdp" = native V8 via chrome.debugger, "interp" = pure-JS
-// stepper. Persisted; effective default is Native when the debugger permission
-// is granted, otherwise Interpreter.
-const ENGINE_KEY = "lc_debug_js_engine";
-
-function loadEnginePref() {
-  try {
-    const v = localStorage.getItem(ENGINE_KEY);
-    if (v === "cdp" || v === "interp") return v;
-  } catch {}
-  return "auto"; // auto => Native if permission granted, else Interpreter
-}
-
-function saveEnginePref(v) {
-  try {
-    localStorage.setItem(ENGINE_KEY, v);
-  } catch {}
-}
-
-async function debuggerPermissionGranted() {
-  try {
-    return await chrome.permissions.contains({ permissions: ["debugger"] });
-  } catch {
-    return false;
-  }
-}
-
 // ============================================================================
 // Built-in Sample Presets (used in standalone preview & initial empty state)
 // ============================================================================
@@ -121,7 +94,6 @@ const ui = {
   btnSync: $("btn-sync"),
   presetSelect: $("preset-select"),
   langSelect: $("lang-select"),
-  jsEngineSelect: $("js-engine-select"),
   btnDebug: $("btn-debug"),
   btnContinue: $("btn-continue"),
   btnStepOver: $("btn-step-over"),
@@ -176,7 +148,6 @@ const state = {
   adapter: null,
   adapterKey: "",
   usingCdp: false,
-  jsEngine: loadEnginePref(), // 'cdp' | 'interp' | 'auto'
   unkernelConfig: loadUnkernelConfig(),
   // Session generation token: bumped on every Debug/Stop/language switch.
   // Adapter events carry (or are bound to) a generation; stale ones are dropped.
@@ -220,9 +191,9 @@ function updateControls() {
   ui.btnStop.disabled = !active;
   ui.runtimeBadge.textContent =
     state.language === "javascript"
-      ? state.usingCdp ? "BrowserJS (Native CDP)" : "BrowserJS"
+      ? isChromeExtension ? "BrowserJS (Native CDP)" : "BrowserJS (Standalone Interpreter)"
       : state.language === "typescript"
-        ? state.usingCdp ? "BrowserTS (Native CDP)" : "BrowserTS"
+        ? isChromeExtension ? "BrowserTS (Native CDP)" : "BrowserTS (Standalone Interpreter)"
         : state.language === "go"
           ? "BrowserGo (WASM)"
           : `unkernel (${state.language})`;
@@ -610,13 +581,9 @@ function appendEvalResult(expr, ev) {
 // ============================================================================
 
 async function ensureAdapter() {
-  // Effective JS engine for JS/TS: explicit pref, or auto => CDP when the
-  // debugger permission is already granted (never prompts from "auto").
-  let useCdp = false;
-  if (state.language === "javascript" || state.language === "typescript") {
-    if (state.jsEngine === "cdp") useCdp = true;
-    else if (state.jsEngine === "auto") useCdp = isChromeExtension && (await debuggerPermissionGranted());
-  }
+  const useCdp =
+    isChromeExtension &&
+    (state.language === "javascript" || state.language === "typescript");
 
   const key =
     state.language === "javascript"
@@ -868,8 +835,6 @@ function loadProblemData(data) {
     state.language = data.language;
     ui.langSelect.value = data.language;
   }
-  const isJsLang = state.language === "javascript" || state.language === "typescript";
-  ui.jsEngineSelect.style.display = isJsLang ? "inline-block" : "none";
   state.breakpoints = new Set(Array.isArray(data.breakpoints) ? data.breakpoints : []);
   state.activeLine = null;
   state.sessionState = "idle";
@@ -965,9 +930,6 @@ function initUI() {
 
   ui.langSelect.addEventListener("change", () => {
     state.language = ui.langSelect.value;
-    // Engine selector only applies to JS/TS.
-    const isJs = state.language === "javascript" || state.language === "typescript";
-    ui.jsEngineSelect.style.display = isJs ? "inline-block" : "none";
     // Rust starter: LeetCode's Rust shape (impl Solution only) when the
     // buffer is empty or from another language's template.
     if (state.language === "rust" && !state.code.trim().includes("impl Solution")) {
@@ -992,38 +954,6 @@ function initUI() {
 
   ui.btnDebug.addEventListener("click", startDebugSession);
 
-  // JS engine selector: switching engines drops the active session.
-  ui.jsEngineSelect.value = state.jsEngine;
-  ui.jsEngineSelect.addEventListener("change", async () => {
-    state.jsEngine = ui.jsEngineSelect.value;
-    saveEnginePref(state.jsEngine);
-    // "cdp" needs the debugger permission; request it right here (this change
-    // handler runs inside a user gesture). If declined, revert to Interpreter.
-    if (state.jsEngine === "cdp" && isChromeExtension && !(await debuggerPermissionGranted())) {
-      let ok = false;
-      try {
-        ok = await chrome.permissions.request({ permissions: ["debugger"] });
-      } catch {}
-      if (!ok) {
-        state.jsEngine = "interp";
-        ui.jsEngineSelect.value = "interp";
-        saveEnginePref("interp");
-        setStatus("ready", 'Debugger permission declined — JS engine set to Interpreter.');
-      }
-    }
-    state.sessionGen++;
-    if (state.adapter) {
-      state.adapter.sessionGen = -1;
-      const dying = state.adapter;
-      state.adapter = null;
-      state.adapterKey = "";
-      dying.dispose().catch(() => {});
-    }
-    state.sessionState = "idle";
-    state.activeLine = null;
-    renderCodeView();
-    updateControls();
-  });
   ui.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
   ui.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
   ui.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));

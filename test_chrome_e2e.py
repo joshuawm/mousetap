@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""End-to-end Computer-Use test of the Chrome Extension (MV3 Side Panel)
-running BOTH BrowserJS AND real unkernel.wasm + base-thin.erofs (Python) in Chromium 152.
+"""End-to-end test of the Chrome Extension (MV3 Side Panel)
+running Native CDP and real unkernel/Go runtimes in Chromium.
 """
 import os
 import subprocess
@@ -98,6 +98,24 @@ public:
 };
 """
 
+C_TWO_SUM = """int* twoSum(int* nums, int numsSize, int target, int* returnSize) {
+    int* result = malloc(2 * sizeof(int));
+    for (int i = 0; i < numsSize; i++) {
+        for (int j = i + 1; j < numsSize; j++) {
+            int sum = nums[i] + nums[j];
+            if (sum == target) {
+                result[0] = i;
+                result[1] = j;
+                *returnSize = 2;
+                return result;
+            }
+        }
+    }
+    *returnSize = 0;
+    return result;
+}
+"""
+
 RUST_INVERT_TREE = """use std::rc::Rc;
 use std::cell::RefCell;
 impl Solution {
@@ -115,6 +133,7 @@ impl Solution {
 """
 
 INVERT_TREE_META = '{"name":"invertTree","params":[{"name":"root","type":"TreeNode"}],"return":{"type":"TreeNode"}}'
+TWO_SUM_META = '{"name":"twoSum","params":[{"name":"nums","type":"integer[]"},{"name":"target","type":"integer"}],"return":{"type":"integer[]"}}'
 
 def wait_for_server(url, timeout=10.0):
     t0 = time.time()
@@ -173,9 +192,9 @@ def main():
             assert jspi == "function", "Expected JSPI support in Chromium!"
 
             # =========================================================
-            # TEST 1: In-Browser JavaScript twoSum (default preloaded)
+            # TEST 1: Native CDP JavaScript twoSum (default preloaded)
             # =========================================================
-            print("\n=== TEST 1: BrowserJS twoSum ===")
+            print("\n=== TEST 1: Native CDP JavaScript twoSum ===")
             page.locator("#btn-debug").click()
             page.wait_for_selector('#code-view .code-line.active-line[data-line="5"]', timeout=5000)
             page.screenshot(path=str(SHOT_DIR / "01_js_twosum.png"))
@@ -327,9 +346,9 @@ def main():
             print(f"[java/unkernel] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
 
             # =========================================================
-            # TEST 5: BrowserTS (TypeScript) invertTree + SVG TreeNode
+            # TEST 5: Native CDP TypeScript invertTree + SVG TreeNode
             # =========================================================
-            print("\n=== TEST 5: BrowserTS (TypeScript) invertTree ===")
+            print("\n=== TEST 5: Native CDP TypeScript invertTree ===")
             page.locator('.tab-btn[data-tab="variables"]').click()
             page.locator("#lang-select").select_option("typescript")
             page.locator("#btn-toggle-edit").click()
@@ -342,13 +361,13 @@ def main():
             page.wait_for_selector('#code-view .code-line.active-line[data-line="4"]', timeout=5000)
             t_ts = (time.time() - t_ts0) * 1000
             ts_svg = page.locator("#var-list svg").count()
-            print(f"[ts/browser] Hit BP line 4 (class method) in {t_ts:.1f} ms! SVG count={ts_svg}")
+            print(f"[ts/cdp] Hit BP line 4 (class method) in {t_ts:.1f} ms! SVG count={ts_svg}")
             assert ts_svg >= 1, "Expected TreeNode SVG in TypeScript Variables!"
             page.locator('#code-view .code-line[data-line="4"] .gutter').click()
             page.locator("#btn-continue").click()
             page.locator('.tab-btn[data-tab="console"]').click()
             expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=5000)
-            print(f"[ts/browser] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
+            print(f"[ts/cdp] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
 
             # =========================================================
             # TEST 6: REAL unkernel --wasi + llvm.wasm + GDB C++!
@@ -384,14 +403,62 @@ def main():
             print(f"[cpp/unkernel+wasi] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
 
             # =========================================================
+            # TEST 6a: REAL C ABI + Clang + GDB Two Sum
+            # =========================================================
+            print("\n=== TEST 6a: REAL C11 ABI + unkernel Clang + GDB Two Sum ===")
+            page.locator("#lang-select").select_option("c")
+            page.locator('.tab-btn[data-tab="console"]').click()
+            page.locator("#testcase-input").fill("[2,7,11,15]\n9")
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(C_TWO_SUM)
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#btn-settings").click()
+            page.locator("#cfg-metadata").fill(TWO_SUM_META)
+            page.locator("#btn-save-settings").click()
+            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+
+            t_c0 = time.time()
+            page.locator("#btn-debug").click()
+            try:
+                page.wait_for_selector('#code-view .code-line.active-line[data-line="5"]', timeout=90000)
+            except Exception:
+                print("[debug/c] status-msg:", page.locator("#status-msg").inner_text())
+                print("[debug/c] result:", page.locator("#result-banner").inner_text())
+                print("[debug/c] console_errors:", console_errors)
+                page.screenshot(path=str(SHOT_DIR / "06a_c_error.png"))
+                raise
+            t_c = (time.time() - t_c0) * 1000
+            c_vars = page.locator("#var-list").inner_text()
+            print(f"[c/unkernel+wasi] C11 compile + GDB hit BP line 5 in {t_c:.0f} ms; locals={c_vars.replace(chr(10), ' ')}")
+            assert "numsSize" in c_vars and "target" in c_vars and "i" in c_vars and "j" in c_vars
+            assert "4" in c_vars and "9" in c_vars
+            page.screenshot(path=str(SHOT_DIR / "06a_c_unkernel_stopped.png"))
+
+            page.locator("#btn-step-over").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="6"]', timeout=15000)
+            c_vars_after_step = page.locator("#var-list").inner_text()
+            assert "sum" in c_vars_after_step and "9" in c_vars_after_step
+            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[0,1]", timeout=15000)
+            print(f"[c/unkernel+wasi] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
+
+            # =========================================================
             # TEST 6b: REAL unkernel + rustc.wasm (WASI) + GDB Rust invertTree
             # =========================================================
             print("\n=== TEST 6b: REAL unkernel rustc.wasm + GDB Rust invertTree ===")
-            page.locator('.tab-btn[data-tab="variables"]').click()
             page.locator("#lang-select").select_option("rust")
+            page.locator('.tab-btn[data-tab="console"]').click()
+            page.locator("#testcase-input").fill("[4,2,7,1,3,6,9]")
+            page.locator('.tab-btn[data-tab="variables"]').click()
             page.locator("#btn-toggle-edit").click()
             page.locator("#code-editor").fill(RUST_INVERT_TREE)
             page.locator("#btn-toggle-edit").click()
+            page.locator("#btn-settings").click()
+            page.locator("#cfg-metadata").fill(INVERT_TREE_META)
+            page.locator("#btn-save-settings").click()
             # Set BP on line 9 (n.left = right;); C++ BP on line 7 was already cleared in TEST 6
             page.locator('#code-view .code-line[data-line="9"] .gutter').click()
             t_rs0 = time.time()
@@ -465,7 +532,7 @@ def main():
             if console_errors:
                 print("[warn] Console errors:", console_errors)
                 raise AssertionError(f"Console errors during E2E: {console_errors}")
-            print("\nALL CHROMIUM E2E TESTS PASSED (JS, TS, Python, Go, Java, C++, Rust, JS class/callbacks, Stop)")
+            print("\nALL CHROMIUM E2E TESTS PASSED (JS CDP, TS CDP, Python, Go, Java, C, C++, Rust, JS class/callbacks, Stop)")
             ctx.close()
     finally:
         srv.terminate()

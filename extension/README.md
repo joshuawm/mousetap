@@ -6,16 +6,16 @@ A zero-build Chrome Extension (Manifest V3, Side Panel) for local, step-by-step 
 
 | Language | Runtime | Requirements |
 |---|---|---|
-| JavaScript | Native V8 via `chrome.debugger` (CDP) — `cdp_adapter.js`; falls back to the in-browser AST stepper (`js_stepper.js`, no eval, MV3 CSP-safe) | Required `"debugger"` permission |
-| TypeScript | Same two engines after `ts_strip.js` erases types (line-preserving) | as above |
+| JavaScript | Native V8 via `chrome.debugger` (CDP) — `cdp_adapter.js` | Required `"debugger"` permission |
+| TypeScript | Native V8 after `ts_strip.js` erases types (line-preserving) | as above |
 
-The JS engine selector ("JS Engine: Auto / Native (CDP) / Interpreter" in the
-toolbar, shown for JS/TS) picks per session. Auto = Native when the debugger
-permission is already granted, otherwise Interpreter. Native runs the solution
+JavaScript and TypeScript always use Native CDP in the loaded extension. Native runs the solution
 in a disposable `about:blank` tab (fallback: sandboxed extension page
 `cdp_sandbox.html`) through `Debugger.setBreakpointByUrl` / `Debugger.paused` /
 `evaluateOnCallFrame` — real V8 semantics (classes, async/await, callbacks),
-~10x faster on hot loops than the interpreter.
+~10x faster on hot loops than the interpreter. The in-browser AST stepper
+remains available only to the standalone development preview and parser/unit
+tests; it is not exposed in the extension and is not an automatic fallback.
 
 | Go | Go WASM debugger (`vendor/go/go_dbg.wasm` + `wasm_exec.js`) | `scripts/sync_vendor.sh` |
 | Python / Java / C++ / C | unkernel WASM Linux in the browser (`vendor/unkernel/web.js`) + guest daemons | `scripts/sync_vendor.sh` |
@@ -120,7 +120,7 @@ Debug button is guarded against double-click booting two VMs.
 
 ```sh
 node extension/tests/ts_strip.test.mjs   # TS stripper: line counts, syntax, behavior
-python3 test_chrome_e2e.py               # full Chromium E2E (JS/TS/Python/Go/Java/C++)
+python3 test_chrome_e2e.py               # full Chromium E2E (JS/TS/Python/Go/Java/C/C++/Rust)
 ```
 
 The standalone preview (`test_standalone.html` served over HTTP) exercises

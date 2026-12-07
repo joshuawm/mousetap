@@ -36,8 +36,8 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-# Language dispatch: the same daemon binary serves C++ (default) and Rust.
-# Selected via argv ("--lang rust") or LC_DEBUG_LANG=rust; the Rust branch
+# Language dispatch: the same daemon binary serves C++ (default), C, and Rust.
+# Selected via argv ("--lang c|rust") or LC_DEBUG_LANG; language branches
 # swaps the harness generator, the compile driver, the gdb init script and
 # the user-frame detection.  Kept in cpp-clang/ so the extension can boot
 # one daemon script for both languages.
@@ -60,17 +60,7 @@ def _detect_language(argv: List[str]) -> str:
 
 _detect_language(sys.argv)
 
-# harness_cpp is optional: the C++ branch needs it; a Rust-only image
-# (lang-rust.erofs) does not ship it.
-try:
-    from harness_cpp import PREAMBLE, generate_harness, parse_test_case_lines
-except ImportError:  # Rust-only image
-    PREAMBLE = ""
-    generate_harness = None
-    parse_test_case_lines = None
-
-
-if _detect_language(sys.argv) == "rust":
+if LANGUAGE == "rust":
     # harness_rust.py lives in rust/ (this daemon is shared from cpp-clang/).
     for _p in (
         os.path.join(os.path.dirname(SCRIPT_DIR), "rust"),
@@ -80,7 +70,13 @@ if _detect_language(sys.argv) == "rust":
             sys.path.insert(0, _p)
             break
     import harness_rust as _harness_lang
+elif LANGUAGE == "c":
+    from harness_c import PREAMBLE, generate_harness, parse_test_case_lines
+
+    _harness_lang = None
 else:
+    from harness_cpp import PREAMBLE, generate_harness, parse_test_case_lines
+
     _harness_lang = None
 
 if LANGUAGE == "rust":
@@ -123,7 +119,8 @@ class _TimeLimitExceeded(Exception):
 # ---------------------------------------------------------------------------
 
 _SOL_LOC_RE = re.compile(
-    r"^(?P<path>(?:[^\s:]*[\\/])?sol_[0-9a-f]{16}\.cpp):(?P<line>\d+)(?::(?P<col>\d+))?(?P<rest>.*)$"
+    r"^(?P<path>(?:[^\s:]*[\\/])?sol_[0-9a-f]{16}\.(?:c|cpp)):"
+    r"(?P<line>\d+)(?::(?P<col>\d+))?(?P<rest>.*)$"
 )
 _SEV_RE = re.compile(r"\b(fatal error|error|warning|note)\b:")
 
@@ -137,7 +134,7 @@ def _remap_compile_diagnostics(
 ) -> str:
     """Rewrite compiler diagnostics from harness-absolute to user-relative lines.
 
-    Locations in the generated sol_<hash>.cpp are rewritten to sol.cpp:<user
+    Locations in the generated sol_<hash>.c/.cpp are rewritten to sol.c/.cpp:<user
     line>:<col>.  Diagnostics that point into the generated preamble/epilogue
     (harness code) are relabeled as "[harness] ..." and their caret/code-echo
     lines are dropped.  At most `max_errors` errors are shown.
@@ -164,7 +161,8 @@ def _remap_compile_diagnostics(
                 if severity == "error":
                     errors_shown += 1
                 dropping = False
-                loc = f"sol.cpp:{uline}" + (f":{col}" if col else "")
+                display_name = "sol.c" if src_name.endswith(".c") else "sol.cpp"
+                loc = f"{display_name}:{uline}" + (f":{col}" if col else "")
                 out.append(loc + rest)
             else:
                 if severity == "error" and errors_shown >= max_errors:
@@ -461,6 +459,10 @@ def _is_user_func_name(func: str) -> bool:
     >::vector()', even though the address sits inside the caller."""
     if not func:
         return False
+    if LANGUAGE == "c":
+        # Source-range validation is performed separately. Any function whose
+        # debug location is inside the submitted C source is user code.
+        return True
     # User Solution methods (possibly with namespace qualifiers).
     if "Solution::" in func:
         return True
@@ -933,6 +935,8 @@ class CppDebugDaemon:
     ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
         if LANGUAGE == "rust":
             return self._compile_source_rust(meta, code, test_case)
+        if LANGUAGE == "c":
+            return self._compile_source_c(meta, code, test_case)
         return self._compile_source_cpp(meta, code, test_case)
 
     # -- Rust compilation ---------------------------------------------------
@@ -1025,6 +1029,143 @@ class CppDebugDaemon:
             }
             return None, None, 0, 0, err
 
+        self.bin_cache[cache_key] = (bin_path, src_name, line_offset, user_line_count)
+        return bin_path, src_name, line_offset, user_line_count, None
+
+    def _compile_source_c(
+        self, meta: Dict[str, Any], code: str, test_case: Any
+    ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
+        try:
+            gen = generate_harness(meta, code, test_case)
+        except (TypeError, ValueError, KeyError) as exc:
+            return None, None, 0, 0, f"Unsupported C problem: {exc}"
+
+        source = gen["source"]
+        line_offset = gen["line_offset"]
+        user_line_count = gen["user_line_count"]
+        cache_key = hashlib.sha256(
+            ("c\0" + json.dumps(meta, sort_keys=True) + "\0" + code).encode("utf-8")
+        ).hexdigest()[:16]
+        if cache_key in self.bin_cache:
+            bin_path, src_name, lo, ulc = self.bin_cache[cache_key]
+            if os.path.isfile(bin_path):
+                return bin_path, src_name, lo, ulc, None
+
+        src_name = f"sol_{cache_key}.c"
+        src_path = os.path.join(self.work_dir, src_name)
+        obj_path = os.path.join(self.work_dir, f"sol_{cache_key}.o")
+        bin_path = os.path.join(self.work_dir, f"sol_{cache_key}")
+        with open(src_path, "w", encoding="utf-8") as handle:
+            handle.write(source)
+
+        wasi_llvm = _find_wasi_llvm()
+        if wasi_llvm is not None:
+            clangxx, ldlld = wasi_llvm
+            clang = os.path.join(os.path.dirname(clangxx), "clang")
+            if not _is_wasm_file(clang):
+                clang = clangxx
+            _, gcc_lib, clang_res = _detect_alpine_cxx_paths()
+            compile_cmd = [
+                clang,
+                "-x", "c", "-std=c11", "-g", "-O0", "-c",
+                "-fintegrated-cc1",
+                "-target", "aarch64-alpine-linux-musl",
+                "-fPIE",
+            ]
+            if clang_res:
+                compile_cmd += [
+                    "-resource-dir", clang_res,
+                    "-isystem", os.path.join(clang_res, "include"),
+                ]
+            compile_cmd += ["-isystem", "/usr/include", src_path, "-o", obj_path]
+
+            try:
+                proc = subprocess.Popen(
+                    compile_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                with self._compile_proc_lock:
+                    self._compile_proc = proc
+                try:
+                    comp_out, comp_err = proc.communicate(timeout=COMPILE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    return None, None, 0, 0, (
+                        f"CompileError:\nclang timed out after {COMPILE_TIMEOUT:g}s"
+                    )
+            finally:
+                with self._compile_proc_lock:
+                    self._compile_proc = None
+            if self._abort_requested():
+                return None, None, 0, 0, None
+            if proc.returncode != 0:
+                message = (comp_err or comp_out or "Compilation failed").strip()
+                message = _remap_compile_diagnostics(
+                    message, src_name, line_offset, user_line_count
+                )
+                return None, None, 0, 0, f"CompileError:\n{message}"
+
+            link_cmd = [
+                ldlld, "-flavor", "gnu",
+                "-dynamic-linker", "/lib/ld-musl-aarch64.so.1",
+                "-pie", "--eh-frame-hdr",
+                "-L/usr/lib", "-L/lib",
+            ]
+            if gcc_lib:
+                link_cmd.append(f"-L{gcc_lib}")
+            link_cmd += ["/usr/lib/Scrt1.o", "/usr/lib/crti.o"]
+            if gcc_lib and os.path.isfile(os.path.join(gcc_lib, "crtbeginS.o")):
+                link_cmd.append(os.path.join(gcc_lib, "crtbeginS.o"))
+            link_cmd += [obj_path, "-lm", "-lgcc_s", "-lgcc", "-lc", "-lgcc_s", "-lgcc"]
+            if gcc_lib and os.path.isfile(os.path.join(gcc_lib, "crtendS.o")):
+                link_cmd.append(os.path.join(gcc_lib, "crtendS.o"))
+            link_cmd += ["/usr/lib/crtn.o", "-o", bin_path]
+
+            linked = subprocess.run(
+                link_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            )
+            if linked.returncode != 0:
+                message = (linked.stderr or linked.stdout or "Link failed").strip()
+                return None, None, 0, 0, f"LinkError:\n{message}"
+        else:
+            compiler = shutil.which("clang") or shutil.which("gcc")
+            if not compiler:
+                return None, None, 0, 0, "No C compiler (llvm.wasm, clang, or gcc) found"
+            cmd = [compiler, "-x", "c", "-std=c11", "-g", "-O0", src_path, "-o", bin_path]
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                )
+                with self._compile_proc_lock:
+                    self._compile_proc = proc
+                try:
+                    comp_out, comp_err = proc.communicate(timeout=COMPILE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    return None, None, 0, 0, (
+                        f"CompileError:\n{compiler} timed out after {COMPILE_TIMEOUT:g}s"
+                    )
+            finally:
+                with self._compile_proc_lock:
+                    self._compile_proc = None
+            if self._abort_requested():
+                return None, None, 0, 0, None
+            if proc.returncode != 0:
+                message = (comp_err or comp_out or "Compilation failed").strip()
+                message = _remap_compile_diagnostics(
+                    message, src_name, line_offset, user_line_count
+                )
+                return None, None, 0, 0, f"CompileError:\n{message}"
+
+        os.chmod(bin_path, 0o755)
+        try:
+            os.remove(obj_path)
+        except OSError:
+            pass
         self.bin_cache[cache_key] = (bin_path, src_name, line_offset, user_line_count)
         return bin_path, src_name, line_offset, user_line_count, None
 

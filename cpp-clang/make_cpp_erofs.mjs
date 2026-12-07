@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Build /data/lc-debug/assets/lang-cpp.erofs: clean Alpine rootfs with
 // WASI llvm.wasm (AArch64 clang+lld), Clang headers, libstdc++/musl-dev/CRT,
-// GDB + trimmed Python3, /opt/lc-debug/{gdb_daemon.py,harness_cpp.py,stl_inspect.py},
+// GDB + trimmed Python3, /opt/lc-debug/{gdb_daemon.py,harness_c.py,harness_cpp.py,stl_inspect.py},
 // and prebuilt /opt/lc-debug/lc_preamble.hpp.pch.
 
 import { execFileSync } from "node:child_process";
@@ -81,9 +81,9 @@ done
 sudo chmod -R a+rX /usr/local/lib/clang
 
 echo "=== Installing /opt/lc-debug scripts ==="
-sudo cp /mnt/cpp/gdb_daemon.py /mnt/cpp/harness_cpp.py /mnt/cpp/stl_inspect.py /opt/lc-debug/
+sudo cp /mnt/cpp/gdb_daemon.py /mnt/cpp/harness_c.py /mnt/cpp/harness_cpp.py /mnt/cpp/stl_inspect.py /opt/lc-debug/
 sudo chmod 755 /opt/lc-debug/gdb_daemon.py
-sudo chmod 644 /opt/lc-debug/harness_cpp.py /opt/lc-debug/stl_inspect.py
+sudo chmod 644 /opt/lc-debug/harness_c.py /opt/lc-debug/harness_cpp.py /opt/lc-debug/stl_inspect.py
 
 echo "=== Building /opt/lc-debug/lc_preamble.hpp.pch via llvm.wasm ==="
 python3 -c '

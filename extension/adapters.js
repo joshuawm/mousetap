@@ -261,10 +261,15 @@ export class UnkernelAdapter extends DebugAdapter {
     } else {
       const isCpp = this.#language === "cpp" || this.#language === "c";
       const isRust = this.#language === "rust";
-      // Rust: same gdb_daemon script, dispatched to its Rust branch via
-      // --lang rust (harness + rustc driver + rust_inspect.py init script).
+      // C and Rust share the daemon transport but use language-specific
+      // harnesses and compilers selected by --lang.
       const daemonPath = isCpp ? cppDaemonPath : isRust ? rustDaemonPath : pythonDaemonPath;
-      const daemonArgs = isRust ? ["--lang", "rust"] : [];
+      const daemonArgs =
+        this.#language === "c"
+          ? ["--lang", "c"]
+          : isRust
+            ? ["--lang", "rust"]
+            : [];
       this.emit({ event: "status", message: `Spawning resident daemon: python3 -u ${daemonPath}${daemonArgs.length ? " " + daemonArgs.join(" ") : ""}` });
       this.#proc = await this.#vm.spawn("python3", ["-u", daemonPath, ...daemonArgs], { pty: false });
     }
