@@ -25,41 +25,56 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .monaco-editor .lc-dbg-bp-glyph {
+      .monaco-editor [class*="monacoDebuggerBreakpoint"]::before,
+      .monaco-editor [class*="monacoDebuggerBreakpoint"]::after {
+        display: none !important;
+        content: none !important;
+      }
+      .monaco-editor .cgmr.lc-dbg-bp-glyph {
         display: flex !important;
         align-items: center;
         justify-content: center;
         cursor: pointer;
+        background: none !important;
       }
-      .monaco-editor .lc-dbg-bp-glyph::before {
-        content: "";
-        display: block;
+      .monaco-editor .cgmr.lc-dbg-bp-glyph::before {
+        content: "" !important;
+        display: block !important;
         width: 10px;
         height: 10px;
         border-radius: 50%;
         background: #ef4444;
         box-shadow: 0 0 0 1.5px rgba(239, 68, 68, 0.35);
       }
-      .monaco-editor .lc-dbg-active-glyph {
+      .monaco-editor .cgmr.lc-dbg-bp-glyph::after,
+      .monaco-editor .cgmr.lc-dbg-active-glyph::after,
+      .monaco-editor .cgmr.lc-dbg-bp-active-glyph::after {
+        display: none !important;
+        content: none !important;
+      }
+      .monaco-editor .cgmr.lc-dbg-active-glyph {
         display: flex !important;
         align-items: center;
         justify-content: center;
+        background: none !important;
       }
-      .monaco-editor .lc-dbg-active-glyph::before {
-        content: "▶";
+      .monaco-editor .cgmr.lc-dbg-active-glyph::before {
+        content: "▶" !important;
+        display: block !important;
         color: #f59e0b;
         font-size: 11px;
         line-height: 1;
         text-shadow: 0 0 4px rgba(245, 158, 11, 0.6);
       }
-      .monaco-editor .lc-dbg-bp-active-glyph {
+      .monaco-editor .cgmr.lc-dbg-bp-active-glyph {
         display: flex !important;
         align-items: center;
         justify-content: center;
+        background: none !important;
       }
-      .monaco-editor .lc-dbg-bp-active-glyph::before {
-        content: "";
-        display: block;
+      .monaco-editor .cgmr.lc-dbg-bp-active-glyph::before {
+        content: "" !important;
+        display: block !important;
         width: 10px;
         height: 10px;
         border-radius: 50%;

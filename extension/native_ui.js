@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 unkernel contributors
-// Native in-page LeetCode Debugger UI:
-//   - Injects a native Debug button into LeetCode's top toolbar (next to Run/Submit)
-//   - Injects a native "调试 / Debug" tab & Shadow DOM Debug Panel into LeetCode's
-//     bottom-right Testcase/Result panel (with docked-drawer fallback)
-//   - Syncs breakpoints & active-line highlight directly with LeetCode's Monaco editor
-//   - Streams Unified JSON Debug Protocol over chrome.runtime.connect("lc-debug-native")
+// Native in-page LeetCode Debugger UI (VS Code-style UX):
+//   - Top toolbar native Debug button (next to Run/Submit)
+//   - Floating draggable VS Code Debug Control Bar at top-center of Code Editor
+//     (Continue / Step Over / Step Into / Step Out / Restart / Stop)
+//   - Bottom "调试 / Debug" tab & Shadow DOM panel with:
+//       * VARIABLES (auto-cleared on Stop/Exit/Error, TreeNode SVG & ListNode viz)
+//       * WATCH (pinned expressions auto-evaluated on every pause)
+//       * DEBUG CONSOLE (return/error banner, stdout, and one-off > eval prompt)
 
 (() => {
   if (window.__LC_DEBUG_NATIVE_UI__) return;
@@ -15,17 +17,21 @@
   const L = {
     debugBtn: "Debug",
     tabTitle: isZh ? "调试" : "Debug",
-    noVars: isZh ? "当前栈帧暂无局部变量" : "No local variables in current frame.",
+    noVars: isZh ? "当前未暂停" : "Not paused.",
+    noLocalsInFrame: isZh ? "当前栈帧暂无局部变量" : "No local variables in current frame.",
     idleHint: isZh
-      ? "点击代码行号左侧打断点，点击顶部 Debug 开始本地单步调试（无需手动 Sync）"
-      : "Click the Monaco gutter to set breakpoints, then press Debug in the top bar.",
+      ? "点击行号左侧打断点，按顶部 Debug 开始调试"
+      : "Click the gutter to set breakpoints, then press Debug.",
     running: isZh ? "正在启动调试..." : "Starting debug session...",
     stopped: isZh ? "已停止" : "Stopped.",
-    evalPlaceholder: isZh ? "暂停时输入表达式求值 (Enter)..." : "Evaluate expression while paused (Enter)...",
-    evalNeedPause: isZh ? "请先在断点或单步处暂停后再求值。" : "Pause at a breakpoint or step before evaluating.",
-    varsTitle: isZh ? "变量" : "Variables",
-    watchTitle: isZh ? "表达式求值" : "Evaluate",
-    consoleTitle: isZh ? "输出 & 结果" : "Output & Result",
+    watchEmpty: isZh ? "点击 + 添加 Watch 表达式" : "Click + to add watch expressions",
+    watchPlaceholder: isZh ? "输入表达式按 Enter 添加..." : "Expression to watch (Enter)...",
+    evalPlaceholder: isZh ? "输入表达式求值 (Enter)..." : "Evaluate expression (Enter)...",
+    evalNeedPause: isZh ? "请先暂停后再求值。" : "Pause at a breakpoint or step before evaluating.",
+    varsTitle: "VARIABLES",
+    watchTitle: "WATCH",
+    consoleTitle: isZh ? "输出与控制台" : "DEBUG CONSOLE",
+    notAvail: "<not available>",
     bps: (n) => (isZh ? `${n} 个断点` : `${n} bp${n === 1 ? "" : "s"}`),
   };
 
@@ -45,20 +51,27 @@
     statusClass: "ready",
     statusText: L.idleHint,
     stdout: "",
-    pendingEvalExpr: null,
     sessionGen: 0,
     starting: false,
     panelOpen: false,
     usingFallbackDrawer: false,
+    // Watch list: [{ id, expr, value, error, hasValue }]
+    watches: [],
+    nextWatchId: 1,
+    // Sequential eval queue: [{ kind: 'watch'|'console', id?, expr }]
+    evalQueue: [],
+    activeEval: null,
   };
 
   let port = null;
   let topBtnEl = null;
   let tabBtnEl = null;
   let panelHostEl = null;
-  let shadowRoot = null;
+  let floatingBarEl = null;
+  let floatDom = null;
   let dom = null;
   let observedTabbar = null;
+  let floatCustomPos = null; // { left, top } once user drags the floating bar
 
   // ==========================================================================
   // Visualizers (TreeNode SVG + ListNode Box-and-Arrow + Values)
@@ -112,12 +125,12 @@
     }
     layout(root);
 
-    const nodeR = 13;
-    const stepX = 34;
-    const stepY = 40;
-    const padX = 22;
-    const padY = 20;
-    const width = Math.max(120, (order - 1) * stepX + padX * 2);
+    const nodeR = 12;
+    const stepX = 32;
+    const stepY = 36;
+    const padX = 20;
+    const padY = 18;
+    const width = Math.max(110, (order - 1) * stepX + padX * 2);
     const height = maxDepth * stepY + padY * 2;
 
     const svgNS = "http://www.w3.org/2000/svg";
@@ -219,7 +232,8 @@
   }
 
   function renderValueElement(val) {
-    const container = document.createElement("div");
+    const container = document.createElement("span");
+    container.className = "val-wrap";
     if (val === null || val === undefined) {
       const s = document.createElement("span");
       s.className = "val-null";
@@ -278,7 +292,7 @@
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "RUNTIME_INFO") {
         state.runtimeLabel = msg.runtime || "";
-        updatePanelControls();
+        updateControls();
         return;
       }
       if (msg.type === "EVENT") {
@@ -288,9 +302,7 @@
     port.onDisconnect.addListener(() => {
       port = null;
       if (state.sessionState !== "idle") {
-        state.sessionState = "idle";
-        setMonacoActiveLine(null);
-        updatePanelControls();
+        clearSessionRuntimeUI();
       }
     });
     return port;
@@ -299,6 +311,46 @@
   function sendPortCmd(cmd, payload = {}) {
     const p = ensurePort();
     p.postMessage({ cmd, payload });
+  }
+
+  // ==========================================================================
+  // Eval Queue (coordinates Watch auto-eval & Console eval without collisions)
+  // ==========================================================================
+
+  function resetEvalQueue() {
+    state.evalQueue = [];
+    state.activeEval = null;
+  }
+
+  function enqueueEval(item) {
+    state.evalQueue.push(item);
+    pumpEvalQueue();
+  }
+
+  function pumpEvalQueue() {
+    if (state.activeEval || state.evalQueue.length === 0) return;
+    if (state.sessionState !== "paused") {
+      state.evalQueue = [];
+      return;
+    }
+    state.activeEval = state.evalQueue.shift();
+    sendPortCmd("eval", { expr: state.activeEval.expr });
+  }
+
+  function evaluateAllWatches() {
+    if (state.sessionState !== "paused" || state.watches.length === 0) return;
+    for (const w of state.watches) {
+      enqueueEval({ kind: "watch", id: w.id, expr: w.expr });
+    }
+  }
+
+  function clearWatchValues() {
+    for (const w of state.watches) {
+      w.hasValue = false;
+      w.value = undefined;
+      w.error = null;
+    }
+    renderWatches();
   }
 
   // ==========================================================================
@@ -319,7 +371,7 @@
     state.breakpoints = [];
     state.activeLine = null;
     window.postMessage({ type: "LC_DEBUG_RESET" }, "*");
-    updatePanelControls();
+    updateControls();
   }
 
   window.addEventListener("message", (event) => {
@@ -328,21 +380,41 @@
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "LC_DEBUG_BREAKPOINTS_CHANGED") {
       state.breakpoints = Array.isArray(msg.breakpoints) ? msg.breakpoints : [];
-      updatePanelControls();
+      updateControls();
       if (state.sessionState === "paused" || state.sessionState === "running") {
         sendPortCmd("setBreakpoints", { breakpoints: state.breakpoints });
       }
     } else if (msg.type === "LC_DEBUG_MONACO_ATTACHED") {
       if (Array.isArray(msg.breakpoints)) {
         state.breakpoints = msg.breakpoints;
-        updatePanelControls();
+        updateControls();
       }
     }
   });
 
   // ==========================================================================
-  // Debug Actions & Event Handling
+  // Rendering & State Transitions
   // ==========================================================================
+
+  function isDarkTheme() {
+    if (document.documentElement.classList.contains("dark")) return true;
+    const bg = getComputedStyle(document.body).backgroundColor || "";
+    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    if (m) {
+      const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+      return lum < 128;
+    }
+    return true;
+  }
+
+  function syncThemeClasses() {
+    const dark = isDarkTheme();
+    const theme = dark ? "dark" : "light";
+    if (topBtnEl) topBtnEl.dataset.theme = theme;
+    if (tabBtnEl) tabBtnEl.dataset.theme = theme;
+    if (panelHostEl) panelHostEl.classList.toggle("light", !dark);
+    if (floatingBarEl) floatingBarEl.classList.toggle("light", !dark);
+  }
 
   function setStatus(cls, text) {
     state.statusClass = cls;
@@ -350,10 +422,53 @@
     if (dom) {
       dom.statusDot.className = `status-dot ${cls}`;
       dom.statusMsg.textContent = text;
+      dom.statusMsg.title = text;
     }
   }
 
-  function updatePanelControls() {
+  function clearVariables(msg = L.noVars) {
+    if (!dom) return;
+    dom.varList.innerHTML = `<div class="empty-state">${msg}</div>`;
+  }
+
+  function clearSessionRuntimeUI(statusCls = "ready", statusMsg = L.stopped) {
+    state.sessionState = "idle";
+    resetEvalQueue();
+    setMonacoActiveLine(null);
+    clearVariables(L.noVars);
+    clearWatchValues();
+    updateControls();
+    setStatus(statusCls, statusMsg);
+  }
+
+  function positionFloatingBar() {
+    if (!floatingBarEl) return;
+    if (floatCustomPos) {
+      floatingBarEl.style.left = `${floatCustomPos.left}px`;
+      floatingBarEl.style.top = `${floatCustomPos.top}px`;
+      floatingBarEl.style.transform = "none";
+      return;
+    }
+    // Center over the Code Editor pane (VS Code style: top-center of editor)
+    const editorEl = document.querySelector(".monaco-editor");
+    if (editorEl) {
+      const r = editorEl.getBoundingClientRect();
+      if (r.width > 160 && r.height > 80) {
+        const centerX = Math.round(r.left + r.width / 2);
+        const topY = Math.max(8, Math.round(r.top + 6));
+        floatingBarEl.style.left = `${centerX}px`;
+        floatingBarEl.style.top = `${topY}px`;
+        floatingBarEl.style.transform = "translateX(-50%)";
+        return;
+      }
+    }
+    floatingBarEl.style.left = "50%";
+    floatingBarEl.style.top = "54px";
+    floatingBarEl.style.transform = "translateX(-50%)";
+  }
+
+  function updateControls() {
+    syncThemeClasses();
     const paused = state.sessionState === "paused";
     const active = state.sessionState === "running" || paused;
 
@@ -362,7 +477,7 @@
       topBtnEl.classList.toggle("lc-dbg-paused", paused);
       const label = topBtnEl.querySelector(".lc-dbg-btn-label");
       if (label) {
-        label.textContent = paused ? "Paused" : active ? "Running..." : L.debugBtn;
+        label.textContent = paused ? "Paused" : active ? "Debugging" : L.debugBtn;
       }
     }
 
@@ -375,15 +490,21 @@
       }
     }
 
-    if (!dom) return;
-    dom.btnDebug.disabled = active;
-    dom.btnContinue.disabled = !paused;
-    dom.btnStepOver.disabled = !paused;
-    dom.btnStepInto.disabled = !paused;
-    dom.btnStepOut.disabled = !paused;
-    dom.btnStop.disabled = !active;
-    dom.bpBadge.textContent = L.bps(state.breakpoints.length);
-    dom.runtimeBadge.textContent = state.runtimeLabel || state.language || "ready";
+    if (floatingBarEl && floatDom) {
+      floatingBarEl.style.display = active ? "flex" : "none";
+      if (active) positionFloatingBar();
+      floatDom.btnContinue.disabled = !paused;
+      floatDom.btnStepOver.disabled = !paused;
+      floatDom.btnStepInto.disabled = !paused;
+      floatDom.btnStepOut.disabled = !paused;
+      floatDom.btnRestart.disabled = state.starting;
+      floatDom.btnStop.disabled = !active;
+    }
+
+    if (dom) {
+      dom.bpBadge.textContent = L.bps(state.breakpoints.length);
+      dom.runtimeBadge.textContent = state.runtimeLabel || state.language || "ready";
+    }
   }
 
   function renderVariables(locals) {
@@ -391,39 +512,124 @@
     dom.varList.innerHTML = "";
     const entries = Object.entries(locals || {});
     if (entries.length === 0) {
-      dom.varList.innerHTML = `<div class="empty-state">${L.noVars}</div>`;
+      dom.varList.innerHTML = `<div class="empty-state">${L.noLocalsInFrame}</div>`;
       return;
     }
     for (const [name, val] of entries) {
-      const card = document.createElement("div");
-      card.className = "var-card";
       const isRich =
         val && typeof val === "object" && !Array.isArray(val) &&
         (val.$type === "TreeNode" || val.$type === "ListNode");
 
       const row = document.createElement("div");
-      row.className = "var-row";
+      row.className = `kv-row${isRich ? " rich" : ""}`;
+
+      const line = document.createElement("div");
+      line.className = "kv-line";
       const nameEl = document.createElement("span");
       nameEl.className = "var-name";
       nameEl.textContent = name;
-      row.appendChild(nameEl);
+      line.appendChild(nameEl);
+
+      const sep = document.createElement("span");
+      sep.className = "var-sep";
+      sep.textContent = ":";
+      line.appendChild(sep);
 
       if (!isRich) {
-        const eq = document.createElement("span");
-        eq.className = "var-eq";
-        eq.textContent = "=";
-        row.appendChild(eq);
-        row.appendChild(renderValueElement(val));
-        card.appendChild(row);
+        line.appendChild(renderValueElement(val));
+        row.appendChild(line);
       } else {
-        card.appendChild(row);
-        card.appendChild(renderValueElement(val));
+        row.appendChild(line);
+        row.appendChild(renderValueElement(val));
       }
-      dom.varList.appendChild(card);
+      dom.varList.appendChild(row);
     }
   }
 
-  function appendEvalResult(expr, ev) {
+  function renderWatches() {
+    if (!dom) return;
+    dom.watchList.innerHTML = "";
+    if (state.watches.length === 0) {
+      dom.watchList.innerHTML = `<div class="empty-state">${L.watchEmpty}</div>`;
+      return;
+    }
+    for (const w of state.watches) {
+      const isRich =
+        w.hasValue &&
+        !w.error &&
+        w.value &&
+        typeof w.value === "object" &&
+        !Array.isArray(w.value) &&
+        (w.value.$type === "TreeNode" || w.value.$type === "ListNode");
+
+      const row = document.createElement("div");
+      row.className = `kv-row watch-row${isRich ? " rich" : ""}`;
+
+      const line = document.createElement("div");
+      line.className = "kv-line";
+
+      const exprEl = document.createElement("span");
+      exprEl.className = "watch-expr";
+      exprEl.textContent = w.expr;
+      line.appendChild(exprEl);
+
+      const sep = document.createElement("span");
+      sep.className = "var-sep";
+      sep.textContent = ":";
+      line.appendChild(sep);
+
+      if (!w.hasValue) {
+        const na = document.createElement("span");
+        na.className = "val-null";
+        na.textContent = L.notAvail;
+        line.appendChild(na);
+      } else if (w.error) {
+        const err = document.createElement("span");
+        err.className = "val-err";
+        err.textContent = w.error;
+        line.appendChild(err);
+      } else if (!isRich) {
+        line.appendChild(renderValueElement(w.value));
+      }
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "watch-rm";
+      rmBtn.title = "Remove watch";
+      rmBtn.textContent = "×";
+      rmBtn.addEventListener("click", () => {
+        state.watches = state.watches.filter((x) => x.id !== w.id);
+        renderWatches();
+      });
+      line.appendChild(rmBtn);
+      row.appendChild(line);
+
+      if (isRich) {
+        row.appendChild(renderValueElement(w.value));
+      }
+
+      dom.watchList.appendChild(row);
+    }
+  }
+
+  function addWatchExpression(rawExpr) {
+    const expr = (rawExpr || "").trim();
+    if (!expr) return;
+    const item = {
+      id: state.nextWatchId++,
+      expr,
+      value: undefined,
+      error: null,
+      hasValue: false,
+    };
+    state.watches.push(item);
+    renderWatches();
+    if (state.sessionState === "paused") {
+      enqueueEval({ kind: "watch", id: item.id, expr: item.expr });
+    }
+  }
+
+  function appendConsoleEval(expr, ev) {
     if (!dom) return;
     const item = document.createElement("div");
     item.className = "eval-item";
@@ -439,14 +645,19 @@
     } else {
       item.appendChild(renderValueElement(ev.result));
     }
-    dom.evalHistory.prepend(item);
+    dom.evalHistory.appendChild(item);
+    dom.consoleScroll.scrollTop = dom.consoleScroll.scrollHeight;
   }
+
+  // ==========================================================================
+  // Debug Actions & Event Handling
+  // ==========================================================================
 
   function handleAdapterEvent(ev) {
     if (!ev || typeof ev !== "object") return;
     switch (ev.event) {
       case "ready":
-        setStatus("ready", `${state.runtimeLabel || state.language} ready.`);
+        setStatus("ready", `${state.runtimeLabel || state.language} ready`);
         break;
       case "status":
         setStatus("running", ev.message || "Working...");
@@ -454,36 +665,52 @@
       case "stopped":
         state.sessionState = "paused";
         state.activeFunction = ev.function || "";
+        resetEvalQueue();
         setMonacoActiveLine(ev.line ?? null);
         if (ev.stdout) {
           state.stdout += ev.stdout;
           if (dom) dom.consoleOutput.textContent = state.stdout;
         }
         renderVariables(ev.locals);
-        updatePanelControls();
+        updateControls();
         setStatus("paused", `Paused at ${state.activeFunction || "<frame>"} : line ${ev.line}`);
+        evaluateAllWatches();
         break;
       case "evalResult": {
-        const expr = state.pendingEvalExpr ?? "";
-        state.pendingEvalExpr = null;
-        appendEvalResult(expr, ev);
+        const cur = state.activeEval;
+        state.activeEval = null;
+        if (cur?.kind === "watch") {
+          const w = state.watches.find((x) => x.id === cur.id);
+          if (w) {
+            w.hasValue = true;
+            w.error = ev.error || null;
+            w.value = ev.result;
+            renderWatches();
+          }
+        } else if (cur?.kind === "console") {
+          appendConsoleEval(cur.expr, ev);
+        }
+        pumpEvalQueue();
         break;
       }
       case "exited":
         state.sessionState = "idle";
+        resetEvalQueue();
         setMonacoActiveLine(null);
+        clearVariables(L.noVars);
+        clearWatchValues();
         if (ev.stdout) {
           state.stdout += ev.stdout;
           if (dom) dom.consoleOutput.textContent = state.stdout;
         }
-        updatePanelControls();
+        updateControls();
         if (dom) {
           dom.resultBanner.style.display = "block";
           dom.resultBanner.innerHTML = "";
           if (ev.error) {
             dom.resultBanner.className = "result-banner err";
             dom.resultBanner.textContent = `Error: ${ev.error}`;
-            setStatus("error", `Error: ${ev.error}`);
+            setStatus("error", isZh ? "运行/编译出错（见右侧输出）" : "Exited with error (see console)");
           } else {
             dom.resultBanner.className = "result-banner ok";
             const label = document.createElement("div");
@@ -500,15 +727,17 @@
               viz.appendChild(renderListDiagram(ev.returnValue));
               dom.resultBanner.appendChild(viz);
             }
-            setStatus("ready", `Finished. Return = ${JSON.stringify(ev.returnValue)}`);
+            setStatus("ready", `Return = ${JSON.stringify(ev.returnValue)}`);
           }
         }
         break;
       case "error":
-        state.sessionState = "idle";
-        setMonacoActiveLine(null);
-        updatePanelControls();
-        setStatus("error", ev.message || "Unknown debugger error");
+        clearSessionRuntimeUI("error", ev.message || "Debugger error");
+        if (dom) {
+          dom.resultBanner.style.display = "block";
+          dom.resultBanner.className = "result-banner err";
+          dom.resultBanner.textContent = `Error: ${ev.message || "Unknown debugger error"}`;
+        }
         break;
     }
   }
@@ -521,14 +750,17 @@
     state.starting = true;
     state.sessionGen++;
     state.stdout = "";
+    resetEvalQueue();
     state.sessionState = "running";
     setMonacoActiveLine(null);
+    clearWatchValues();
     if (dom) {
       dom.consoleOutput.textContent = "";
+      dom.evalHistory.innerHTML = "";
       dom.resultBanner.style.display = "none";
-      dom.varList.innerHTML = `<div class="empty-state">${L.running}</div>`;
+      clearVariables(L.running);
     }
-    updatePanelControls();
+    updateControls();
     setStatus("running", L.running);
 
     try {
@@ -543,7 +775,6 @@
       state.metaData = prob.metaData || {};
       state.language = prob.language || "javascript";
 
-      // Read optional user preferences saved in chrome.storage.local
       let jsEngine = "auto";
       let config = null;
       try {
@@ -562,60 +793,243 @@
         config,
       });
     } catch (err) {
-      state.sessionState = "idle";
-      updatePanelControls();
-      setStatus("error", err?.message || String(err));
+      clearSessionRuntimeUI("error", err?.message || String(err));
     } finally {
       state.starting = false;
+      updateControls();
     }
   }
 
   function sendStepCommand(cmd) {
     if (cmd === "quit") {
       sendPortCmd("quit");
-      state.sessionState = "idle";
-      setMonacoActiveLine(null);
-      updatePanelControls();
-      setStatus("ready", L.stopped);
+      clearSessionRuntimeUI("ready", L.stopped);
       return;
     }
     if (state.sessionState !== "paused") return;
+    resetEvalQueue();
     state.sessionState = "running";
-    updatePanelControls();
+    updateControls();
     setStatus("running", `Executing ${cmd}...`);
     sendPortCmd(cmd);
   }
 
   // ==========================================================================
-  // Shadow DOM Panel Builder
+  // Floating VS Code Debug Control Bar (Shadow DOM, Draggable)
   // ==========================================================================
 
-  function isDarkTheme() {
-    if (document.documentElement.classList.contains("dark")) return true;
-    const bg = getComputedStyle(document.body).backgroundColor || "";
-    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-    if (m) {
-      const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
-      return lum < 128;
+  function ensureFloatingBar() {
+    if (floatingBarEl && document.contains(floatingBarEl)) return floatingBarEl;
+    if (!floatingBarEl) {
+      floatingBarEl = document.createElement("div");
+      floatingBarEl.id = "lc-debug-floating-bar";
+      const root = floatingBarEl.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = `
+        :host {
+          --bar-bg: #252526;
+          --bar-border: rgba(255, 255, 255, 0.14);
+          --bar-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+          --hover: rgba(255, 255, 255, 0.1);
+          --sep: rgba(255, 255, 255, 0.14);
+          --grip: #858585;
+          --blue: #75beff;
+          --green: #89d185;
+          --red: #f48771;
+          position: fixed;
+          z-index: 10000;
+          display: none;
+          align-items: center;
+          gap: 2px;
+          padding: 4px 6px;
+          border-radius: 7px;
+          background: var(--bar-bg);
+          border: 1px solid var(--bar-border);
+          box-shadow: var(--bar-shadow);
+          user-select: none;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        :host(.light) {
+          --bar-bg: #f3f3f3;
+          --bar-border: rgba(0, 0, 0, 0.14);
+          --bar-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+          --hover: rgba(0, 0, 0, 0.08);
+          --sep: rgba(0, 0, 0, 0.12);
+          --grip: #888888;
+          --blue: #007acc;
+          --green: #388a34;
+          --red: #e51400;
+        }
+        .grip {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 14px;
+          height: 24px;
+          color: var(--grip);
+          cursor: grab;
+        }
+        .grip:active { cursor: grabbing; }
+        .vbtn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 28px;
+          height: 26px;
+          border: none;
+          border-radius: 5px;
+          background: transparent;
+          cursor: pointer;
+          padding: 0;
+          transition: background 0.1s;
+        }
+        .vbtn:hover:not(:disabled) { background: var(--hover); }
+        .vbtn:disabled { opacity: 0.32; cursor: default; }
+        .vbtn.blue { color: var(--blue); }
+        .vbtn.green { color: var(--green); }
+        .vbtn.red { color: var(--red); }
+        .sep {
+          width: 1px;
+          height: 16px;
+          background: var(--sep);
+          margin: 0 3px;
+        }
+      `;
+      root.appendChild(style);
+
+      const frag = document.createElement("div");
+      frag.style.cssText = "display:flex;align-items:center;gap:2px;";
+      frag.innerHTML = `
+        <div id="f-grip" class="grip" title="Drag toolbar">
+          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+            <circle cx="3" cy="3" r="1.1"/><circle cx="7" cy="3" r="1.1"/>
+            <circle cx="3" cy="7" r="1.1"/><circle cx="7" cy="7" r="1.1"/>
+            <circle cx="3" cy="11" r="1.1"/><circle cx="7" cy="11" r="1.1"/>
+          </svg>
+        </div>
+        <button id="f-continue" class="vbtn blue" title="Continue (F8)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+            <rect x="2.5" y="3" width="2" height="10" rx="0.5"/>
+            <path d="M6.2 3.2a.6.6 0 0 1 .93-.5l6.1 4.8a.6.6 0 0 1 0 .94l-6.1 4.8a.6.6 0 0 1-.93-.5V3.2z"/>
+          </svg>
+        </button>
+        <button id="f-over" class="vbtn blue" title="Step Over (F10)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.5 9.5a5.5 5.5 0 0 1 10.2-2.2"/>
+            <polyline points="13.5 3.8 13 7.6 9.3 7"/>
+            <circle cx="8" cy="12.2" r="1.5" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button id="f-into" class="vbtn blue" title="Step Into (F11)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="8" y1="2.2" x2="8" y2="9.5"/>
+            <polyline points="4.8 6.8 8 10 11.2 6.8"/>
+            <circle cx="8" cy="13" r="1.5" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button id="f-out" class="vbtn blue" title="Step Out (Shift+F11)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="8" y1="9.8" x2="8" y2="2.5"/>
+            <polyline points="4.8 5.2 8 2 11.2 5.2"/>
+            <circle cx="8" cy="13" r="1.5" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <span class="sep"></span>
+        <button id="f-restart" class="vbtn green" title="Restart">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13 8a5 5 0 1 1-1.4-3.5"/>
+            <polyline points="13 2.5 13 6 9.5 6"/>
+          </svg>
+        </button>
+        <button id="f-stop" class="vbtn red" title="Stop">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+            <rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/>
+          </svg>
+        </button>
+      `;
+      root.appendChild(frag);
+
+      const $ = (id) => root.getElementById(id);
+      floatDom = {
+        grip: $("f-grip"),
+        btnContinue: $("f-continue"),
+        btnStepOver: $("f-over"),
+        btnStepInto: $("f-into"),
+        btnStepOut: $("f-out"),
+        btnRestart: $("f-restart"),
+        btnStop: $("f-stop"),
+      };
+
+      floatDom.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
+      floatDom.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
+      floatDom.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));
+      floatDom.btnStepOut.addEventListener("click", () => sendStepCommand("stepOut"));
+      floatDom.btnRestart.addEventListener("click", () => {
+        sendPortCmd("quit");
+        startNativeDebug();
+      });
+      floatDom.btnStop.addEventListener("click", () => sendStepCommand("quit"));
+
+      // Drag behavior on grip
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let origLeft = 0;
+      let origTop = 0;
+      floatDom.grip.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        dragging = true;
+        const rect = floatingBarEl.getBoundingClientRect();
+        origLeft = rect.left;
+        origTop = rect.top;
+        startX = e.clientX;
+        startY = e.clientY;
+        floatingBarEl.style.transform = "none";
+        floatingBarEl.style.left = `${origLeft}px`;
+        floatingBarEl.style.top = `${origTop}px`;
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (!dragging) return;
+        const left = Math.max(4, Math.min(window.innerWidth - 180, origLeft + (e.clientX - startX)));
+        const top = Math.max(4, Math.min(window.innerHeight - 40, origTop + (e.clientY - startY)));
+        floatCustomPos = { left, top };
+        floatingBarEl.style.left = `${left}px`;
+        floatingBarEl.style.top = `${top}px`;
+      });
+      window.addEventListener("mouseup", () => {
+        dragging = false;
+      });
     }
-    return true;
+
+    if (document.body && floatingBarEl.parentElement !== document.body) {
+      document.body.appendChild(floatingBarEl);
+    }
+    return floatingBarEl;
   }
+
+  // ==========================================================================
+  // Bottom Shadow DOM Panel Builder (Variables + Watch + Debug Console)
+  // ==========================================================================
 
   function buildPanelShadowDom(host) {
     const root = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = `
       :host {
-        --bg: #1a1a1a;
-        --bg-elev: #262626;
-        --bg-card: #222222;
+        --bg: #1e1e1e;
+        --bg-elev: #252526;
+        --bg-hover: rgba(255, 255, 255, 0.05);
         --border: rgba(255, 255, 255, 0.1);
-        --text: #eff1f6;
+        --text: #e5e7eb;
         --text-dim: #9ca3af;
         --accent: #f59e0b;
         --green: #22c55e;
-        --red: #ef4444;
+        --red: #f87171;
         --blue: #60a5fa;
+        --var-name: #9cdcfe;
+        --val-num: #b5cea8;
+        --val-str: #ce9178;
+        --val-bool: #569cd6;
         --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         display: flex;
@@ -632,52 +1046,40 @@
       :host(.light) {
         --bg: #ffffff;
         --bg-elev: #f7f8fa;
-        --bg-card: #f3f4f6;
+        --bg-hover: rgba(0, 0, 0, 0.04);
         --border: rgba(0, 0, 0, 0.1);
         --text: #1f2937;
         --text-dim: #6b7280;
+        --accent: #b45309;
+        --red: #dc2626;
         --blue: #2563eb;
+        --var-name: #001080;
+        --val-num: #098658;
+        --val-str: #a31515;
+        --val-bool: #0000ff;
       }
       * { box-sizing: border-box; }
-      .bar {
+      .infobar {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 6px 10px;
+        gap: 8px;
+        height: 28px;
+        padding: 0 10px;
         background: var(--bg-elev);
         border-bottom: 1px solid var(--border);
         flex-shrink: 0;
-        flex-wrap: wrap;
+        overflow: hidden;
       }
-      .btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 4px;
-        height: 24px;
-        padding: 0 8px;
-        border-radius: 5px;
-        border: 1px solid var(--border);
-        background: var(--bg-card);
-        color: var(--text);
-        font-size: 12px;
-        cursor: pointer;
-        user-select: none;
-      }
-      .btn:hover:not(:disabled) { border-color: rgba(255,255,255,0.28); filter: brightness(1.12); }
-      .btn:disabled { opacity: 0.4; cursor: not-allowed; }
-      .btn-run { background: #16a34a; border-color: #16a34a; color: #fff; font-weight: 600; }
-      .btn-stop { color: var(--red); }
-      .btn-icon { width: 26px; padding: 0; font-size: 13px; }
       .badge {
         font-size: 11px;
-        padding: 2px 7px;
-        border-radius: 999px;
-        background: rgba(255,255,255,0.08);
+        padding: 1px 7px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.08);
         color: var(--text-dim);
         font-family: var(--mono);
+        flex-shrink: 0;
       }
-      :host(.light) .badge { background: rgba(0,0,0,0.06); }
+      :host(.light) .badge { background: rgba(0, 0, 0, 0.06); }
       .badge.accent { color: var(--accent); background: rgba(245, 158, 11, 0.14); }
       .status-wrap {
         display: flex;
@@ -685,7 +1087,7 @@
         gap: 6px;
         margin-left: auto;
         min-width: 0;
-        max-width: 45%;
+        overflow: hidden;
       }
       .status-dot {
         width: 7px;
@@ -695,7 +1097,7 @@
         background: var(--green);
       }
       .status-dot.running { background: var(--blue); }
-      .status-dot.paused { background: var(--accent); }
+      .status-dot.paused { background: #f59e0b; }
       .status-dot.error { background: var(--red); }
       .status-msg {
         color: var(--text-dim);
@@ -706,13 +1108,17 @@
       }
       .close-btn {
         display: none;
-        margin-left: 4px;
+        border: none;
+        background: transparent;
+        color: var(--text-dim);
+        cursor: pointer;
+        font-size: 13px;
+        padding: 0 4px;
       }
       :host(.drawer-mode) .close-btn { display: inline-flex; }
       .body {
         display: grid;
-        grid-template-columns: 1.2fr 1fr;
-        gap: 0;
+        grid-template-columns: 1.15fr 1fr;
         flex: 1;
         min-height: 0;
         overflow: hidden;
@@ -723,57 +1129,113 @@
         min-height: 0;
         overflow: hidden;
       }
-      .col + .col {
-        border-left: 1px solid var(--border);
+      .col + .col { border-left: 1px solid var(--border); }
+      .pane-section {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
       }
-      .sec-title {
-        font-size: 11px;
-        font-weight: 600;
+      .pane-section.vars-sec { flex: 1.2; }
+      .pane-section.watch-sec {
+        flex: 1;
+        border-top: 1px solid var(--border);
+      }
+      .sec-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 24px;
+        padding: 0 10px;
+        background: var(--bg-elev);
+        border-bottom: 1px solid var(--border);
+        font-size: 10.5px;
+        font-weight: 700;
         color: var(--text-dim);
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        padding: 6px 10px 4px;
+        letter-spacing: 0.05em;
         flex-shrink: 0;
       }
+      .sec-action {
+        border: none;
+        background: transparent;
+        color: var(--text-dim);
+        cursor: pointer;
+        font-size: 15px;
+        line-height: 1;
+        padding: 0 4px;
+        border-radius: 3px;
+      }
+      .sec-action:hover { background: var(--bg-hover); color: var(--text); }
       .scroll {
         flex: 1;
         overflow: auto;
-        padding: 4px 10px 8px;
+        padding: 4px 0;
       }
+      .scroll.padded { padding: 6px 10px; }
       .empty-state {
         color: var(--text-dim);
-        font-size: 12px;
-        padding: 8px 2px;
+        font-size: 11.5px;
+        padding: 6px 10px;
       }
-      .var-card {
-        background: var(--bg-card);
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        padding: 5px 8px;
-        margin-bottom: 6px;
+      .kv-row {
+        padding: 2px 10px;
         font-family: var(--mono);
         font-size: 12px;
+        line-height: 1.5;
       }
-      .var-row {
+      .kv-row:hover { background: var(--bg-hover); }
+      .kv-line {
         display: flex;
         align-items: baseline;
-        gap: 6px;
-        flex-wrap: wrap;
+        gap: 5px;
+        min-width: 0;
       }
-      .var-name { color: #93c5fd; font-weight: 600; }
-      :host(.light) .var-name { color: #1d4ed8; }
-      .var-eq, .var-type { color: var(--text-dim); font-size: 11px; }
-      .val-num { color: #fca5a5; }
-      .val-bool { color: #c4b5fd; }
-      .val-str { color: #86efac; }
+      .var-name { color: var(--var-name); font-weight: 500; flex-shrink: 0; }
+      .watch-expr { color: var(--var-name); flex-shrink: 0; }
+      .var-sep { color: var(--text-dim); flex-shrink: 0; }
+      .val-wrap { min-width: 0; word-break: break-all; }
+      .var-type { color: var(--text-dim); font-size: 11px; }
+      .val-num { color: var(--val-num); }
+      .val-bool { color: var(--val-bool); }
+      .val-str { color: var(--val-str); }
       .val-null { color: var(--text-dim); font-style: italic; }
-      .val-json { color: var(--text); word-break: break-all; }
-      :host(.light) .val-num { color: #b91c1c; }
-      :host(.light) .val-str { color: #15803d; }
+      .val-err { color: var(--red); font-size: 11px; }
+      .val-json { color: var(--text); }
+      .watch-rm {
+        margin-left: auto;
+        border: none;
+        background: transparent;
+        color: var(--text-dim);
+        cursor: pointer;
+        font-size: 13px;
+        opacity: 0;
+        padding: 0 4px;
+      }
+      .watch-row:hover .watch-rm { opacity: 1; }
+      .watch-rm:hover { color: var(--red); }
+      .watch-add-form {
+        display: none;
+        padding: 4px 8px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg);
+      }
+      .watch-add-form.open { display: flex; gap: 4px; }
+      .watch-input {
+        flex: 1;
+        height: 22px;
+        padding: 0 6px;
+        border-radius: 4px;
+        border: 1px solid var(--blue);
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 11.5px;
+        outline: none;
+      }
       .viz-box {
-        margin-top: 6px;
-        padding: 6px;
-        background: rgba(0, 0, 0, 0.22);
+        margin: 4px 0 4px 12px;
+        padding: 5px;
+        background: rgba(0, 0, 0, 0.2);
         border-radius: 5px;
         overflow-x: auto;
       }
@@ -786,46 +1248,22 @@
       .list-diagram { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; padding: 2px 0; }
       .list-node { display: inline-flex; border: 1px solid #60a5fa; border-radius: 4px; overflow: hidden; background: #1e293b; color: #f8fafc; }
       .list-node.head { border-color: #f59e0b; }
-      .list-node-val { padding: 2px 7px; font-family: var(--mono); font-size: 11px; }
-      .list-node-next { padding: 2px 5px; background: rgba(255,255,255,0.08); color: #94a3b8; }
+      .list-node-val { padding: 2px 6px; font-family: var(--mono); font-size: 11px; }
+      .list-node-next { padding: 2px 4px; background: rgba(255,255,255,0.08); color: #94a3b8; }
       .list-arrow { color: #94a3b8; font-size: 12px; }
       .list-null { color: #94a3b8; font-family: var(--mono); font-size: 11px; }
-      .eval-form {
-        display: flex;
-        gap: 4px;
-        padding: 6px 10px;
-        border-top: 1px solid var(--border);
-        background: var(--bg-elev);
-        flex-shrink: 0;
-      }
-      .eval-input {
-        flex: 1;
-        height: 24px;
-        padding: 0 8px;
-        border-radius: 5px;
-        border: 1px solid var(--border);
-        background: var(--bg);
-        color: var(--text);
-        font-family: var(--mono);
-        font-size: 12px;
-        outline: none;
-      }
-      .eval-input:focus { border-color: var(--accent); }
-      .eval-history { max-height: 90px; overflow: auto; padding: 0 10px 4px; }
-      .eval-item { font-family: var(--mono); font-size: 11px; padding: 3px 0; border-bottom: 1px dashed var(--border); }
-      .eval-expr { color: var(--text-dim); }
-      .eval-err { color: var(--red); }
       .result-banner {
         display: none;
         padding: 6px 8px;
-        border-radius: 6px;
+        border-radius: 5px;
         margin-bottom: 6px;
         font-family: var(--mono);
-        font-size: 12px;
-        word-break: break-all;
+        font-size: 11.5px;
+        white-space: pre-wrap;
+        word-break: break-word;
       }
-      .result-banner.ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.35); color: #86efac; }
-      .result-banner.err { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }
+      .result-banner.ok { background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.35); color: #86efac; }
+      .result-banner.err { background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }
       :host(.light) .result-banner.ok { color: #166534; }
       :host(.light) .result-banner.err { color: #991b1b; }
       .console-out {
@@ -836,43 +1274,73 @@
         word-break: break-word;
         color: var(--text);
       }
+      .eval-item { font-family: var(--mono); font-size: 11.5px; padding: 3px 0; border-top: 1px dashed var(--border); }
+      .eval-expr { color: var(--text-dim); }
+      .eval-err { color: var(--red); }
+      .console-prompt {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 10px;
+        border-top: 1px solid var(--border);
+        background: var(--bg-elev);
+        flex-shrink: 0;
+      }
+      .prompt-chevron { color: var(--blue); font-family: var(--mono); font-weight: 700; }
+      .eval-input {
+        flex: 1;
+        height: 22px;
+        border: none;
+        background: transparent;
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 12px;
+        outline: none;
+      }
     `;
     root.appendChild(style);
 
     const wrap = document.createElement("div");
     wrap.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;";
     wrap.innerHTML = `
-      <div class="bar">
-        <button id="p-debug" class="btn btn-run" title="Start local debugging">▶ Debug</button>
-        <button id="p-continue" class="btn btn-icon" disabled title="Continue (F8)">⏭</button>
-        <button id="p-over" class="btn btn-icon" disabled title="Step Over (F10)">⤵</button>
-        <button id="p-into" class="btn btn-icon" disabled title="Step Into (F11)">↓</button>
-        <button id="p-out" class="btn btn-icon" disabled title="Step Out (Shift+F11)">↑</button>
-        <button id="p-stop" class="btn btn-icon btn-stop" disabled title="Stop">■</button>
+      <div class="infobar">
         <span id="p-runtime" class="badge accent">ready</span>
         <span id="p-bps" class="badge">${L.bps(0)}</span>
         <div class="status-wrap">
           <span id="p-dot" class="status-dot ready"></span>
           <span id="p-status" class="status-msg">${L.idleHint}</span>
         </div>
-        <button id="p-close" class="btn btn-icon close-btn" title="Close">✕</button>
+        <button id="p-close" class="close-btn" title="Close">✕</button>
       </div>
       <div class="body">
         <div class="col">
-          <div class="sec-title">${L.varsTitle}</div>
-          <div id="p-vars" class="scroll"><div class="empty-state">${L.idleHint}</div></div>
-          <div id="p-eval-history" class="eval-history"></div>
-          <form id="p-eval-form" class="eval-form">
-            <input id="p-eval-input" class="eval-input" type="text" placeholder="${L.evalPlaceholder}" autocomplete="off" />
-            <button type="submit" class="btn">Eval</button>
-          </form>
+          <div class="pane-section vars-sec">
+            <div class="sec-head"><span>${L.varsTitle}</span></div>
+            <div id="p-vars" class="scroll"><div class="empty-state">${L.noVars}</div></div>
+          </div>
+          <div class="pane-section watch-sec">
+            <div class="sec-head">
+              <span>${L.watchTitle}</span>
+              <button id="p-watch-add-btn" class="sec-action" title="Add Watch Expression">+</button>
+            </div>
+            <form id="p-watch-form" class="watch-add-form">
+              <input id="p-watch-input" class="watch-input" type="text" placeholder="${L.watchPlaceholder}" autocomplete="off" />
+            </form>
+            <div id="p-watches" class="scroll"><div class="empty-state">${L.watchEmpty}</div></div>
+          </div>
         </div>
         <div class="col">
-          <div class="sec-title">${L.consoleTitle}</div>
-          <div class="scroll">
+          <div class="sec-head"><span>${L.consoleTitle}</span></div>
+          <div id="p-console-scroll" class="scroll padded">
             <div id="p-result" class="result-banner"></div>
             <pre id="p-console" class="console-out"></pre>
+            <div id="p-eval-history"></div>
           </div>
+          <form id="p-eval-form" class="console-prompt">
+            <span class="prompt-chevron">&gt;</span>
+            <input id="p-eval-input" class="eval-input" type="text" placeholder="${L.evalPlaceholder}" autocomplete="off" />
+          </form>
         </div>
       </div>
     `;
@@ -880,43 +1348,53 @@
 
     const $ = (id) => root.getElementById(id);
     dom = {
-      btnDebug: $("p-debug"),
-      btnContinue: $("p-continue"),
-      btnStepOver: $("p-over"),
-      btnStepInto: $("p-into"),
-      btnStepOut: $("p-out"),
-      btnStop: $("p-stop"),
       btnClose: $("p-close"),
       runtimeBadge: $("p-runtime"),
       bpBadge: $("p-bps"),
       statusDot: $("p-dot"),
       statusMsg: $("p-status"),
       varList: $("p-vars"),
+      watchAddBtn: $("p-watch-add-btn"),
+      watchForm: $("p-watch-form"),
+      watchInput: $("p-watch-input"),
+      watchList: $("p-watches"),
+      consoleScroll: $("p-console-scroll"),
+      resultBanner: $("p-result"),
+      consoleOutput: $("p-console"),
       evalHistory: $("p-eval-history"),
       evalForm: $("p-eval-form"),
       evalInput: $("p-eval-input"),
-      resultBanner: $("p-result"),
-      consoleOutput: $("p-console"),
     };
 
-    dom.btnDebug.addEventListener("click", () => startNativeDebug());
-    dom.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
-    dom.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
-    dom.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));
-    dom.btnStepOut.addEventListener("click", () => sendStepCommand("stepOut"));
-    dom.btnStop.addEventListener("click", () => sendStepCommand("quit"));
     dom.btnClose.addEventListener("click", () => closeDebugPanel());
+
+    dom.watchAddBtn.addEventListener("click", () => {
+      dom.watchForm.classList.add("open");
+      dom.watchInput.focus();
+    });
+    dom.watchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        dom.watchForm.classList.remove("open");
+        dom.watchInput.value = "";
+      }
+    });
+    dom.watchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const expr = dom.watchInput.value.trim();
+      dom.watchInput.value = "";
+      dom.watchForm.classList.remove("open");
+      if (expr) addWatchExpression(expr);
+    });
 
     dom.evalForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const expr = dom.evalInput.value.trim();
       if (!expr) return;
       if (state.sessionState !== "paused") {
-        appendEvalResult(expr, { error: L.evalNeedPause });
+        appendConsoleEval(expr, { error: L.evalNeedPause });
         return;
       }
-      state.pendingEvalExpr = expr;
-      sendPortCmd("eval", { expr });
+      enqueueEval({ kind: "console", expr });
       dom.evalInput.select();
     });
 
@@ -940,7 +1418,7 @@
         padding: 0 11px;
         margin-left: 6px;
         border-radius: 6px;
-        border: 1px solid rgba(245, 158, 11, 0.38);
+        border: 1px solid rgba(245, 158, 11, 0.42);
         background: rgba(245, 158, 11, 0.14);
         color: #fbbf24;
         font-size: 13px;
@@ -951,19 +1429,30 @@
         transition: background 0.15s, border-color 0.15s;
         white-space: nowrap;
       }
+      #lc-debug-native-btn[data-theme="light"] {
+        background: rgba(245, 158, 11, 0.13);
+        border-color: rgba(180, 83, 9, 0.38);
+        color: #b45309;
+      }
       #lc-debug-native-btn:hover {
         background: rgba(245, 158, 11, 0.24);
         border-color: rgba(245, 158, 11, 0.65);
       }
       #lc-debug-native-btn.lc-dbg-active {
-        background: rgba(34, 197, 94, 0.18);
+        background: rgba(34, 197, 94, 0.16);
         border-color: rgba(34, 197, 94, 0.55);
         color: #4ade80;
       }
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-active {
+        color: #15803d;
+      }
       #lc-debug-native-btn.lc-dbg-paused {
-        background: rgba(245, 158, 11, 0.28);
+        background: rgba(245, 158, 11, 0.26);
         border-color: #f59e0b;
         color: #fde68a;
+      }
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-paused {
+        color: #92400e;
       }
       #lc-debug-tab-btn {
         display: inline-flex;
@@ -980,13 +1469,18 @@
         white-space: nowrap;
         transition: background 0.12s, color 0.12s;
       }
+      #lc-debug-tab-btn[data-theme="light"] { color: #4b5563; }
       #lc-debug-tab-btn:hover {
-        background: rgba(255, 255, 255, 0.08);
-        color: #f3f4f6;
+        background: rgba(128, 128, 128, 0.12);
+        color: inherit;
       }
       #lc-debug-tab-btn.lc-dbg-tab-active {
         background: rgba(245, 158, 11, 0.16);
         color: #fbbf24;
+      }
+      #lc-debug-tab-btn[data-theme="light"].lc-dbg-tab-active {
+        background: rgba(245, 158, 11, 0.16);
+        color: #b45309;
       }
       #lc-debug-tab-btn .lc-dbg-tab-dot {
         display: none;
@@ -1006,12 +1500,12 @@
         right: 12px;
         bottom: 12px;
         width: min(680px, calc(100vw - 24px));
-        height: 280px;
+        height: 290px;
         z-index: 9999;
         border-radius: 10px;
         overflow: hidden;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        border: 1px solid rgba(128, 128, 128, 0.25);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
         display: none;
       }
     `;
@@ -1020,13 +1514,12 @@
 
   function findTopToolbarAnchor() {
     const ideTop = document.getElementById("ide-top-btns");
-    if (ideTop) return { container: ideTop, mode: "append" };
+    if (ideTop) return { container: ideTop };
 
     const submitBtn = document.querySelector('[data-e2e-locator="console-submit-button"]');
     const runBtn = document.querySelector('[data-e2e-locator="console-run-button"]');
     const refBtn = submitBtn || runBtn;
     if (refBtn) {
-      // Walk up 1-2 levels to the flex toolbar group holding Run / Submit / Notes / AI
       let group = refBtn.parentElement;
       if (group?.parentElement && group.parentElement.children.length <= 8) {
         const cls = group.parentElement.className || "";
@@ -1034,13 +1527,12 @@
           group = group.parentElement;
         }
       }
-      if (group) return { container: group, mode: "append" };
+      if (group) return { container: group };
     }
     return null;
   }
 
   function findBottomPanelAnchor() {
-    // Strategy 1: flexlayout-react tabset containing Testcase / Test Result (测试用例 / 测试结果)
     const tabButtons = Array.from(document.querySelectorAll(".flexlayout__tab_button"));
     const matchBtn = tabButtons.find((el) => {
       const t = (el.textContent || "").trim();
@@ -1056,11 +1548,8 @@
         matchBtn.closest(".flexlayout__tabset_tabbar_inner_tab_container") ||
         matchBtn.parentElement;
       const tabset = matchBtn.closest(".flexlayout__tabset");
-      // In flexlayout-react, tab content panels (.flexlayout__tab) are siblings of
-      // .flexlayout__tabset inside .flexlayout__layout, OR inside .flexlayout__tabset_content.
       let contentContainer = tabset?.querySelector(".flexlayout__tabset_content") || null;
       if (!contentContainer && tabset) {
-        // Find the visible .flexlayout__tab matching this tabset's horizontal/vertical bounds.
         const barRect = tabset.getBoundingClientRect();
         const tabs = Array.from(document.querySelectorAll(".flexlayout__tab"));
         const matchTab = tabs.find((tab) => {
@@ -1078,17 +1567,6 @@
         return { tabbar, contentContainer };
       }
     }
-
-    // Strategy 2: custom/mocked or classic testcase/result container
-    const tcInput = document.querySelector('[data-e2e-locator="console-testcase-input"]');
-    if (tcInput) {
-      const tabPanel = tcInput.closest('[data-lc-debug-bottom-panel]') || tcInput.closest(".flexlayout__tab");
-      const tabbar = document.querySelector("[data-lc-debug-bottom-tabbar]");
-      if (tabbar && tabPanel) {
-        return { tabbar, contentContainer: tabPanel };
-      }
-    }
-
     return null;
   }
 
@@ -1141,40 +1619,30 @@
     if (!panelHostEl) {
       panelHostEl = document.createElement("div");
       panelHostEl.id = "lc-debug-panel-host";
-      shadowRoot = buildPanelShadowDom(panelHostEl);
+      buildPanelShadowDom(panelHostEl);
     }
-    const light = !isDarkTheme();
-    panelHostEl.classList.toggle("light", light);
     return panelHostEl;
   }
 
   function openDebugPanel() {
     ensureMounted();
     state.panelOpen = true;
-    if (panelHostEl) {
-      panelHostEl.style.display = "flex";
-    }
-    if (tabBtnEl) {
-      tabBtnEl.classList.add("lc-dbg-tab-active");
-    }
+    if (panelHostEl) panelHostEl.style.display = "flex";
+    if (tabBtnEl) tabBtnEl.classList.add("lc-dbg-tab-active");
   }
 
   function closeDebugPanel() {
     state.panelOpen = false;
-    if (panelHostEl) {
-      panelHostEl.style.display = "none";
-    }
-    if (tabBtnEl) {
-      tabBtnEl.classList.remove("lc-dbg-tab-active");
-    }
+    if (panelHostEl) panelHostEl.style.display = "none";
+    if (tabBtnEl) tabBtnEl.classList.remove("lc-dbg-tab-active");
   }
 
   function ensureMounted() {
     if (!window.__LC_DEBUG_CONTENT__?.getProblemSlug?.()) return;
     ensureHostStyles();
     initMonacoBridge();
+    ensureFloatingBar();
 
-    // 1. Top toolbar Debug button
     if (!topBtnEl || !document.contains(topBtnEl)) {
       const topAnchor = findTopToolbarAnchor();
       if (topAnchor) {
@@ -1183,7 +1651,6 @@
       }
     }
 
-    // 2. Bottom panel tab + Shadow DOM panel
     const host = ensurePanelHost();
     const bottomAnchor = findBottomPanelAnchor();
 
@@ -1199,7 +1666,6 @@
 
       if (observedTabbar !== bottomAnchor.tabbar) {
         observedTabbar = bottomAnchor.tabbar;
-        // Clicking any native tab (Testcase / Test Result) hides our overlay cleanly.
         bottomAnchor.tabbar.addEventListener(
           "click",
           (e) => {
@@ -1218,7 +1684,6 @@
         bottomAnchor.contentContainer.appendChild(host);
       }
     } else {
-      // Fallback: docked drawer if LeetCode's bottom panel isn't present in DOM
       state.usingFallbackDrawer = true;
       host.classList.remove("lc-dbg-panel-inline");
       host.classList.add("lc-dbg-panel-drawer", "drawer-mode");
@@ -1228,11 +1693,11 @@
     }
 
     host.style.display = state.panelOpen ? "flex" : "none";
-    updatePanelControls();
+    updateControls();
   }
 
   // ==========================================================================
-  // Keyboard Shortcuts & SPA Route Watcher
+  // Keyboard Shortcuts, Resize & SPA Route Watcher
   // ==========================================================================
 
   window.addEventListener("keydown", (e) => {
@@ -1249,11 +1714,14 @@
     }
   });
 
+  window.addEventListener("resize", () => {
+    if (state.sessionState !== "idle") positionFloatingBar();
+  });
+
   function checkRouteChange() {
     const slug = window.__LC_DEBUG_CONTENT__?.getProblemSlug?.() || "";
     if (slug && slug !== state.slug) {
       if (state.slug) {
-        // Navigated to another problem in LeetCode SPA: reset active session & breakpoints.
         if (state.sessionState !== "idle") sendStepCommand("quit");
         resetMonacoBridge();
         state.metaData = null;
@@ -1277,7 +1745,6 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  // Initial mount
   checkRouteChange();
   ensureMounted();
   setTimeout(ensureMounted, 1200);

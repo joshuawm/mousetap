@@ -413,32 +413,40 @@ def run_test():
             assert svg_nodes > 0, f"Expected TreeNode SVG circles, got {svg_nodes}"
             print(f"[PASS] TreeNode SVG visualizer rendered inside native Shadow DOM panel ({svg_nodes} circles).")
 
-            page.screenshot(path=str(SHOT_DIR / "native_paused.png"))
+            # Verify floating VS Code toolbar is visible at top of editor
+            float_visible = page.evaluate(
+                "() => getComputedStyle(document.getElementById('lc-debug-floating-bar')).display === 'flex'"
+            )
+            assert float_visible, "Expected floating VS Code toolbar to be visible while paused"
+            print("[PASS] Floating VS Code debug toolbar appeared at top of editor.")
 
-            # 4. Evaluate expression in Watch/Eval input while paused
+            # 4. Add a Watch expression ("root.val") and verify it auto-evaluates!
             page.evaluate(
                 """() => {
                     const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
-                    const input = sr.getElementById('p-eval-input');
-                    input.value = 'root.val';
-                    sr.getElementById('p-eval-form').requestSubmit();
+                    sr.getElementById('p-watch-add-btn').click();
+                    const wi = sr.getElementById('p-watch-input');
+                    wi.value = 'root.val';
+                    sr.getElementById('p-watch-form').requestSubmit();
                 }"""
             )
             page.wait_for_function(
                 """() => {
                     const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
-                    const hist = sr.getElementById('p-eval-history')?.textContent || '';
-                    return hist.includes('root.val');
+                    const txt = sr.getElementById('p-watches')?.textContent || '';
+                    return txt.includes('root.val') && txt.includes('1');
                 }""",
                 timeout=5000,
             )
-            print("[PASS] Watch/Eval evaluated root.val while paused.")
+            print("[PASS] Watch expression 'root.val' auto-evaluated to 1.")
 
-            # 5. Step Over and verify line advances to 6
+            page.screenshot(path=str(SHOT_DIR / "native_paused.png"))
+
+            # 5. Step Over via floating VS Code toolbar and verify line advances to 6
             page.evaluate(
                 """() => {
-                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
-                    sr.getElementById('p-over').click();
+                    const fsr = document.getElementById('lc-debug-floating-bar').shadowRoot;
+                    fsr.getElementById('f-over').click();
                 }"""
             )
             page.wait_for_function(
@@ -449,16 +457,32 @@ def run_test():
                 }""",
                 timeout=10000,
             )
-            print("[PASS] Step Over advanced to line 6.")
+            print("[PASS] Floating VS Code Step Over advanced to line 6.")
 
-            # 6. Clear breakpoint & Continue to finish
-            page.locator('.mock-line[data-line="5"] .mock-glyph').click()
+            # 6. Click Stop on floating VS Code toolbar -> verify VARIABLES cleared & toolbar hidden!
             page.evaluate(
                 """() => {
-                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
-                    sr.getElementById('p-continue').click();
+                    const fsr = document.getElementById('lc-debug-floating-bar').shadowRoot;
+                    fsr.getElementById('f-stop').click();
                 }"""
             )
+            page.wait_for_function(
+                """() => {
+                    const fb = document.getElementById('lc-debug-floating-bar');
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    const varsTxt = sr.getElementById('p-vars')?.textContent || '';
+                    const watchTxt = sr.getElementById('p-watches')?.textContent || '';
+                    return getComputedStyle(fb).display === 'none'
+                        && !varsTxt.includes('TreeNode')
+                        && watchTxt.includes('<not available>');
+                }""",
+                timeout=5000,
+            )
+            print("[PASS] Stop cleared VARIABLES, reset Watch to <not available>, and hid floating toolbar.")
+
+            # 7. Clear breakpoint & run again to verify full completion return value
+            page.locator('.mock-line[data-line="5"] .mock-glyph').click()
+            page.locator("#lc-debug-native-btn").click()
             page.wait_for_function(
                 """() => {
                     const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
