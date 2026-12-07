@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """E2E test of the CDP-backed native V8 JS/TS debug backend (CdpJsAdapter).
 
-Loads a temp copy of the extension (/tmp/cdp-ext) whose manifest has
-"debugger" in required "permissions" (the chrome.permissions dialog cannot be
-clicked by Playwright), then drives the side panel UI at
+Loads a temp copy of the extension (/tmp/cdp-ext), verifies that its manifest
+declares "debugger" in required "permissions", then drives the side panel UI at
 chrome-extension://<id>/sidepanel.html?standalone=1.
 """
 import os
@@ -92,8 +91,7 @@ EXT_DST = Path("/tmp/cdp-ext")
 
 
 def build_ext_copy() -> Path:
-    """Copy extension/ to /tmp/cdp-ext with "debugger" as a required permission
-    (the chrome.permissions dialog cannot be clicked by automated tests)."""
+    """Copy extension/ to /tmp/cdp-ext and validate its CDP permission."""
     import json
     import shutil
     if EXT_DST.exists():
@@ -101,9 +99,10 @@ def build_ext_copy() -> Path:
     shutil.copytree(EXT_SRC, EXT_DST, ignore=shutil.ignore_patterns("vendor", "tests", "__pycache__"))
     mpath = EXT_DST / "manifest.json"
     m = json.loads(mpath.read_text())
-    m["permissions"] = list(dict.fromkeys(m.get("permissions", []) + ["debugger"]))
-    m.pop("optional_permissions", None)
-    mpath.write_text(json.dumps(m, indent=2) + "\n")
+    if "debugger" not in m.get("permissions", []):
+        raise AssertionError('manifest must declare "debugger" in required permissions')
+    if "debugger" in m.get("optional_permissions", []):
+        raise AssertionError('"debugger" must not be listed in optional_permissions')
     return EXT_DST
 
 
@@ -122,7 +121,7 @@ def wait_paused_at(page, line, timeout=15000):
 
 def main():
     ext_dir = build_ext_copy()
-    print(f"[ext] temp extension with debugger permission: {ext_dir}")
+    print(f"[ext] temp extension with required debugger permission: {ext_dir}")
 
     console_errors = []
     with sync_playwright() as p:

@@ -6,7 +6,7 @@ A zero-build Chrome Extension (Manifest V3, Side Panel) for local, step-by-step 
 
 | Language | Runtime | Requirements |
 |---|---|---|
-| JavaScript | Native V8 via `chrome.debugger` (CDP) — `cdp_adapter.js`; falls back to the in-browser AST stepper (`js_stepper.js`, no eval, MV3 CSP-safe) | "debugger" optional permission (requested on first Native run) |
+| JavaScript | Native V8 via `chrome.debugger` (CDP) — `cdp_adapter.js`; falls back to the in-browser AST stepper (`js_stepper.js`, no eval, MV3 CSP-safe) | Required `"debugger"` permission |
 | TypeScript | Same two engines after `ts_strip.js` erases types (line-preserving) | as above |
 
 The JS engine selector ("JS Engine: Auto / Native (CDP) / Interpreter" in the

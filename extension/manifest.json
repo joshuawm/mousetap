@@ -1,15 +1,13 @@
 {
   "manifest_version": 3,
   "name": "LeetCode Local Debugger (unkernel)",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local step-by-step debugger for LeetCode in Chrome Side Panel (in-browser JS stepper + unkernel WASM Linux for Python/C++).",
   "permissions": [
     "sidePanel",
     "activeTab",
     "scripting",
-    "storage"
-  ],
-  "optional_permissions": [
+    "storage",
     "debugger"
   ],
   "host_permissions": [
