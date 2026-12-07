@@ -53,6 +53,10 @@ const FILES = {
     path: path.join(ROOT, "rustc.wasm.dr"),
     mime: "application/octet-stream",
   },
+  "/wasi-manifest.json": {
+    path: path.join(ROOT, "wasi-manifest.json"),
+    mime: "application/json",
+  },
   "/go_dbg.wasm": {
     path: path.join(ROOT, "../go/go_dbg.wasm"),
     mime: "application/wasm",

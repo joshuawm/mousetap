@@ -13,8 +13,10 @@
 //   LLVM_WASM       (default ../cpp-clang/build-clang-wasm/out/llvm.wasm)
 
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { createKernel, directBackend, fetchDistro, NetStack, nodeFs, serveWasiPrograms } from "/data/unkernel/js/node.ts";
 
 const TOOLCHAIN_DIR = path.resolve(import.meta.dirname);
@@ -183,6 +185,23 @@ async function main() {
 	if (fs.existsSync(EROFS_PATH)) fs.unlinkSync(EROFS_PATH);
 	execFileSync(MKFS_EROFS, ["--quiet", "--tar=f", "-zzstd", "-L", "kwroot", EROFS_PATH, TAR_PATH], { stdio: "inherit" });
 	fs.unlinkSync(TAR_PATH);
+
+	if (process.env.LC_KEEP_FULL_WASI !== "1") {
+		console.log("=== Generating assets/rustc.wasm.dr & llvm.wasm.dr and updating assets/wasi-manifest.json ===");
+		const manifestPath = path.join(ASSETS_DIR, "wasi-manifest.json");
+		const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : {};
+		for (const [name, src] of [["rustc.wasm.dr", RUSTC_WASM], ["llvm.wasm.dr", LLVM_WASM]]) {
+			const rawWasm = fs.readFileSync(src);
+			const drBytes = zlib.deflateRawSync(rawWasm, { level: 6 });
+			const drPath = path.join(ASSETS_DIR, name);
+			fs.writeFileSync(`${drPath}.tmp`, drBytes);
+			fs.renameSync(`${drPath}.tmp`, drPath);
+			const drSha256 = crypto.createHash("sha256").update(drBytes).digest("hex");
+			manifest[name] = { sha256: drSha256, drBytes: drBytes.byteLength, rawBytes: rawWasm.byteLength };
+			console.log(`Wrote ${name} (${(drBytes.byteLength / 1e6).toFixed(2)} MB, sha256=${drSha256.slice(0, 12)}...)`);
+		}
+		fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+	}
 
 	const sz = fs.statSync(EROFS_PATH).size;
 	console.log(`Built ${EROFS_PATH}: ${(sz / (1024 * 1024)).toFixed(2)} MiB (${sz} bytes) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);

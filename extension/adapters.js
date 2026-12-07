@@ -164,6 +164,7 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   rustSnapshotUrl: "./vendor/unkernel/snap-rust.kwsnap.dr",
   llvmWasmUrl: "./vendor/unkernel/llvm.wasm.dr",
   rustcWasmUrl: "./vendor/unkernel/rustc.wasm.dr",
+  wasiManifestUrl: "./vendor/unkernel/wasi-manifest.json",
   goWasmUrl: new URL("./vendor/go/go_dbg.wasm", import.meta.url).href,
   wispUrl: "", // optional Wisp WebSocket proxy for guest networking
   pythonDaemonPath: "/opt/lc-debug/dbg_daemon.py",
@@ -171,37 +172,100 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   rustDaemonPath: "/opt/lc-debug/gdb_daemon.py",
 };
 
-// Module-level cache of compiled unkernel.wasm, SDK module, and in-memory
-// bundled distro images so switching languages never re-compiles the kernel
-// or re-reads EROFS.
+// Module-level caches with strict bounds so switching languages in the
+// offscreen document never accumulates multiple 60-92 MB EROFS images in RAM.
 const compiledKernelCache = new Map();
 const sdkModuleCache = new Map();
-const memoryDistroCache = new Map();
-const compiledWasiCache = new Map();
+const memoryDistroCache = new Map(); // capped at 1 active EROFS image
+const compiledWasiCache = new Map(); // capped at 2 active WASI modules (llvm, rustc)
+const wasiManifestCache = new Map();
 
-function loadCompiledWasiModule(sdk, url) {
-  if (!url || typeof sdk?.compileWasiModule !== "function") return Promise.resolve(null);
-  let p = compiledWasiCache.get(url);
+const MEMORY_DISTRO_CACHE_MAX = 1;
+const COMPILED_WASI_CACHE_MAX = 2;
+
+const IS_EXTENSION_PAGE =
+  typeof globalThis.location === "object" && globalThis.location?.protocol === "chrome-extension:";
+
+async function sha256Hex(bytes) {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function loadWasiManifest(url) {
+  if (!url) return Promise.resolve(null);
+  let p = wasiManifestCache.get(url);
   if (!p) {
     p = (async () => {
       try {
         const resp = await fetch(url);
         if (!resp.ok) return null;
-        if (url.endsWith(".dr") || url.endsWith(".gz")) {
-          if (typeof DecompressionStream !== "function" || !resp.body) return null;
-          const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
-          const stream = resp.body.pipeThrough(new DecompressionStream(fmt));
-          return await sdk.compileWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
-        }
-        return await sdk.compileWasiModule(resp);
-      } catch (err) {
-        console.warn(`[lc-debug] host WASI preload skipped (${url}):`, err?.message || err);
+        return await resp.json();
+      } catch {
         return null;
       }
     })();
-    p.catch(() => compiledWasiCache.delete(url));
-    compiledWasiCache.set(url, p);
+    p.catch(() => wasiManifestCache.delete(url));
+    wasiManifestCache.set(url, p);
   }
+  return p;
+}
+
+function loadCompiledWasiModule(sdk, url, expectedSha256 = null) {
+  if (!url) {
+    return Promise.reject(new Error("Host WASI compiler URL is not configured."));
+  }
+  if (typeof sdk?.compileWasiModule !== "function") {
+    return Promise.reject(new Error("unkernel SDK does not export compileWasiModule(). Run scripts/sync_vendor.sh."));
+  }
+  const cacheKey = `${url}#${expectedSha256 || ""}`;
+  let p = compiledWasiCache.get(cacheKey);
+  if (p) {
+    // Refresh LRU order.
+    compiledWasiCache.delete(cacheKey);
+    compiledWasiCache.set(cacheKey, p);
+    return p;
+  }
+  p = (async () => {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch host WASI compiler '${url}' (HTTP ${resp.status}).`);
+    }
+    const isCompressed = url.endsWith(".dr") || url.endsWith(".gz");
+    if (isCompressed && typeof DecompressionStream !== "function") {
+      throw new Error(`DecompressionStream is unavailable in this browser; cannot decompress '${url}'.`);
+    }
+    if (expectedSha256) {
+      const drBytes = new Uint8Array(await resp.arrayBuffer());
+      const actual = await sha256Hex(drBytes);
+      if (actual && actual !== expectedSha256) {
+        throw new Error(
+          `Host WASI compiler '${url}' SHA-256 mismatch (expected ${expectedSha256.slice(0, 12)}..., got ${actual.slice(0, 12)}...). ` +
+            `Rebuild the EROFS image and run scripts/sync_vendor.sh.`
+        );
+      }
+      if (isCompressed) {
+        const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
+        const stream = new Blob([drBytes]).stream().pipeThrough(new DecompressionStream(fmt));
+        return await sdk.compileWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
+      }
+      return await sdk.compileWasiModule(drBytes);
+    }
+    if (isCompressed) {
+      if (!resp.body) throw new Error(`Response body missing for '${url}'.`);
+      const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
+      const stream = resp.body.pipeThrough(new DecompressionStream(fmt));
+      return await sdk.compileWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
+    }
+    return await sdk.compileWasiModule(resp);
+  })();
+  p.catch(() => {
+    if (compiledWasiCache.get(cacheKey) === p) compiledWasiCache.delete(cacheKey);
+  });
+  while (compiledWasiCache.size >= COMPILED_WASI_CACHE_MAX) {
+    compiledWasiCache.delete(compiledWasiCache.keys().next().value);
+  }
+  compiledWasiCache.set(cacheKey, p);
   return p;
 }
 
@@ -280,6 +344,7 @@ export class UnkernelAdapter extends DebugAdapter {
   #encoder = new TextEncoder();
   #decoder = new TextDecoder();
   #readLoopActive = false;
+  #dropReplayedUntilStart = false;
   #assetObjectUrls = [];
 
   constructor(onEvent, { language = "python", config = {} } = {}) {
@@ -350,18 +415,32 @@ export class UnkernelAdapter extends DebugAdapter {
     const needsWasi = this.#language === "cpp" || this.#language === "c" || this.#language === "rust";
     const wantsRust = this.#language === "rust";
 
-    const [compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc] = await Promise.all([
-      kernelUrl ? loadCompiledKernel(kernelUrl) : Promise.resolve(null),
-      this.#prepareDistroAsset(sdk, effectiveDistro),
-      this.#loadSnapshot(sdk, snapshotUrl),
-      needsWasi ? loadCompiledWasiModule(sdk, this.#config.llvmWasmUrl) : Promise.resolve(null),
-      wantsRust ? loadCompiledWasiModule(sdk, this.#config.rustcWasmUrl) : Promise.resolve(null),
-    ]);
+    const manifest = needsWasi ? await loadWasiManifest(this.#config.wasiManifestUrl) : null;
+    const llvmSha = manifest?.["llvm.wasm.dr"]?.sha256 || null;
+    const rustcSha = manifest?.["rustc.wasm.dr"]?.sha256 || null;
+
+    let compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc;
+    try {
+      [compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc] = await Promise.all([
+        kernelUrl ? loadCompiledKernel(kernelUrl) : Promise.resolve(null),
+        this.#prepareDistroAsset(sdk, effectiveDistro),
+        this.#loadSnapshot(sdk, snapshotUrl),
+        needsWasi ? loadCompiledWasiModule(sdk, this.#config.llvmWasmUrl, llvmSha) : Promise.resolve(null),
+        wantsRust ? loadCompiledWasiModule(sdk, this.#config.rustcWasmUrl, rustcSha) : Promise.resolve(null),
+      ]);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      this.emit({ event: "error", message: msg });
+      throw err;
+    }
 
     const wasiOpts =
       hostLlvm || hostRustc
         ? {
-            resolveModule: ({ name }) => {
+            // Only substitute the 8-byte \0asm stubs installed in the slim EROFS
+            // images; real user WASI binaries of other sizes pass through untouched.
+            resolveModule: ({ name, size }) => {
+              if (size !== 8) return null;
               const base = (name || "").split("/").pop() || "";
               if (hostLlvm && (base.includes("llvm") || base.includes("clang") || base.includes("ld.lld"))) {
                 return hostLlvm;
@@ -374,8 +453,10 @@ export class UnkernelAdapter extends DebugAdapter {
           }
         : undefined;
 
+    const guestMemoryMiB = this.#language === "java" ? 384 : 256;
     const kernelOpts = {
       distro: preparedDistro,
+      memoryMiB: guestMemoryMiB,
       onProgress: (p) => {
         const label = typeof p === "string" ? p : p?.phase || p?.message || "Booting unkernel...";
         this.emit({ event: "status", message: label });
@@ -412,6 +493,7 @@ export class UnkernelAdapter extends DebugAdapter {
         }
         this.#tty = await this.#vm.attach(snapshot.ttys[0].id);
         this.#reader = this.#tty.output.getReader();
+        this.#dropReplayedUntilStart = true;
         this.ready = true;
         this.emit({ event: "ready" });
         this.#startReadLoop();
@@ -437,7 +519,7 @@ export class UnkernelAdapter extends DebugAdapter {
       this.emit({ event: "status", message: "Spawning resident Java JVM daemon..." });
       this.#proc = await this.#vm.spawn(
         "java",
-        ["-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/java", "LcJavaDaemon"],
+        ["-Xmx256m", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/java", "LcJavaDaemon"],
         { pty: false }
       );
     } else {
@@ -487,8 +569,13 @@ export class UnkernelAdapter extends DebugAdapter {
     if (memoryDistroCache.has(url)) {
       return memoryDistroCache.get(url);
     }
-    const isBundledRelative = typeof url === "string" && (url.startsWith("./") || url.startsWith("chrome-extension://"));
-    if (!isBundledRelative) {
+    // Only skip HEAD on chrome-extension:// pages (which never advertise
+    // Accept-Ranges: bytes). HTTP dev servers serving ./vendor/... can still
+    // use lazy Range reads instead of pulling whole EROFS images into RAM.
+    const isExtensionAsset =
+      typeof url === "string" &&
+      (url.startsWith("chrome-extension://") || (IS_EXTENSION_PAGE && url.startsWith("./")));
+    if (!isExtensionAsset) {
       const head = await this.#requireAsset(`${this.#language} distro image`, url);
       if ((head.headers.get("accept-ranges") || "").toLowerCase().includes("bytes")) {
         return url;
@@ -514,6 +601,9 @@ export class UnkernelAdapter extends DebugAdapter {
       const bytes = new Uint8Array(await response.arrayBuffer());
       const memDev = createMemoryBlockDevice(bytes, url);
       const distroDisk = await sdk.DistroDisk.open(memDev, { name: url });
+      while (memoryDistroCache.size >= MEMORY_DISTRO_CACHE_MAX) {
+        memoryDistroCache.delete(memoryDistroCache.keys().next().value);
+      }
       memoryDistroCache.set(url, distroDisk);
       return distroDisk;
     }
@@ -560,6 +650,9 @@ export class UnkernelAdapter extends DebugAdapter {
       this.emit({ event: "error", message: "unkernel daemon is not running." });
       return;
     }
+    if (cmdObj && cmdObj.cmd === "start") {
+      this.#dropReplayedUntilStart = false;
+    }
     const payload =
       cmdObj && cmdObj.cmd === "start" && (this.#language === "c" || this.#language === "cpp")
         ? { ...cmdObj, language: this.#language }
@@ -587,6 +680,7 @@ export class UnkernelAdapter extends DebugAdapter {
           if (!line) continue;
           try {
             const ev = JSON.parse(line);
+            if (this.#dropReplayedUntilStart) continue;
             if (ev.event === "ready") {
               if (this.ready) continue;
               this.ready = true;

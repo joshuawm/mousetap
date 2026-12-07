@@ -11,28 +11,36 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { createKernel, decodeSnapshot, encodeSnapshot, serveWasiPrograms } from "/data/unkernel/js/node.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const ASSETS = path.join(ROOT, "assets");
 const UNKERNEL_DIR = process.env.UNKERNEL_DIR || "/data/unkernel";
+const { createKernel, decodeSnapshot, encodeSnapshot, serveWasiPrograms } = await import(
+  pathToFileURL(path.join(UNKERNEL_DIR, "js/node.ts")).href
+);
 const KERNEL_WASM = fs.existsSync(path.join(ROOT, "extension/vendor/unkernel/unkernel.wasm"))
   ? path.join(ROOT, "extension/vendor/unkernel/unkernel.wasm")
   : path.join(UNKERNEL_DIR, "vendor/build/bundle/unkernel.wasm");
 
+// Guest memory sizes match LeetCode's realistic problem limits (e.g. 5000x5000
+// int DP tables = ~100 MB) and are mirrored by UnkernelAdapter's cold-boot
+// fallback so snapshot and fallback paths behave identically. Untouched zero
+// pages are omitted by encodeSnapshot(), so larger memoryMiB adds ~0 MB to the
+// compressed snapshot file.
 const TARGETS = {
   python: {
     distro: path.join(ASSETS, "base-thin.erofs"),
-    memoryMiB: 48,
+    memoryMiB: 256,
     daemonCmd: "python3 -u /opt/lc-debug/dbg_daemon.py",
     wasi: false,
     warmup: null,
   },
   java: {
     distro: path.join(ASSETS, "lang-java.erofs"),
-    memoryMiB: 128,
-    daemonCmd: "java -Xmx48m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/java LcJavaDaemon",
+    memoryMiB: 384,
+    daemonCmd: "java -Xmx256m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/java LcJavaDaemon",
     wasi: false,
     // Run one tiny compile+exec so jdk.compiler (javac) and AST instrumentor
     // classes are loaded and C1-JITted before the snapshot is taken.
@@ -51,14 +59,14 @@ const TARGETS = {
   // Shared snapshot for both C and C++ (gdb_daemon.py switches dynamically via start.language).
   cpp: {
     distro: path.join(ASSETS, "lang-cpp.erofs"),
-    memoryMiB: 96,
+    memoryMiB: 256,
     daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py",
     wasi: true,
     warmup: null,
   },
   rust: {
     distro: path.join(ASSETS, "lang-rust.erofs"),
-    memoryMiB: 96,
+    memoryMiB: 256,
     daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang rust",
     wasi: true,
     warmup: null,

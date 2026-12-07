@@ -6,12 +6,15 @@
 // and prebuilt /opt/lc-debug/lc_preamble.hpp.pch.
 
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { createKernel, directBackend, fetchDistro, NetStack, nodeFs, serveWasiPrograms } from "/data/unkernel/js/node.ts";
 
 const CPP_DIR = path.resolve(import.meta.dirname);
 const ASSETS_DIR = path.resolve(CPP_DIR, "../assets");
+const LLVM_WASM_PATH = path.join(CPP_DIR, "build-clang-wasm/out/llvm.wasm");
 const CLANG_RES_DIR = path.join(CPP_DIR, "build-clang-wasm/build-wasi/lib/clang/22");
 const MKFS_EROFS = "/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs";
 const TAR_PATH = path.join(ASSETS_DIR, "lang-cpp.tar");
@@ -180,6 +183,21 @@ async function main() {
     stdio: "inherit",
   });
   fs.unlinkSync(TAR_PATH);
+
+  if (process.env.LC_KEEP_FULL_WASI !== "1") {
+    console.log("=== Generating assets/llvm.wasm.dr and updating assets/wasi-manifest.json ===");
+    const rawWasm = fs.readFileSync(LLVM_WASM_PATH);
+    const drBytes = zlib.deflateRawSync(rawWasm, { level: 6 });
+    const drPath = path.join(ASSETS_DIR, "llvm.wasm.dr");
+    fs.writeFileSync(`${drPath}.tmp`, drBytes);
+    fs.renameSync(`${drPath}.tmp`, drPath);
+    const drSha256 = crypto.createHash("sha256").update(drBytes).digest("hex");
+    const manifestPath = path.join(ASSETS_DIR, "wasi-manifest.json");
+    const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : {};
+    manifest["llvm.wasm.dr"] = { sha256: drSha256, drBytes: drBytes.byteLength, rawBytes: rawWasm.byteLength };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    console.log(`Wrote llvm.wasm.dr (${(drBytes.byteLength / 1e6).toFixed(2)} MB, sha256=${drSha256.slice(0, 12)}...)`);
+  }
 
   const sz = fs.statSync(EROFS_PATH).size;
   console.log(`Built ${EROFS_PATH}: ${(sz / (1024 * 1024)).toFixed(2)} MiB (${sz} bytes) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);

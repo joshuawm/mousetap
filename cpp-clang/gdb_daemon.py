@@ -1205,22 +1205,18 @@ class CppDebugDaemon:
             gcc_ver, gcc_lib, clang_res = _detect_alpine_cxx_paths()
             pch_path = os.environ.get("LC_CPP_PCH", "/opt/lc-debug/lc_preamble.hpp.pch")
             rt_obj_path = os.environ.get("LC_CPP_RUNTIME_OBJ", "/opt/lc-debug/lc_runtime.o")
-            use_pch = os.path.isfile(pch_path) and source.startswith(PREAMBLE)
-            use_rt_obj = use_pch and os.path.isfile(rt_obj_path) and "source_with_pch" in gen
+            # PCH contains EPILOGUE_DECLS, so it must be paired with lc_runtime.o.
+            # If either is absent, compile the full self-contained source without PCH.
+            use_pch_rt = (
+                os.path.isfile(pch_path)
+                and os.path.isfile(rt_obj_path)
+                and source.startswith(PREAMBLE)
+                and "source_with_pch" in gen
+            )
 
-            if use_rt_obj:
-                # Both the STL preamble and _lc runtime declarations come from
-                # the PCH, and _lc runtime implementations link from lc_runtime.o,
-                # so clang++ only compiles the user's Solution + tiny main().
+            if use_pch_rt:
                 with open(src_path, "w", encoding="utf-8") as f:
                     f.write(gen["source_with_pch"])
-                line_offset = 0
-            elif use_pch:
-                # The preamble comes from the PCH, so the compiled file holds
-                # user code at line 1 (line_offset 0) followed by the harness
-                # epilogue/main.
-                with open(src_path, "w", encoding="utf-8") as f:
-                    f.write(source[len(PREAMBLE):])
                 line_offset = 0
             else:
                 with open(src_path, "w", encoding="utf-8") as f:
@@ -1242,7 +1238,7 @@ class CppDebugDaemon:
             if clang_res:
                 compile_cmd += ["-isystem", os.path.join(clang_res, "include")]
             compile_cmd += ["-isystem", "/usr/include"]
-            if use_pch:
+            if use_pch_rt:
                 compile_cmd += ["-Xclang", "-fno-validate-pch", "-include-pch", pch_path]
             compile_cmd += [src_path, "-o", obj_path]
 
@@ -1278,7 +1274,7 @@ class CppDebugDaemon:
             if gcc_lib and os.path.isfile(os.path.join(gcc_lib, "crtbeginS.o")):
                 link_cmd.append(os.path.join(gcc_lib, "crtbeginS.o"))
             link_cmd += [obj_path]
-            if use_rt_obj:
+            if use_pch_rt:
                 link_cmd.append(rt_obj_path)
             link_cmd += [
                 "-lstdc++", "-lm", "-lgcc_s", "-lgcc", "-lc", "-lgcc_s", "-lgcc",
