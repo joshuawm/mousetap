@@ -1,0 +1,678 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Stdlib-only test driver for the resident Python debug daemon.
+
+Spawns dbg_daemon.py via subprocess and exercises the line JSON protocol:
+start/continue/stepOver/stepInto/stepOut/eval/quit and the
+ready/stopped/evalResult/exited events across many scenarios.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DAEMON = os.path.join(HERE, "dbg_daemon.py")
+
+TWO_SUM_META = {
+    "name": "twoSum",
+    "params": [{"name": "nums", "type": "integer[]"}, {"name": "target", "type": "integer"}],
+    "return": {"type": "integer[]"},
+}
+TWO_SUM_CODE = '''class Solution:
+    def twoSum(self, nums: List[int], target: int) -> List[int]:
+        seen = {}
+        for i, x in enumerate(nums):
+            print(f"checking {i}:{x}")
+            need = target - x
+            if need in seen:
+                return [seen[need], i]
+            seen[x] = i
+        return []
+'''
+
+INVERT_TREE_META = {
+    "name": "invertTree",
+    "params": [{"name": "root", "type": "TreeNode"}],
+    "return": {"type": "TreeNode"},
+}
+INVERT_TREE_CODE = '''class Solution:
+    def invertTree(self, root: Optional[TreeNode]) -> Optional[TreeNode]:
+        if not root:
+            return None
+        left = self.invertTree(root.left)
+        right = self.invertTree(root.right)
+        root.left, root.right = right, left
+        return root
+'''
+
+REVERSE_LIST_META = {
+    "name": "reverseList",
+    "params": [{"name": "head", "type": "ListNode"}],
+    "return": {"type": "ListNode"},
+}
+REVERSE_LIST_CODE = '''class Solution:
+    def reverseList(self, head: Optional[ListNode]) -> Optional[ListNode]:
+        prev = None
+        while head:
+            nxt = head.next
+            head.next = prev
+            prev = head
+            head = nxt
+        return prev
+'''
+
+MATRIX_META = {
+    "name": "spiralOrder",
+    "params": [{"name": "matrix", "type": "integer[][]"}],
+    "return": {"type": "integer[]"},
+}
+MATRIX_CODE = '''class Solution:
+    def spiralOrder(self, matrix: List[List[int]]) -> List[int]:
+        res = []
+        while matrix:
+            res += matrix.pop(0)
+            matrix = [list(row) for row in zip(*matrix)][::-1]
+        return res
+'''
+
+RECURSION_META = {
+    "name": "fib",
+    "params": [{"name": "n", "type": "integer"}],
+    "return": {"type": "integer"},
+}
+RECURSION_CODE = '''class Solution:
+    def fib(self, n: int) -> int:
+        if n <= 1:
+            return n
+        return self.fib(n - 1) + self.fib(n - 2)
+'''
+
+GEN_META = {
+    "name": "genSum",
+    "params": [{"name": "n", "type": "integer"}],
+    "return": {"type": "integer"},
+}
+GEN_CODE = '''class Solution:
+    def genSum(self, n: int) -> int:
+        def gen():
+            for i in range(n):
+                yield i
+        total = 0
+        for v in gen():
+            total += v
+        return total
+'''
+
+COMPREHENSION_META = {
+    "name": "sq",
+    "params": [{"name": "nums", "type": "integer[]"}],
+    "return": {"type": "integer[]"},
+}
+COMPREHENSION_CODE = '''class Solution:
+    def sq(self, nums: List[int]) -> List[int]:
+        return [x * x for x in nums if x > 0]
+'''
+
+
+class DaemonFixture(unittest.TestCase):
+    """One resident daemon per test method."""
+
+    def setUp(self):
+        self.proc = subprocess.Popen(
+            [sys.executable, "-u", DAEMON],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=HERE,
+        )
+        ready = self.recv()
+        self.assertEqual(ready.get("event"), "ready", f"expected ready: {ready}")
+
+    def tearDown(self):
+        try:
+            self.send({"cmd": "quit"})
+            self.proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        err = self.proc.stderr.read()
+        self.assertEqual(err, "", f"daemon stderr not empty: {err}")
+        self.assertEqual(self.proc.returncode, 0, f"daemon rc={self.proc.returncode}")
+
+    # -- helpers -------------------------------------------------------
+    def send(self, obj):
+        self.proc.stdin.write(json.dumps(obj) + "\n")
+        self.proc.stdin.flush()
+
+    def recv(self, timeout=15):
+        # readline on a pipe with text mode blocks; rely on daemon liveness.
+        line = self.proc.stdout.readline()
+        if not line:
+            raise AssertionError("daemon closed stdout unexpectedly")
+        return json.loads(line)
+
+    def start(self, code, meta, test_case, breakpoints=None):
+        self.send(
+            {
+                "cmd": "start",
+                "metaData": meta,
+                "code": code,
+                "testCase": test_case,
+                "breakpoints": breakpoints or [],
+            }
+        )
+
+    def run_to_exit(self):
+        # The daemon is paused when this is called: resume first, then pump.
+        self.send({"cmd": "continue"})
+        while True:
+            ev = self.recv()
+            if ev["event"] == "exited":
+                return ev
+            if ev["event"] == "stopped":
+                self.send({"cmd": "continue"})
+
+
+class TestBasicRuns(DaemonFixture):
+    def test_two_sum_breakpoints_eval_stdout(self):
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7,11,15]\n9", breakpoints=[6])
+        s1 = self.recv()
+        self.assertEqual(s1["event"], "stopped")
+        self.assertEqual(s1["line"], 6)
+        self.assertEqual(s1["function"], "twoSum")
+        self.assertEqual(s1["locals"]["i"], 0)
+        self.assertEqual(s1["locals"]["x"], 2)
+        self.assertEqual(s1["stdout"], "checking 0:2\n")
+
+        self.send({"cmd": "eval", "expr": "target - x"})
+        ev = self.recv()
+        self.assertEqual(ev["event"], "evalResult")
+        self.assertEqual(ev["result"], 7)
+
+        self.send({"cmd": "continue"})
+        s2 = self.recv()
+        self.assertEqual(s2["event"], "stopped")
+        self.assertEqual(s2["line"], 6)
+        self.assertEqual(s2["locals"]["i"], 1)
+        self.assertEqual(s2["stdout"], "checking 1:7\n")
+
+        self.send({"cmd": "continue"})
+        ex = self.recv()
+        self.assertEqual(ex["event"], "exited")
+        self.assertIsNone(ex["error"])
+        self.assertEqual(ex["returnValue"], [0, 1])
+        self.assertEqual(ex["stdout"], "checking 0:2\nchecking 1:7\n")
+
+    def test_invert_tree_step_over(self):
+        self.start(INVERT_TREE_CODE, INVERT_TREE_META, "[4,2,7,1,3,6,9]", breakpoints=[7])
+        s1 = self.recv()
+        self.assertEqual(s1["line"], 7)
+        self.assertEqual(s1["locals"]["root"]["$type"], "TreeNode")
+        self.assertEqual(s1["locals"]["root"]["val"], 1)  # deepest leaf first (post-order)
+
+        self.send({"cmd": "stepOver"})
+        s2 = self.recv()
+        self.assertEqual(s2["line"], 8)
+
+        while True:
+            self.send({"cmd": "continue"})
+            ev = self.recv()
+            if ev["event"] == "exited":
+                break
+        self.assertEqual(ev["returnValue"], [4, 7, 2, 9, 6, 3, 1])
+        self.assertIsNone(ev["error"])
+
+    def test_reverse_list(self):
+        self.start(REVERSE_LIST_CODE, REVERSE_LIST_META, "[1,2,3,4]", breakpoints=[6])
+        s1 = self.recv()
+        self.assertEqual(s1["line"], 6)
+        self.assertEqual(s1["locals"]["head"]["$type"], "ListNode")
+        self.assertEqual(s1["locals"]["head"]["val"], 1)
+        ev = self.run_to_exit()
+        self.assertEqual(ev["returnValue"], [4, 3, 2, 1])
+
+    def test_matrix_list_list_int(self):
+        self.start(MATRIX_CODE, MATRIX_META, "[[1,2,3],[4,5,6],[7,8,9]]", breakpoints=[3])
+        s1 = self.recv()
+        self.assertEqual(s1["locals"]["matrix"], [[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+        ev = self.run_to_exit()
+        self.assertEqual(ev["returnValue"], [1, 2, 3, 6, 9, 8, 7, 4, 5])
+
+    def test_comprehension(self):
+        self.start(COMPREHENSION_CODE, COMPREHENSION_META, "[-2,-1,0,1,2]", breakpoints=[3])
+        self.recv()
+        ev = self.run_to_exit()
+        self.assertEqual(ev["returnValue"], [1, 4])
+
+    def test_generators(self):
+        self.start(GEN_CODE, GEN_META, "5", breakpoints=[3])
+        self.recv()
+        ev = self.run_to_exit()
+        self.assertEqual(ev["returnValue"], 10)
+
+    def test_no_breakpoints_fast_exit(self):
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7,11,15]\n9")
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertEqual(ev["returnValue"], [0, 1])
+
+    def test_state_isolation_between_runs(self):
+        # Run 1 leaves globals behind; run 2 with different code must not see them.
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7]\n9")
+        ev = self.recv()
+        self.assertEqual(ev["returnValue"], [0, 1])
+
+        leak_code = '''class Solution:
+    def probe(self, n: int) -> int:
+        try:
+            return seen  # leaked global from run 1?
+        except NameError:
+            return -1
+'''
+        leak_meta = {"name": "probe", "params": [{"name": "n", "type": "integer"}], "return": {"type": "integer"}}
+        self.start(leak_code, leak_meta, "0")
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertEqual(ev["returnValue"], -1)
+        self.assertIsNone(ev["error"])
+
+
+class TestStepping(DaemonFixture):
+    def test_step_into_user_function(self):
+        code = '''class Solution:
+    def helper(self, x: int) -> int:
+        y = x * 2
+        return y
+
+    def twoSum(self, nums: List[int], target: int) -> List[int]:
+        a = self.helper(nums[0])
+        return [a, target]
+'''
+        meta = {
+            "name": "twoSum",
+            "params": [{"name": "nums", "type": "integer[]"}, {"name": "target", "type": "integer"}],
+            "return": {"type": "integer[]"},
+        }
+        self.start(code, meta, "[3]\n7", breakpoints=[7])
+        s1 = self.recv()
+        self.assertEqual(s1["line"], 7)
+        self.send({"cmd": "stepInto"})
+        s2 = self.recv()
+        self.assertEqual(s2["event"], "stopped")
+        self.assertEqual(s2["function"], "helper")
+        self.assertEqual(s2["line"], 3)
+        self.assertEqual(s2["locals"]["x"], 3)
+
+    def test_step_into_over_stdlib(self):
+        """stepInto over random.shuffle must come back to the next user line."""
+        code = '''import random
+
+class Solution:
+    def twoSum(self, nums: List[int], target: int) -> List[int]:
+        random.shuffle(nums)
+        x = nums[0]
+        return [x, target]
+'''
+        meta = {
+            "name": "twoSum",
+            "params": [{"name": "nums", "type": "integer[]"}, {"name": "target", "type": "integer"}],
+            "return": {"type": "integer[]"},
+        }
+        self.start(code, meta, "[1,2,3]\n9", breakpoints=[5])
+        s1 = self.recv()
+        self.assertEqual(s1["line"], 5)
+        self.send({"cmd": "stepInto"})
+        s2 = self.recv(timeout=30)
+        self.assertEqual(s2["event"], "stopped", f"got {s2}")
+        self.assertEqual(s2["function"], "twoSum")
+        self.assertEqual(s2["line"], 6, "stepInto over stdlib must stop at next user line")
+        self.send({"cmd": "continue"})
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertIsNone(ev["error"])
+
+    def test_step_out(self):
+        # bp on the recursive return line: first two stops are fib(3) then fib(2).
+        self.start(RECURSION_CODE, RECURSION_META, "3", breakpoints=[5])
+        s1 = self.recv()
+        self.assertEqual(s1["line"], 5)
+        self.assertEqual(s1["locals"]["n"], 3)
+        self.send({"cmd": "continue"})
+        s2 = self.recv()
+        self.assertEqual(s2["line"], 5)
+        self.assertEqual(s2["locals"]["n"], 2)
+
+        # Clear breakpoints, then stepOut from fib(2): the caller fib(3) is
+        # mid-expression on its return line; the next line event is after fib(3)
+        # returns, so the run completes.
+        self.send({"cmd": "setBreakpoints", "breakpoints": []})
+        self.send({"cmd": "stepOut"})
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited", f"got {ev}")
+        self.assertEqual(ev["returnValue"], 2)
+        self.assertIsNone(ev["error"])
+
+    def test_step_out_from_top_frame_ends_run(self):
+        self.start(RECURSION_CODE, RECURSION_META, "3", breakpoints=[5])
+        s1 = self.recv()
+        self.assertEqual(s1["locals"]["n"], 3)
+        self.send({"cmd": "setBreakpoints", "breakpoints": []})
+        self.send({"cmd": "stepOut"})
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertEqual(ev["returnValue"], 2)
+        self.assertIsNone(ev["error"])
+
+    def test_step_over_single_line_loop(self):
+        """stepOver on a single-line loop body must stop each iteration, not run away."""
+        code = '''class Solution:
+    def total(self, n: int) -> int:
+        total = 0
+        for i in range(3): total += i
+        return total
+'''
+        meta = {"name": "total", "params": [{"name": "n", "type": "integer"}], "return": {"type": "integer"}}
+        self.start(code, meta, "0", breakpoints=[4])
+        s1 = self.recv()
+        self.assertEqual(s1["line"], 4)
+        self.send({"cmd": "stepOver"})
+        s2 = self.recv()
+        self.assertEqual(s2["line"], 4, "single-line loop must re-stop on the loop line")
+        self.assertEqual(s2["locals"]["total"], 0)
+        self.send({"cmd": "stepOver"})
+        s3 = self.recv()
+        self.assertEqual(s3["line"], 4)
+        self.assertEqual(s3["locals"]["total"], 1)
+        self.send({"cmd": "stepOver"})
+        s4 = self.recv()
+        self.assertEqual(s4["line"], 4)
+        self.assertEqual(s4["locals"]["total"], 3)
+        self.send({"cmd": "stepOver"})
+        s5 = self.recv()
+        self.assertEqual(s5["line"], 5)
+        self.send({"cmd": "continue"})
+        ev = self.recv()
+        self.assertEqual(ev["returnValue"], 3)
+
+    def test_step_over_does_not_enter_function(self):
+        code = '''class Solution:
+    def helper(self, x: int) -> int:
+        return x + 1
+
+    def twoSum(self, nums: List[int], target: int) -> List[int]:
+        a = self.helper(nums[0])
+        b = a + 1
+        return [b, target]
+'''
+        meta = {
+            "name": "twoSum",
+            "params": [{"name": "nums", "type": "integer[]"}, {"name": "target", "type": "integer"}],
+            "return": {"type": "integer[]"},
+        }
+        self.start(code, meta, "[1]\n2", breakpoints=[6])
+        s1 = self.recv()
+        self.assertEqual(s1["line"], 6)
+        self.send({"cmd": "stepOver"})
+        s2 = self.recv()
+        self.assertEqual(s2["function"], "twoSum")
+        self.assertEqual(s2["line"], 7)
+
+
+class TestErrors(DaemonFixture):
+    def test_sys_exit_caught(self):
+        code = '''import sys
+
+class Solution:
+    def boom(self) -> int:
+        sys.exit(3)
+        return 0
+'''
+        meta = {"name": "boom", "params": [], "return": {"type": "integer"}}
+        self.start(code, meta, "")
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited", f"sys.exit must not kill daemon: {ev}")
+        self.assertIn("SystemExit", ev["error"] or "")
+        # daemon must survive
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7]\n9")
+        ev2 = self.recv()
+        self.assertEqual(ev2["event"], "exited")
+        self.assertEqual(ev2["returnValue"], [0, 1])
+
+    def test_keyboard_interrupt_caught(self):
+        code = '''class Solution:
+    def boom(self) -> int:
+        raise KeyboardInterrupt()
+        return 0
+'''
+        meta = {"name": "boom", "params": [], "return": {"type": "integer"}}
+        self.start(code, meta, "")
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertIn("KeyboardInterrupt", ev["error"] or "")
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7]\n9")
+        ev2 = self.recv()
+        self.assertEqual(ev2["returnValue"], [0, 1])
+
+    def test_base_exception_subclass_caught(self):
+        code = '''class MyBoom(BaseException):
+    pass
+
+class Solution:
+    def boom(self) -> int:
+        raise MyBoom("custom base")
+        return 0
+'''
+        meta = {"name": "boom", "params": [], "return": {"type": "integer"}}
+        self.start(code, meta, "")
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertIn("MyBoom", ev["error"] or "")
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7]\n9")
+        ev2 = self.recv()
+        self.assertEqual(ev2["returnValue"], [0, 1])
+
+    def test_value_error_reported(self):
+        code = '''class Solution:
+    def boom(self) -> int:
+        raise ValueError("nope")
+        return 0
+'''
+        meta = {"name": "boom", "params": [], "return": {"type": "integer"}}
+        self.start(code, meta, "")
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertIn("ValueError: nope", ev["error"] or "")
+        # user-relative line number in traceback
+        self.assertIn('line 3, in boom', ev["error"])
+
+    def test_syntax_error_line_number(self):
+        code = '''class Solution:
+    def boom(self) -> int:
+        return 1 +
+        return 0
+'''
+        meta = {"name": "boom", "params": [], "return": {"type": "integer"}}
+        self.start(code, meta, "")
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertIn("SyntaxError (line 3)", ev["error"])
+
+    def test_recursion_error_reported(self):
+        code = '''class Solution:
+    def boom(self) -> int:
+        return self.boom()
+'''
+        meta = {"name": "boom", "params": [], "return": {"type": "integer"}}
+        self.start(code, meta, "")
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertIn("RecursionError", ev["error"] or "")
+
+
+class TestAbort(DaemonFixture):
+    def test_infinite_loop_quit_then_start(self):
+        code = '''class Solution:
+    def spin(self) -> int:
+        i = 0
+        while True:
+            i += 1
+        return i
+'''
+        meta = {"name": "spin", "params": [], "return": {"type": "integer"}}
+        self.start(code, meta, "")
+        time.sleep(0.5)  # let it enter the loop (uninterruptible spin)
+        t0 = time.monotonic()
+        self.send({"cmd": "quit"})
+        # Daemon must terminate promptly (abort tracer breaks the loop).
+        rc = None
+        try:
+            rc = self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.fail("daemon did not quit within 10s of quit during infinite loop")
+        self.assertEqual(rc, 0)
+
+    def test_start_while_running_aborts_and_starts(self):
+        code = '''class Solution:
+    def spin(self) -> int:
+        i = 0
+        while True:
+            i += 1
+        return i
+'''
+        spin_meta = {"name": "spin", "params": [], "return": {"type": "integer"}}
+        self.start(code, spin_meta, "")
+        time.sleep(0.5)
+        # New start while the spin is running: old run aborted, new run works.
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7]\n9")
+        ev = self.recv(timeout=30)
+        self.assertEqual(ev["event"], "exited", f"got {ev}")
+        self.assertEqual(ev["returnValue"], [0, 1])
+        # And the daemon is still usable.
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[3,4]\n7")
+        ev2 = self.recv()
+        self.assertEqual(ev2["returnValue"], [0, 1])
+
+    def test_time_limit_exceeded(self):
+        code = '''class Solution:
+    def spin(self) -> int:
+        i = 0
+        while True:
+            i += 1
+        return i
+'''
+        meta = {"name": "spin", "params": [], "return": {"type": "integer"}}
+        env = dict(os.environ, LC_TIME_LIMIT="1", LC_STEP_LIMIT="0")
+        # Restart the daemon with LC_TIME_LIMIT=1.
+        self.tearDown()
+        self.setUpWithEnv(env)
+        self.start(code, meta, "")
+        ev = self.recv(timeout=30)
+        self.assertEqual(ev["event"], "exited")
+        self.assertEqual(ev["error"], "Time limit exceeded")
+
+    def setUpWithEnv(self, env):
+        self.proc = subprocess.Popen(
+            [sys.executable, "-u", DAEMON],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=HERE,
+            env=env,
+        )
+        ready = self.recv()
+        self.assertEqual(ready.get("event"), "ready", f"expected ready: {ready}")
+
+
+class TestBreakpointPlacement(DaemonFixture):
+    def test_breakpoint_on_blank_and_comment_lines(self):
+        code = '''class Solution:
+    def twoSum(self, nums: List[int], target: int) -> List[int]:
+        # a comment on line 3
+
+        seen = {}
+        for i, x in enumerate(nums):
+            if nums[i] + (nums[i + 1] if i + 1 < len(nums) else 0) == target:
+                return [i, i + 1]
+        return []
+'''
+        meta = {
+            "name": "twoSum",
+            "params": [{"name": "nums", "type": "integer[]"}, {"name": "target", "type": "integer"}],
+            "return": {"type": "integer[]"},
+        }
+        # bp on comment line 3 and blank line 4 -> must behave like gdb: stop at
+        # the next executable line (5).
+        for bp in (3, 4):
+            self.start(code, meta, "[2,7]\n9", breakpoints=[bp])
+            s = self.recv()
+            self.assertEqual(s["event"], "stopped", f"bp {bp}: {s}")
+            self.assertEqual(s["line"], 5, f"bp on line {bp} should move to line 5")
+            self.send({"cmd": "quit"})
+            # restart the daemon for the next iteration
+            self.tearDown()
+            self.setUp()
+
+    def test_breakpoint_on_def_line(self):
+        self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7]\n9", breakpoints=[2])
+        s = self.recv()
+        self.assertEqual(s["event"], "stopped")
+        self.assertEqual(s["line"], 3)  # first executable line of twoSum
+
+
+class TestLargeOutput(DaemonFixture):
+    def test_large_print_stdout_delta_and_cap(self):
+        code = '''class Solution:
+    def noisy(self, n: int) -> int:
+        for i in range(n):
+            print("x" * 100)
+        return n
+'''
+        meta = {"name": "noisy", "params": [{"name": "n", "type": "integer"}], "return": {"type": "integer"}}
+        # 20 lines x ~101 bytes = ~2 KB total: deltas sum to full output.
+        self.start(code, meta, "20", breakpoints=[4])
+        s1 = self.recv()
+        self.assertEqual(s1["line"], 4)
+        self.assertEqual(s1["stdout"], "")
+        total = s1["stdout"]
+        while True:
+            self.send({"cmd": "continue"})
+            ev = self.recv()
+            if ev["event"] == "exited":
+                break
+            self.assertEqual(len(ev["stdout"]), 101)  # one line per stop
+            total += ev["stdout"]
+        self.assertEqual(ev["returnValue"], 20)
+        # Deltas so far cover prints 0..18; exited carries the full output (20 lines).
+        self.assertEqual(len(total), 19 * 101)
+        self.assertEqual(len(ev["stdout"]), 20 * 101)
+        self.assertEqual(ev["stdout"], ("x" * 100 + "\n") * 20)
+
+    def test_huge_output_capped_in_exited(self):
+        code = '''class Solution:
+    def noisy(self, n: int) -> int:
+        for i in range(n):
+            print("y" * 99)
+        return n
+'''
+        meta = {"name": "noisy", "params": [{"name": "n", "type": "integer"}], "return": {"type": "integer"}}
+        self.start(code, meta, "30000")
+        ev = self.recv(timeout=60)
+        self.assertEqual(ev["event"], "exited")
+        self.assertEqual(ev["returnValue"], 30000)
+        # exited stdout is capped at 64 KB (with a truncation marker)
+        self.assertLessEqual(len(ev["stdout"]), 64 * 1024 + 100)
+        self.assertIn("truncated", ev["stdout"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

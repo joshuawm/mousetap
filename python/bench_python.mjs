@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createKernel, directBackend, fetchDistro, nodeFs } from "../../js/node.ts";
+import { createKernel, directBackend, fetchDistro, nodeFs } from "../../unkernel/js/node.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
