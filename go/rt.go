@@ -7,9 +7,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // TreeNode matches LeetCode's Go binary tree definition.
@@ -81,6 +85,18 @@ type DebugRuntime struct {
 	stdout      bytes.Buffer
 	userLines   int
 	inSession   bool
+
+	// Fast, lock-free abort flag checked by every instrumentation hook.
+	abortFlag atomic.Bool
+	// superseded marks a run cut short by a new "start" (its exited event
+	// carries "Stopped by user"; the extension drops it by generation).
+	superseded atomic.Bool
+	// hookCount counts hook invocations for the step budget / time limit.
+	hookCount atomic.Int64
+	// deadlineNs is the wall-clock deadline (unix nanos) for the current run.
+	deadlineNs atomic.Int64
+	// lastYieldNs tracks the last event-loop yield (wasm only).
+	lastYieldNs atomic.Int64
 }
 
 var activeRT *DebugRuntime
@@ -109,12 +125,58 @@ func (rt *DebugRuntime) resetSession(breakpoints []int, userLines int) {
 	rt.stdout.Reset()
 	rt.userLines = userLines
 	rt.inSession = true
+	// Time limit for a single run: generous default, overridable via env.
+	limitMs := int64(debugTimeLimitMs())
+	rt.abortFlag.Store(false)
+	rt.superseded.Store(false)
+	rt.hookCount.Store(0)
+	rt.deadlineNs.Store(time.Now().Add(time.Duration(limitMs) * time.Millisecond).UnixNano())
+	rt.lastYieldNs.Store(0)
+}
+
+func debugTimeLimitMs() int {
+	if v := os.Getenv("LCDBG_TIME_LIMIT_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 60000 // 60s default
 }
 
 func (rt *DebugRuntime) writeStdout(s string) {
+	// The interpreter prints "N:M: panic: fn(...)" labels to its stderr stream
+	// before unwinding; real Go does not print these into program stdout, so
+	// drop them here (the panic itself is reported via the exited event).
+	if isPanicLabel(s) {
+		return
+	}
 	rt.mu.Lock()
 	rt.stdout.WriteString(s)
 	rt.mu.Unlock()
+}
+
+// isPanicLabel matches yaegi's per-frame panic lines: optional "path:" prefix,
+// "N:M: panic: fn(...)", optionally followed by a newline.
+func isPanicLabel(s string) bool {
+	t := strings.TrimSuffix(strings.TrimSpace(s), "\n")
+	if !strings.Contains(t, ": panic: ") {
+		return false
+	}
+	idx := strings.Index(t, ": panic: ")
+	head := t[:idx]
+	// head ends in a numeric position segment, optionally preceded by a
+	// filename: "2:16", "/solution.go:2", "src/proj/solution.go:2:14".
+	lastColon := strings.LastIndexByte(head, ':')
+	if lastColon < 0 {
+		return false
+	}
+	for _, c := range head[lastColon+1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	tail := t[idx+len(": panic: "):]
+	return strings.HasSuffix(tail, "(...)")
 }
 
 func (rt *DebugRuntime) getStdout() string {
@@ -130,6 +192,7 @@ func rtEnter(fnName string) int {
 	if rt == nil {
 		return 0
 	}
+	rt.checkAbort()
 	rt.mu.Lock()
 	rt.depth++
 	d := rt.depth
@@ -149,11 +212,66 @@ func rtExit(_ int) {
 	rt.mu.Unlock()
 }
 
+// rtYield implements the periodic event-loop yield + abort + time-limit checks.
+// It is invoked from loop heads every few iterations, independent of breakpoints.
+// In wasm the time.Sleep parks the (single-threaded) Go runtime so pending JS
+// callbacks — including "quit"/"start" commands — get delivered.
+func rtYield() {
+	rt := activeRT
+	if rt == nil {
+		return
+	}
+	if rt.abortFlag.Load() {
+		panic(abortSignal{})
+	}
+	n := rt.hookCount.Add(1)
+	if n%yieldInterval == 0 {
+		now := time.Now().UnixNano()
+		last := rt.lastYieldNs.Load()
+		if last == 0 || now-last > yieldMinIntervalNs {
+			if rt.lastYieldNs.CompareAndSwap(last, now) {
+				// Positive duration is required: Sleep(0) does not reach the
+				// wasm timer, so JS callbacks would never interleave.
+				time.Sleep(50 * time.Microsecond)
+			}
+		}
+	}
+	rt.checkTimeLimit()
+}
+
+// checkAbort panics with abortSignal if the session was aborted (quit/start).
+func (rt *DebugRuntime) checkAbort() {
+	if rt.abortFlag.Load() {
+		panic(abortSignal{})
+	}
+}
+
+// checkTimeLimit enforces the per-run time limit.
+func (rt *DebugRuntime) checkTimeLimit() {
+	dl := rt.deadlineNs.Load()
+	if dl > 0 && time.Now().UnixNano() > dl {
+		panic(timeLimitExceeded{})
+	}
+}
+
+type timeLimitExceeded struct{}
+
+func (timeLimitExceeded) Error() string { return "Time limit exceeded" }
+
+const (
+	yieldInterval      = 1000                         // hook calls between yield checks
+	yieldMinIntervalNs = 20 * int64(time.Millisecond) // min wall time between yields
+)
+
 func rtShouldStop(line int) bool {
 	rt := activeRT
 	if rt == nil {
 		return false
 	}
+	if rt.abortFlag.Load() {
+		return true
+	}
+	rt.checkTimeLimit()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if rt.aborted {
@@ -178,6 +296,9 @@ func rtPause(line int, fnName string, locals map[string]any) {
 	rt := activeRT
 	if rt == nil {
 		return
+	}
+	if rt.abortFlag.Load() {
+		panic(abortSignal{})
 	}
 	rt.mu.Lock()
 	if rt.aborted {
@@ -255,6 +376,7 @@ func rtPause(line int, fnName string, locals map[string]any) {
 			rt.mu.Lock()
 			rt.aborted = true
 			rt.mu.Unlock()
+			rt.abortFlag.Store(true)
 			panic(abortSignal{})
 		case "start":
 			c := cmd
@@ -262,6 +384,8 @@ func rtPause(line int, fnName string, locals map[string]any) {
 			rt.pending = &c
 			rt.aborted = true
 			rt.mu.Unlock()
+			rt.superseded.Store(true)
+			rt.abortFlag.Store(true)
 			panic(abortSignal{})
 		default:
 			rt.emitFn(map[string]any{
