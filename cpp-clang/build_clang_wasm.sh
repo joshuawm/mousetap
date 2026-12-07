@@ -106,12 +106,14 @@ check_prereqs() {
 
 COMMON_WASI_CMAKE_ARGS=(
     -G Ninja
-    -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK_PATH/share/cmake/wasi-sdk.cmake"
+    -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK_PATH/share/cmake/wasi-sdk-pthread.cmake"
+    -DCMAKE_MODULE_PATH="$WASI_SDK_PATH/share/cmake"
     -DWASI_SDK_PREFIX="$WASI_SDK_PATH"
+    -DUNIX=1
     -DCMAKE_BUILD_TYPE=MinSizeRel
-    "-DCMAKE_C_FLAGS_MINSIZEREL=-Oz -DNDEBUG -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN"
-    "-DCMAKE_CXX_FLAGS_MINSIZEREL=-Oz -DNDEBUG -fno-exceptions -fno-rtti -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN"
-    "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-z,stack-size=8388608,--stack-first,--gc-sections -lwasi-emulated-signal -lwasi-emulated-process-clocks -lwasi-emulated-mman"
+    "-DCMAKE_C_FLAGS_MINSIZEREL=-Oz -DNDEBUG -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_GETPID"
+    "-DCMAKE_CXX_FLAGS_MINSIZEREL=-Oz -DNDEBUG -fno-exceptions -fno-rtti -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_GETPID"
+    "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-z,stack-size=8388608,--stack-first,--gc-sections,--max-memory=536870912 -lwasi-emulated-signal -lwasi-emulated-process-clocks -lwasi-emulated-mman -lwasi-emulated-getpid"
     -DLLVM_ENABLE_PROJECTS="clang;lld"
     -DLLVM_TARGETS_TO_BUILD="AArch64"
     -DLLVM_DEFAULT_TARGET_TRIPLE="aarch64-linux-musl"
@@ -138,7 +140,7 @@ COMMON_WASI_CMAKE_ARGS=(
     -DLLVM_INCLUDE_UTILS=OFF
     -DCLANG_INCLUDE_TESTS=OFF
     -DCLANG_INCLUDE_DOCS=OFF
-    -DCLANG_ENABLE_ARCMT=OFF
+    -DCLANG_ENABLE_OBJC_REWRITER=OFF
     -DCLANG_ENABLE_STATIC_ANALYZER=OFF
     -DCLANG_DEFAULT_LINKER=lld
 )
@@ -180,32 +182,36 @@ fi
 
 # 2. Prepare sparse llvm-project checkout with clang included (never touches vendor/src/llvm22)
 if [[ ! -d "$LLVM_SRC/.git" ]]; then
-    echo "=== Preparing sparse LLVM+Clang+LLD checkout referencing $REF_LLVM ==="
-    REV="$(git -C "$REF_LLVM" rev-parse HEAD)"
-    git clone --filter=blob:none --no-checkout --reference "$REF_LLVM" \
+    LLVM_TAG="${LLVM_TAG:-llvmorg-22.1.8}"
+    echo "=== Preparing sparse LLVM+Clang+LLD checkout ($LLVM_TAG) ==="
+    git clone --depth 1 --branch "$LLVM_TAG" --filter=blob:none --no-checkout \
         https://github.com/llvm/llvm-project.git "$LLVM_SRC"
     git -C "$LLVM_SRC" sparse-checkout init --cone
     git -C "$LLVM_SRC" sparse-checkout set cmake libunwind/include llvm clang lld third-party
-    git -C "$LLVM_SRC" checkout "$REV"
+    git -C "$LLVM_SRC" checkout
 fi
 
 # 3. Stage 1: Build native llvm-tblgen & clang-tblgen
-echo "=== Stage 1: Native llvm-tblgen & clang-tblgen ==="
-"$CMAKE" -G Ninja \
-    -S "$LLVM_SRC/llvm" \
-    -B "$BUILD_NATIVE" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_C_COMPILER="$HOST_CC" \
-    -DCMAKE_CXX_COMPILER="$HOST_CXX" \
-    -DLLVM_ENABLE_PROJECTS="clang;lld" \
-    -DLLVM_TARGETS_TO_BUILD="AArch64" \
-    -DLLVM_INCLUDE_TESTS=OFF \
-    -DLLVM_INCLUDE_EXAMPLES=OFF \
-    -DLLVM_INCLUDE_BENCHMARKS=OFF \
-    -DCLANG_INCLUDE_TESTS=OFF \
-    -DCLANG_ENABLE_ARCMT=OFF \
-    -DCLANG_ENABLE_STATIC_ANALYZER=OFF
-"$NINJA" -C "$BUILD_NATIVE" -j "$JOBS" llvm-tblgen clang-tblgen
+if [[ ! -x "$BUILD_NATIVE/bin/llvm-tblgen" || ! -x "$BUILD_NATIVE/bin/clang-tblgen" ]]; then
+    echo "=== Stage 1: Native llvm-tblgen & clang-tblgen ==="
+    "$CMAKE" -G Ninja \
+        -S "$LLVM_SRC/llvm" \
+        -B "$BUILD_NATIVE" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER="$HOST_CC" \
+        -DCMAKE_CXX_COMPILER="$HOST_CXX" \
+        -DLLVM_ENABLE_PROJECTS="clang;lld" \
+        -DLLVM_TARGETS_TO_BUILD="AArch64" \
+        -DLLVM_INCLUDE_TESTS=OFF \
+        -DLLVM_INCLUDE_EXAMPLES=OFF \
+        -DLLVM_INCLUDE_BENCHMARKS=OFF \
+        -DCLANG_INCLUDE_TESTS=OFF \
+        -DCLANG_ENABLE_OBJC_REWRITER=OFF \
+        -DCLANG_ENABLE_STATIC_ANALYZER=OFF
+    "$NINJA" -C "$BUILD_NATIVE" -j "$JOBS" llvm-tblgen clang-tblgen
+else
+    echo "=== Stage 1: Native llvm-tblgen & clang-tblgen already built ==="
+fi
 
 # 4. Stage 2: Cross-compile AArch64-only clang + lld to wasm32-wasip1
 echo "=== Stage 2: Cross-compiling to wasm32-wasip1 (MODE=$MODE) ==="
@@ -222,7 +228,7 @@ for tgt in "${WASI_NINJA_TARGETS[@]}"; do
     cp "$src_bin" "$raw_out"
     if [[ -n "$WASM_OPT" && -x "$WASM_OPT" ]]; then
         "$WASM_OPT" -Oz --strip-debug --strip-producers \
-            --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+            --enable-threads --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
             "$raw_out" -o "$opt_out"
     else
         cp "$raw_out" "$opt_out"

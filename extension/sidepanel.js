@@ -3,7 +3,7 @@
 // Side Panel controller: LeetCode sync, breakpoint gutter, unified JSON protocol dispatch,
 // SVG TreeNode diagram renderer, and ListNode box-and-arrow diagram renderer.
 
-import { BrowserJsAdapter, DEFAULT_UNKERNEL_CONFIG, UnkernelAdapter } from "./adapters.js";
+import { BrowserGoAdapter, BrowserJsAdapter, DEFAULT_UNKERNEL_CONFIG, UnkernelAdapter } from "./adapters.js";
 
 // ============================================================================
 // Built-in Sample Presets (used in standalone preview & initial empty state)
@@ -181,7 +181,12 @@ function updateControls() {
   ui.btnStepInto.disabled = !paused;
   ui.btnStepOut.disabled = !paused;
   ui.btnStop.disabled = !active;
-  ui.runtimeBadge.textContent = state.language === "javascript" ? "BrowserJS" : `unkernel (${state.language})`;
+  ui.runtimeBadge.textContent =
+    state.language === "javascript"
+      ? "BrowserJS"
+      : state.language === "go"
+        ? "BrowserGo (WASM)"
+        : `unkernel (${state.language})`;
 }
 
 // ============================================================================
@@ -553,7 +558,9 @@ async function ensureAdapter() {
   const key =
     state.language === "javascript"
       ? "js"
-      : `unkernel:${state.language}:${state.unkernelConfig.sdkUrl}:${state.unkernelConfig.distroUrl}`;
+      : state.language === "go"
+        ? `go:${state.unkernelConfig.goWasmUrl}`
+        : `unkernel:${state.language}:${state.unkernelConfig.sdkUrl}:${state.unkernelConfig.distroUrl}`;
 
   if (state.adapter && state.adapterKey === key && state.adapter.ready) {
     return state.adapter;
@@ -567,10 +574,12 @@ async function ensureAdapter() {
   const adapter =
     state.language === "javascript"
       ? new BrowserJsAdapter(handleAdapterEvent)
-      : new UnkernelAdapter(handleAdapterEvent, {
-          language: state.language,
-          config: state.unkernelConfig,
-        });
+      : state.language === "go"
+        ? new BrowserGoAdapter(handleAdapterEvent, { wasmUrl: state.unkernelConfig.goWasmUrl })
+        : new UnkernelAdapter(handleAdapterEvent, {
+            language: state.language,
+            config: state.unkernelConfig,
+          });
 
   state.adapter = adapter;
   state.adapterKey = key;

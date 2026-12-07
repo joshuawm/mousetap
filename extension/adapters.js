@@ -6,6 +6,7 @@
 //   - UnkernelAdapter (boots unkernel WASM Linux in browser & speaks JSON-line protocol to dbg_daemon.py / gdb_daemon.py)
 
 import { JsSteppingSession } from "./js_stepper.js";
+export { BrowserGoAdapter } from "./vendor/go/go_adapter.mjs";
 
 /**
  * Base interface for all debug adapters speaking the Unified JSON Debug Protocol.
@@ -120,6 +121,9 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   sdkUrl: "./vendor/unkernel/web.js",
   kernelUrl: "http://127.0.0.1:8765/unkernel.wasm",
   distroUrl: "http://127.0.0.1:8765/base-thin.erofs",
+  javaDistroUrl: "http://127.0.0.1:8765/lang-java.erofs",
+  cppDistroUrl: "http://127.0.0.1:8765/lang-cpp.erofs",
+  goWasmUrl: "http://127.0.0.1:8765/go_dbg.wasm",
   wispUrl: "", // optional Wisp WebSocket proxy for guest networking
   pythonDaemonPath: "/opt/lc-debug/dbg_daemon.py",
   cppDaemonPath: "/opt/lc-debug/gdb_daemon.py",
@@ -143,9 +147,15 @@ export class UnkernelAdapter extends DebugAdapter {
   }
 
   async init() {
-    const { sdkUrl, kernelUrl, distroUrl, wispUrl, pythonDaemonPath, cppDaemonPath } = this.#config;
+    const { sdkUrl, kernelUrl, distroUrl, javaDistroUrl, cppDistroUrl, wispUrl, pythonDaemonPath, cppDaemonPath } = this.#config;
+    const effectiveDistro =
+      this.#language === "java"
+        ? javaDistroUrl || distroUrl
+        : this.#language === "cpp" || this.#language === "c"
+          ? cppDistroUrl || distroUrl
+          : distroUrl;
 
-    if (!sdkUrl || !distroUrl) {
+    if (!sdkUrl || !effectiveDistro) {
       const msg =
         `unkernel runtime is not configured yet for '${this.#language}'. ` +
         `Open Settings (⚙) and set the unkernel SDK URL (web.js) and Alpine distro URL (alpine.erofs), ` +
@@ -181,7 +191,7 @@ export class UnkernelAdapter extends DebugAdapter {
 
     this.emit({ event: "status", message: "Booting Linux 7.3 WASM kernel..." });
     const kernelOpts = {
-      distro: distroUrl,
+      distro: effectiveDistro,
       onProgress: (p) => {
         const label = typeof p === "string" ? p : p?.phase || p?.message || "Booting unkernel...";
         this.emit({ event: "status", message: label });
@@ -194,10 +204,18 @@ export class UnkernelAdapter extends DebugAdapter {
 
     this.#vm = await sdk.createKernel(kernelOpts);
 
-    const daemonPath = this.#language === "cpp" ? cppDaemonPath : pythonDaemonPath;
-    this.emit({ event: "status", message: `Spawning resident daemon: python3 -u ${daemonPath}` });
-
-    this.#proc = await this.#vm.spawn("python3", ["-u", daemonPath], { pty: false });
+    if (this.#language === "java") {
+      this.emit({ event: "status", message: "Spawning resident Java JVM daemon..." });
+      this.#proc = await this.#vm.spawn(
+        "java",
+        ["-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/java", "LcJavaDaemon"],
+        { pty: false }
+      );
+    } else {
+      const daemonPath = this.#language === "cpp" || this.#language === "c" ? cppDaemonPath : pythonDaemonPath;
+      this.emit({ event: "status", message: `Spawning resident daemon: python3 -u ${daemonPath}` });
+      this.#proc = await this.#vm.spawn("python3", ["-u", daemonPath], { pty: false });
+    }
     this.#writer = this.#proc.stdin.getWriter();
     this.#reader = this.#proc.stdout.getReader();
 

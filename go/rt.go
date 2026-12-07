@@ -1,0 +1,778 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 unkernel contributors
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+)
+
+// TreeNode matches LeetCode's Go binary tree definition.
+type TreeNode struct {
+	Val   int
+	Left  *TreeNode
+	Right *TreeNode
+}
+
+// ListNode matches LeetCode's Go linked list definition.
+type ListNode struct {
+	Val  int
+	Next *ListNode
+}
+
+type stepMode int
+
+const (
+	modeContinue stepMode = iota
+	modeStepInto
+	modeStepOver
+	modeStepOut
+)
+
+type abortSignal struct{}
+
+// Protocol message structs.
+type protoCmd struct {
+	Cmd         string          `json:"cmd"`
+	MetaData    json.RawMessage `json:"metaData,omitempty"`
+	Code        string          `json:"code,omitempty"`
+	TestCase    string          `json:"testCase,omitempty"`
+	Breakpoints []int           `json:"breakpoints,omitempty"`
+	Expr        string          `json:"expr,omitempty"`
+}
+
+type metaParam struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type metaReturn struct {
+	Type string `json:"type"`
+}
+
+type metaOutput struct {
+	ParamIndex *int `json:"paramindex"`
+}
+
+type problemMeta struct {
+	Name   string      `json:"name"`
+	Params []metaParam `json:"params"`
+	Return *metaReturn `json:"return"`
+	Output *metaOutput `json:"output"`
+}
+
+// DebugRuntime holds the active debug session state shared with Yaegi-executed user code.
+type DebugRuntime struct {
+	emitFn func(ev map[string]any)
+	cmdCh  chan protoCmd
+
+	mu          sync.Mutex
+	mode        stepMode
+	depth       int
+	targetDepth int
+	breakpoints map[int]bool
+	aborted     bool
+	pending     *protoCmd
+	stdout      bytes.Buffer
+	userLines   int
+	inSession   bool
+}
+
+var activeRT *DebugRuntime
+
+func newDebugRuntime(emitFn func(ev map[string]any)) *DebugRuntime {
+	return &DebugRuntime{
+		emitFn:      emitFn,
+		cmdCh:       make(chan protoCmd, 64),
+		breakpoints: make(map[int]bool),
+	}
+}
+
+func (rt *DebugRuntime) resetSession(breakpoints []int, userLines int) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.mode = modeContinue
+	rt.depth = 0
+	rt.targetDepth = 0
+	rt.breakpoints = make(map[int]bool, len(breakpoints))
+	for _, bp := range breakpoints {
+		if bp >= 1 && bp <= userLines {
+			rt.breakpoints[bp] = true
+		}
+	}
+	rt.aborted = false
+	rt.stdout.Reset()
+	rt.userLines = userLines
+	rt.inSession = true
+}
+
+func (rt *DebugRuntime) writeStdout(s string) {
+	rt.mu.Lock()
+	rt.stdout.WriteString(s)
+	rt.mu.Unlock()
+}
+
+func (rt *DebugRuntime) getStdout() string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.stdout.String()
+}
+
+// Exported hooks called by instrumented user code via "lcdebug/rt".
+
+func rtEnter(fnName string) int {
+	rt := activeRT
+	if rt == nil {
+		return 0
+	}
+	rt.mu.Lock()
+	rt.depth++
+	d := rt.depth
+	rt.mu.Unlock()
+	return d
+}
+
+func rtExit(_ int) {
+	rt := activeRT
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	if rt.depth > 0 {
+		rt.depth--
+	}
+	rt.mu.Unlock()
+}
+
+func rtShouldStop(line int) bool {
+	rt := activeRT
+	if rt == nil {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.aborted {
+		return true
+	}
+	if rt.breakpoints[line] {
+		return true
+	}
+	switch rt.mode {
+	case modeStepInto:
+		return true
+	case modeStepOver:
+		return rt.depth <= rt.targetDepth
+	case modeStepOut:
+		return rt.depth <= rt.targetDepth
+	default:
+		return false
+	}
+}
+
+func rtPause(line int, fnName string, locals map[string]any) {
+	rt := activeRT
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	if rt.aborted {
+		rt.mu.Unlock()
+		panic(abortSignal{})
+	}
+	curDepth := rt.depth
+	stdoutSnap := rt.stdout.String()
+	rt.mu.Unlock()
+
+	summarized := make(map[string]any, len(locals))
+	for k, v := range locals {
+		if strings.HasPrefix(k, "__dbg") || k == "_" {
+			continue
+		}
+		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{})
+	}
+
+	rt.emitFn(map[string]any{
+		"event":    "stopped",
+		"line":     line,
+		"function": fnName,
+		"locals":   summarized,
+		"stdout":   stdoutSnap,
+	})
+
+	// Block on command channel until resumed or aborted.
+	for cmd := range rt.cmdCh {
+		switch cmd.Cmd {
+		case "continue":
+			rt.mu.Lock()
+			rt.mode = modeContinue
+			rt.mu.Unlock()
+			return
+		case "stepOver":
+			rt.mu.Lock()
+			rt.mode = modeStepOver
+			rt.targetDepth = curDepth
+			rt.mu.Unlock()
+			return
+		case "stepInto":
+			rt.mu.Lock()
+			rt.mode = modeStepInto
+			rt.mu.Unlock()
+			return
+		case "stepOut":
+			rt.mu.Lock()
+			rt.mode = modeStepOut
+			rt.targetDepth = curDepth - 1
+			rt.mu.Unlock()
+			return
+		case "setBreakpoints":
+			rt.mu.Lock()
+			rt.breakpoints = make(map[int]bool, len(cmd.Breakpoints))
+			for _, bp := range cmd.Breakpoints {
+				if bp >= 1 && bp <= rt.userLines {
+					rt.breakpoints[bp] = true
+				}
+			}
+			rt.mu.Unlock()
+		case "eval":
+			val, err := evalGoExpr(cmd.Expr, locals)
+			if err != nil {
+				rt.emitFn(map[string]any{
+					"event": "evalResult",
+					"error": err.Error(),
+				})
+			} else {
+				rt.emitFn(map[string]any{
+					"event":  "evalResult",
+					"result": summarizeValue(val, 0, 3, 32, map[uintptr]bool{}),
+				})
+			}
+		case "quit":
+			rt.mu.Lock()
+			rt.aborted = true
+			rt.mu.Unlock()
+			panic(abortSignal{})
+		case "start":
+			c := cmd
+			rt.mu.Lock()
+			rt.pending = &c
+			rt.aborted = true
+			rt.mu.Unlock()
+			panic(abortSignal{})
+		default:
+			rt.emitFn(map[string]any{
+				"event":   "error",
+				"message": fmt.Sprintf("Unknown command while paused: %s", cmd.Cmd),
+			})
+		}
+	}
+	// Channel closed.
+	panic(abortSignal{})
+}
+
+// ============================================================================
+// Value Summarization (matches dbg_daemon.py protocol exactly)
+// ============================================================================
+
+func serializeTreeSummary(root *TreeNode, maxNodes int) []any {
+	if root == nil {
+		return []any{}
+	}
+	out := make([]any, 0, 16)
+	q := []*TreeNode{root}
+	seen := map[*TreeNode]bool{}
+	head := 0
+	count := 0
+	for head < len(q) && count < maxNodes {
+		cur := q[head]
+		head++
+		if cur == nil {
+			out = append(out, nil)
+		} else {
+			if seen[cur] {
+				out = append(out, "<cycle>")
+				continue
+			}
+			seen[cur] = true
+			out = append(out, cur.Val)
+			count++
+			q = append(q, cur.Left, cur.Right)
+		}
+	}
+	for len(out) > 0 && out[len(out)-1] == nil {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+func serializeListSummary(head *ListNode, maxNodes int) []any {
+	out := make([]any, 0, 16)
+	seen := map[*ListNode]bool{}
+	cur := head
+	for cur != nil && len(out) < maxNodes {
+		if seen[cur] {
+			out = append(out, "<cycle>")
+			break
+		}
+		seen[cur] = true
+		out = append(out, cur.Val)
+		cur = cur.Next
+	}
+	if cur != nil && len(out) >= maxNodes {
+		out = append(out, "...")
+	}
+	return out
+}
+
+func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]bool) any {
+	if val == nil {
+		return nil
+	}
+
+	// Fast path for TreeNode / ListNode pointers.
+	if tn, ok := val.(*TreeNode); ok {
+		if tn == nil {
+			return nil
+		}
+		return map[string]any{
+			"$type": "TreeNode",
+			"val":   tn.Val,
+			"tree":  serializeTreeSummary(tn, 64),
+		}
+	}
+	if ln, ok := val.(*ListNode); ok {
+		if ln == nil {
+			return nil
+		}
+		return map[string]any{
+			"$type": "ListNode",
+			"val":   ln.Val,
+			"list":  serializeListSummary(ln, 64),
+		}
+	}
+
+	switch v := val.(type) {
+	case bool:
+		return v
+	case int:
+		return v
+	case int8:
+		return int(v)
+	case int16:
+		return int(v)
+	case int32:
+		return int(v)
+	case int64:
+		return v
+	case uint:
+		return v
+	case uint8:
+		return int(v)
+	case uint16:
+		return int(v)
+	case uint32:
+		return v
+	case uint64:
+		return v
+	case float32:
+		return float64(v)
+	case float64:
+		return v
+	case string:
+		if len(v) > 256 {
+			return v[:256] + "..."
+		}
+		return v
+	}
+
+	rv := reflect.ValueOf(val)
+	if !rv.IsValid() {
+		return nil
+	}
+
+	if depth >= maxDepth {
+		s := fmt.Sprintf("%v", val)
+		if len(s) > 120 {
+			return s[:120] + "..."
+		}
+		return s
+	}
+
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return nil
+		}
+		ptr := rv.Pointer()
+		if seen[ptr] {
+			return "<cycle>"
+		}
+		seen[ptr] = true
+		defer delete(seen, ptr)
+		return summarizeValue(rv.Elem().Interface(), depth+1, maxDepth, maxItems, seen)
+
+	case reflect.Slice, reflect.Array:
+		if rv.Kind() == reflect.Slice {
+			if rv.IsNil() {
+				return nil
+			}
+			ptr := rv.Pointer()
+			if ptr != 0 && rv.Len() > 0 {
+				if seen[ptr] {
+					return "<cycle>"
+				}
+				seen[ptr] = true
+				defer delete(seen, ptr)
+			}
+		}
+		n := rv.Len()
+		limit := n
+		if limit > maxItems {
+			limit = maxItems
+		}
+		items := make([]any, 0, limit+1)
+		for i := 0; i < limit; i++ {
+			items = append(items, summarizeValue(rv.Index(i).Interface(), depth+1, maxDepth, maxItems, seen))
+		}
+		if n > maxItems {
+			items = append(items, fmt.Sprintf("... (%d more)", n-maxItems))
+		}
+		return items
+
+	case reflect.Map:
+		if rv.IsNil() {
+			return nil
+		}
+		ptr := rv.Pointer()
+		if seen[ptr] {
+			return "<cycle>"
+		}
+		seen[ptr] = true
+		defer delete(seen, ptr)
+		out := make(map[string]any)
+		keys := rv.MapKeys()
+		for i, k := range keys {
+			if i >= maxItems {
+				out["..."] = fmt.Sprintf("(%d more)", len(keys)-maxItems)
+				break
+			}
+			ks := fmt.Sprintf("%v", k.Interface())
+			out[ks] = summarizeValue(rv.MapIndex(k).Interface(), depth+1, maxDepth, maxItems, seen)
+		}
+		return out
+
+	case reflect.Struct:
+		rt := rv.Type()
+		out := make(map[string]any, rv.NumField())
+		for i := 0; i < rv.NumField(); i++ {
+			f := rt.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			out[f.Name] = summarizeValue(rv.Field(i).Interface(), depth+1, maxDepth, maxItems, seen)
+		}
+		return out
+
+	case reflect.Func:
+		return "<func>"
+	}
+
+	s := fmt.Sprintf("%v", val)
+	if len(s) > 160 {
+		return s[:160] + "..."
+	}
+	return s
+}
+
+// ============================================================================
+// LeetCode TestCase Deserialization & Return Serialization
+// ============================================================================
+
+func deserializeTreeNode(raw any) *TreeNode {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 || arr[0] == nil {
+		return nil
+	}
+	root := &TreeNode{Val: toInt(arr[0])}
+	q := []*TreeNode{root}
+	i := 1
+	n := len(arr)
+	for len(q) > 0 && i < n {
+		node := q[0]
+		q = q[1:]
+		if i < n && arr[i] != nil {
+			node.Left = &TreeNode{Val: toInt(arr[i])}
+			q = append(q, node.Left)
+		}
+		i++
+		if i < n && arr[i] != nil {
+			node.Right = &TreeNode{Val: toInt(arr[i])}
+			q = append(q, node.Right)
+		}
+		i++
+	}
+	return root
+}
+
+func deserializeListNode(raw any) *ListNode {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	dummy := &ListNode{}
+	cur := dummy
+	for _, x := range arr {
+		cur.Next = &ListNode{Val: toInt(x)}
+		cur = cur.Next
+	}
+	return dummy.Next
+}
+
+func toInt(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return int(n)
+	}
+	return 0
+}
+
+func toFloat64(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	}
+	return 0
+}
+
+func toByte(v any) byte {
+	if s, ok := v.(string); ok && len(s) > 0 {
+		return s[0]
+	}
+	return byte(toInt(v))
+}
+
+func deserializeParam(raw any, typeName string) (any, error) {
+	t := strings.TrimSpace(typeName)
+	switch t {
+	case "integer":
+		return toInt(raw), nil
+	case "long":
+		return int64(toFloat64(raw)), nil
+	case "double":
+		return toFloat64(raw), nil
+	case "boolean":
+		b, _ := raw.(bool)
+		return b, nil
+	case "string":
+		s, _ := raw.(string)
+		return s, nil
+	case "character":
+		return toByte(raw), nil
+	case "TreeNode":
+		return deserializeTreeNode(raw), nil
+	case "ListNode":
+		return deserializeListNode(raw), nil
+	case "integer[]", "list<integer>":
+		arr, _ := raw.([]any)
+		out := make([]int, len(arr))
+		for i, x := range arr {
+			out[i] = toInt(x)
+		}
+		return out, nil
+	case "long[]", "list<long>":
+		arr, _ := raw.([]any)
+		out := make([]int64, len(arr))
+		for i, x := range arr {
+			out[i] = int64(toFloat64(x))
+		}
+		return out, nil
+	case "double[]", "list<double>":
+		arr, _ := raw.([]any)
+		out := make([]float64, len(arr))
+		for i, x := range arr {
+			out[i] = toFloat64(x)
+		}
+		return out, nil
+	case "boolean[]", "list<boolean>":
+		arr, _ := raw.([]any)
+		out := make([]bool, len(arr))
+		for i, x := range arr {
+			out[i], _ = x.(bool)
+		}
+		return out, nil
+	case "string[]", "list<string>":
+		arr, _ := raw.([]any)
+		out := make([]string, len(arr))
+		for i, x := range arr {
+			out[i], _ = x.(string)
+		}
+		return out, nil
+	case "character[]", "list<character>":
+		arr, _ := raw.([]any)
+		out := make([]byte, len(arr))
+		for i, x := range arr {
+			out[i] = toByte(x)
+		}
+		return out, nil
+	case "integer[][]", "list<list<integer>>":
+		arr, _ := raw.([]any)
+		out := make([][]int, len(arr))
+		for i, row := range arr {
+			rArr, _ := row.([]any)
+			rOut := make([]int, len(rArr))
+			for j, x := range rArr {
+				rOut[j] = toInt(x)
+			}
+			out[i] = rOut
+		}
+		return out, nil
+	case "string[][]", "list<list<string>>":
+		arr, _ := raw.([]any)
+		out := make([][]string, len(arr))
+		for i, row := range arr {
+			rArr, _ := row.([]any)
+			rOut := make([]string, len(rArr))
+			for j, x := range rArr {
+				rOut[j], _ = x.(string)
+			}
+			out[i] = rOut
+		}
+		return out, nil
+	case "character[][]", "list<list<character>>":
+		arr, _ := raw.([]any)
+		out := make([][]byte, len(arr))
+		for i, row := range arr {
+			rArr, _ := row.([]any)
+			rOut := make([]byte, len(rArr))
+			for j, x := range rArr {
+				rOut[j] = toByte(x)
+			}
+			out[i] = rOut
+		}
+		return out, nil
+	case "TreeNode[]", "list<TreeNode>":
+		arr, _ := raw.([]any)
+		out := make([]*TreeNode, len(arr))
+		for i, x := range arr {
+			out[i] = deserializeTreeNode(x)
+		}
+		return out, nil
+	case "ListNode[]", "list<ListNode>":
+		arr, _ := raw.([]any)
+		out := make([]*ListNode, len(arr))
+		for i, x := range arr {
+			out[i] = deserializeListNode(x)
+		}
+		return out, nil
+	default:
+		return raw, nil
+	}
+}
+
+func serializeReturnValue(val any, typeName string) any {
+	if val == nil {
+		if typeName == "TreeNode" || typeName == "ListNode" {
+			return []any{}
+		}
+		return nil
+	}
+	if tn, ok := val.(*TreeNode); ok {
+		return serializeTreeSummary(tn, 1000)
+	}
+	if ln, ok := val.(*ListNode); ok {
+		return serializeListSummary(ln, 1000)
+	}
+	if b, ok := val.(byte); ok && typeName == "character" {
+		return string(b)
+	}
+	if bs, ok := val.([]byte); ok && (typeName == "character[]" || typeName == "list<character>") {
+		out := make([]string, len(bs))
+		for i, c := range bs {
+			out[i] = string(c)
+		}
+		return out
+	}
+	if bss, ok := val.([][]byte); ok && (typeName == "character[][]" || typeName == "list<list<character>>") {
+		out := make([][]string, len(bss))
+		for i, row := range bss {
+			rOut := make([]string, len(row))
+			for j, c := range row {
+				rOut[j] = string(c)
+			}
+			out[i] = rOut
+		}
+		return out
+	}
+	if tns, ok := val.([]*TreeNode); ok {
+		out := make([]any, len(tns))
+		for i, n := range tns {
+			out[i] = serializeTreeSummary(n, 1000)
+		}
+		return out
+	}
+	if lns, ok := val.([]*ListNode); ok {
+		out := make([]any, len(lns))
+		for i, n := range lns {
+			out[i] = serializeListSummary(n, 1000)
+		}
+		return out
+	}
+	// Ensure empty nil slices serialize as [] rather than null if LeetCode expects array.
+	rv := reflect.ValueOf(val)
+	if rv.Kind() == reflect.Slice && rv.IsNil() {
+		return []any{}
+	}
+	return val
+}
+
+func parseMetaData(raw json.RawMessage) (problemMeta, error) {
+	var meta problemMeta
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return meta, fmt.Errorf("missing metaData")
+	}
+	// Handle both JSON object and JSON-encoded string.
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return meta, err
+		}
+		if err := json.Unmarshal([]byte(s), &meta); err != nil {
+			return meta, err
+		}
+		return meta, nil
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return meta, err
+	}
+	return meta, nil
+}
+
+func splitTestCaseLines(tc string) []string {
+	tc = strings.ReplaceAll(tc, "\r\n", "\n")
+	tc = strings.ReplaceAll(tc, "\r", "\n")
+	rawLines := strings.Split(tc, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, l := range rawLines {
+		t := strings.TrimSpace(l)
+		if t != "" {
+			lines = append(lines, t)
+		}
+	}
+	return lines
+}

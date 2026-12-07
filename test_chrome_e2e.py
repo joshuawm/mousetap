@@ -27,6 +27,29 @@ PY_INVERT_TREE = """class Solution:
         return root
 """
 
+GO_INVERT_TREE = """func invertTree(root *TreeNode) *TreeNode {
+    if root == nil {
+        return nil
+    }
+    left := invertTree(root.Left)
+    right := invertTree(root.Right)
+    root.Left, root.Right = right, left
+    return root
+}
+"""
+
+JAVA_INVERT_TREE = """class Solution {
+    public TreeNode invertTree(TreeNode root) {
+        if (root == null) return null;
+        TreeNode left = invertTree(root.left);
+        TreeNode right = invertTree(root.right);
+        root.left = right;
+        root.right = left;
+        return root;
+    }
+}
+"""
+
 INVERT_TREE_META = '{"name":"invertTree","params":[{"name":"root","type":"TreeNode"}],"return":{"type":"TreeNode"}}'
 
 def wait_for_server(url, timeout=10.0):
@@ -176,10 +199,63 @@ def main():
             t_warm = (time.time() - t_warm0) * 1000
             print(f"[python/unkernel] WARM Run #2 hit BP line 5 in {t_warm:.1f} ms!")
             page.screenshot(path=str(SHOT_DIR / "03_python_unkernel_warm_tree.png"))
+            page.locator("#btn-stop").click()
+
+            # =========================================================
+            # TEST 3: BrowserGo (Yaegi WASM) invertTree + SVG TreeNode
+            # =========================================================
+            print("\n=== TEST 3: BrowserGo (WASM) invertTree ===")
+            page.locator("#lang-select").select_option("go")
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(GO_INVERT_TREE)
+            page.locator("#btn-toggle-edit").click()
+            # Clear leftover line 5 BP, set BP on line 7 (root.Left, root.Right = right, left)
+            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+            page.locator('#code-view .code-line[data-line="7"] .gutter').click()
+
+            t_go0 = time.time()
+            page.locator("#btn-debug").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="7"]', timeout=15000)
+            t_go = (time.time() - t_go0) * 1000
+            go_svg = page.locator("#var-list svg").count()
+            print(f"[go/wasm] Cold load + hit BP line 7 in {t_go:.0f} ms! SVG count={go_svg}")
+            assert go_svg >= 1, "Expected TreeNode SVG in Go Variables!"
+            # Live-remove BP line 7 -> single Continue finishes!
+            page.locator('#code-view .code-line[data-line="7"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=10000)
+            print(f"[go/wasm] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
+
+            # =========================================================
+            # TEST 4: REAL unkernel + lang-java.erofs Resident JVM!
+            # =========================================================
+            print("\n=== TEST 4: REAL unkernel + Java Resident JVM invertTree ===")
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            page.locator("#lang-select").select_option("java")
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(JAVA_INVERT_TREE)
+            page.locator("#btn-toggle-edit").click()
+            # Set BP on line 6 (root.left = right;)
+            page.locator('#code-view .code-line[data-line="6"] .gutter').click()
+
+            t_j0 = time.time()
+            page.locator("#btn-debug").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="6"]', timeout=90000)
+            t_j = (time.time() - t_j0) * 1000
+            java_svg = page.locator("#var-list svg").count()
+            print(f"[java/unkernel] Cold boot JVM + compile + hit BP line 6 in {t_j:.0f} ms! SVG count={java_svg}")
+            assert java_svg >= 1, "Expected TreeNode SVG in Java Variables!"
+            # Live-remove BP line 6 -> single Continue finishes!
+            page.locator('#code-view .code-line[data-line="6"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=15000)
+            print(f"[java/unkernel] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
 
             if console_errors:
                 print("[warn] Console errors:", console_errors)
-            print("\nALL CHROMIUM EXTENSION E2E TESTS PASSED!")
+            print("\nALL 4-LANGUAGE (JS + Python + Go + Java) CHROMIUM E2E TESTS PASSED!")
             ctx.close()
     finally:
         srv.terminate()

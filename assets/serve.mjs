@@ -17,6 +17,18 @@ const FILES = {
     path: path.join(ROOT, "base-thin.erofs"),
     mime: "application/octet-stream",
   },
+  "/lang-java.erofs": {
+    path: path.join(ROOT, "lang-java.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-cpp.erofs": {
+    path: path.join(ROOT, "lang-cpp.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/go_dbg.wasm": {
+    path: path.join(ROOT, "../go/go_dbg.wasm"),
+    mime: "application/wasm",
+  },
 };
 
 const server = http.createServer((req, res) => {
