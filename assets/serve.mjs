@@ -45,6 +45,14 @@ const FILES = {
     path: path.join(ROOT, "snap-rust.kwsnap.dr"),
     mime: "application/octet-stream",
   },
+  "/llvm.wasm.dr": {
+    path: path.join(ROOT, "llvm.wasm.dr"),
+    mime: "application/octet-stream",
+  },
+  "/rustc.wasm.dr": {
+    path: path.join(ROOT, "rustc.wasm.dr"),
+    mime: "application/octet-stream",
+  },
   "/go_dbg.wasm": {
     path: path.join(ROOT, "../go/go_dbg.wasm"),
     mime: "application/wasm",

@@ -130,6 +130,12 @@ sudo rm -f /tmp/lc_runtime.cpp /tmp/lc_rt_only.o /tmp/lc_types.cpp /tmp/lc_types
 sudo chmod 644 /opt/lc-debug/lc_preamble.hpp.pch /opt/lc-debug/lc_runtime.o
 ls -lh /usr/local/bin/llvm.wasm /opt/lc-debug/lc_preamble.hpp.pch /opt/lc-debug/lc_runtime.o
 
+if [ "\${LC_KEEP_FULL_WASI:-0}" != "1" ]; then
+  echo "=== Replacing /usr/local/bin/llvm.wasm with 8-byte WASI stub (resolved on host via llvm.wasm.dr) ==="
+  sudo sh -c 'printf "\\000asm\\001\\000\\000\\000" > /usr/local/bin/llvm.wasm'
+  sudo chmod 755 /usr/local/bin/llvm.wasm
+fi
+
 echo "=== Packing / into /mnt/out/lang-cpp.tar ==="
 sudo tar -cf /mnt/out/lang-cpp.tar \
   --exclude='proc/*' \

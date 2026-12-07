@@ -1243,7 +1243,7 @@ class CppDebugDaemon:
                 compile_cmd += ["-isystem", os.path.join(clang_res, "include")]
             compile_cmd += ["-isystem", "/usr/include"]
             if use_pch:
-                compile_cmd += ["-include-pch", pch_path]
+                compile_cmd += ["-Xclang", "-fno-validate-pch", "-include-pch", pch_path]
             compile_cmd += [src_path, "-o", obj_path]
 
             try:

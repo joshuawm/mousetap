@@ -133,6 +133,13 @@ PYTHONPATH=/usr/share/rust/etc gdb -q -batch -nx \\
   -ex "source /tmp/printer_check.py" 2>&1 | grep -E "PRINT_MAP|PRINT_NUMS"
 echo "PRINTER_SMOKE_OK"
 
+if [ "\${LC_KEEP_FULL_WASI:-0}" != "1" ]; then
+  echo "=== Replacing llvm.wasm & rustc.wasm with 8-byte WASI stubs (resolved on host via *.wasm.dr) ==="
+  sudo sh -c 'printf "\\000asm\\001\\000\\000\\000" > /usr/local/bin/llvm.wasm'
+  sudo sh -c 'printf "\\000asm\\001\\000\\000\\000" > /usr/local/bin/rustc.wasm'
+  sudo chmod 755 /usr/local/bin/llvm.wasm /usr/local/bin/rustc.wasm
+fi
+
 echo "=== Packing / into /mnt/out/lang-rust.tar ==="
 sudo tar -cf /mnt/out/lang-rust.tar \\
   --exclude='proc/*' --exclude='sys/*' --exclude='dev/*' --exclude='tmp/*' \\

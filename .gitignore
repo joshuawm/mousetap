@@ -5,6 +5,7 @@
 *.tar
 *.log
 *.wasm
+*.wasm.dr
 __pycache__/
 extension/vendor/
 cpp-clang/build-clang-wasm/

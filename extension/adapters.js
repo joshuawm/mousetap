@@ -162,6 +162,8 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   javaSnapshotUrl: "./vendor/unkernel/snap-java.kwsnap.dr",
   cppSnapshotUrl: "./vendor/unkernel/snap-cpp.kwsnap.dr",
   rustSnapshotUrl: "./vendor/unkernel/snap-rust.kwsnap.dr",
+  llvmWasmUrl: "./vendor/unkernel/llvm.wasm.dr",
+  rustcWasmUrl: "./vendor/unkernel/rustc.wasm.dr",
   goWasmUrl: new URL("./vendor/go/go_dbg.wasm", import.meta.url).href,
   wispUrl: "", // optional Wisp WebSocket proxy for guest networking
   pythonDaemonPath: "/opt/lc-debug/dbg_daemon.py",
@@ -175,6 +177,33 @@ export const DEFAULT_UNKERNEL_CONFIG = {
 const compiledKernelCache = new Map();
 const sdkModuleCache = new Map();
 const memoryDistroCache = new Map();
+const compiledWasiCache = new Map();
+
+function loadCompiledWasiModule(sdk, url) {
+  if (!url || typeof sdk?.compileWasiModule !== "function") return Promise.resolve(null);
+  let p = compiledWasiCache.get(url);
+  if (!p) {
+    p = (async () => {
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) return null;
+        if (url.endsWith(".dr") || url.endsWith(".gz")) {
+          if (typeof DecompressionStream !== "function" || !resp.body) return null;
+          const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
+          const stream = resp.body.pipeThrough(new DecompressionStream(fmt));
+          return await sdk.compileWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
+        }
+        return await sdk.compileWasiModule(resp);
+      } catch (err) {
+        console.warn(`[lc-debug] host WASI preload skipped (${url}):`, err?.message || err);
+        return null;
+      }
+    })();
+    p.catch(() => compiledWasiCache.delete(url));
+    compiledWasiCache.set(url, p);
+  }
+  return p;
+}
 
 function loadSdkModule(sdkUrl) {
   let p = sdkModuleCache.get(sdkUrl);
@@ -318,11 +347,32 @@ export class UnkernelAdapter extends DebugAdapter {
             ? this.#config.rustSnapshotUrl
             : this.#config.pythonSnapshotUrl;
 
-    const [compiledKernel, preparedDistro, snapshot] = await Promise.all([
+    const needsWasi = this.#language === "cpp" || this.#language === "c" || this.#language === "rust";
+    const wantsRust = this.#language === "rust";
+
+    const [compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc] = await Promise.all([
       kernelUrl ? loadCompiledKernel(kernelUrl) : Promise.resolve(null),
       this.#prepareDistroAsset(sdk, effectiveDistro),
       this.#loadSnapshot(sdk, snapshotUrl),
+      needsWasi ? loadCompiledWasiModule(sdk, this.#config.llvmWasmUrl) : Promise.resolve(null),
+      wantsRust ? loadCompiledWasiModule(sdk, this.#config.rustcWasmUrl) : Promise.resolve(null),
     ]);
+
+    const wasiOpts =
+      hostLlvm || hostRustc
+        ? {
+            resolveModule: ({ name }) => {
+              const base = (name || "").split("/").pop() || "";
+              if (hostLlvm && (base.includes("llvm") || base.includes("clang") || base.includes("ld.lld"))) {
+                return hostLlvm;
+              }
+              if (hostRustc && base.includes("rustc")) {
+                return hostRustc;
+              }
+              return null;
+            },
+          }
+        : undefined;
 
     const kernelOpts = {
       distro: preparedDistro,
@@ -336,8 +386,6 @@ export class UnkernelAdapter extends DebugAdapter {
     if (wispUrl && typeof sdk.wispBackend === "function") {
       kernelOpts.net = sdk.wispBackend(wispUrl);
     }
-
-    const needsWasi = this.#language === "cpp" || this.#language === "c" || this.#language === "rust";
 
     // Fast path: restore pre-warmed VM snapshot with resident daemon already running.
     if (snapshot && snapshot.ttys?.length > 0) {
@@ -360,7 +408,7 @@ export class UnkernelAdapter extends DebugAdapter {
         }
         this.#vm = await sdk.createKernel({ ...kernelOpts, distro: restoreDistro, restore: snapshot });
         if (needsWasi && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
-          this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock);
+          this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock, wasiOpts);
         }
         this.#tty = await this.#vm.attach(snapshot.ttys[0].id);
         this.#reader = this.#tty.output.getReader();
@@ -382,7 +430,7 @@ export class UnkernelAdapter extends DebugAdapter {
     this.emit({ event: "status", message: "Booting Linux 7.3 WASM kernel..." });
     this.#vm = await sdk.createKernel(kernelOpts);
     if (needsWasi && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
-      this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock);
+      this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock, wasiOpts);
     }
 
     if (this.#language === "java") {
