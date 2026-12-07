@@ -43,8 +43,7 @@
         width: 10px;
         height: 10px;
         border-radius: 50%;
-        background: #ef4444;
-        box-shadow: 0 0 0 1.5px rgba(239, 68, 68, 0.35);
+        background: #ef4743;
       }
       .monaco-editor .cgmr.lc-dbg-bp-glyph::after,
       .monaco-editor .cgmr.lc-dbg-active-glyph::after,
@@ -61,10 +60,9 @@
       .monaco-editor .cgmr.lc-dbg-active-glyph::before {
         content: "▶" !important;
         display: block !important;
-        color: #f59e0b;
+        color: #ffa116;
         font-size: 11px;
         line-height: 1;
-        text-shadow: 0 0 4px rgba(245, 158, 11, 0.6);
       }
       .monaco-editor .cgmr.lc-dbg-bp-active-glyph {
         display: flex !important;
@@ -78,15 +76,15 @@
         width: 10px;
         height: 10px;
         border-radius: 50%;
-        background: #f59e0b;
-        box-shadow: 0 0 0 2px #ef4444;
+        background: #ffa116;
+        box-shadow: 0 0 0 2px #ef4743;
       }
       .monaco-editor .lc-dbg-bp-line {
-        background: rgba(239, 68, 68, 0.08) !important;
+        background: rgba(239, 71, 67, 0.06) !important;
       }
       .monaco-editor .lc-dbg-active-line {
-        background: rgba(245, 158, 11, 0.24) !important;
-        box-shadow: inset 3px 0 0 #f59e0b;
+        background: rgba(255, 161, 22, 0.16) !important;
+        box-shadow: inset 2px 0 0 #ffa116;
       }
       .monaco-editor .margin-view-overlays .line-numbers {
         cursor: pointer;

@@ -28,9 +28,20 @@
     watchPlaceholder: isZh ? "输入表达式按 Enter 添加..." : "Expression to watch (Enter)...",
     evalPlaceholder: isZh ? "输入表达式求值 (Enter)..." : "Evaluate expression (Enter)...",
     evalNeedPause: isZh ? "请先暂停后再求值。" : "Pause at a breakpoint or step before evaluating.",
-    varsTitle: "VARIABLES",
-    watchTitle: "WATCH",
-    consoleTitle: isZh ? "输出与控制台" : "DEBUG CONSOLE",
+    varsTitle: isZh ? "变量" : "Variables",
+    watchTitle: isZh ? "监视" : "Watch",
+    watchAdd: isZh ? "添加监视表达式" : "Add watch expression",
+    consoleTitle: isZh ? "输出" : "Output",
+    consoleEmpty: isZh ? "返回值、标准输出和求值结果会显示在这里" : "Return value, stdout and eval results appear here.",
+    runtimeTip: isZh ? "调试运行时" : "Debug runtime",
+    stateIdle: isZh ? "就绪" : "Ready",
+    stateStarting: isZh ? "初始化中" : "Initializing",
+    stateRunning: isZh ? "运行中" : "Running",
+    statePaused: isZh ? "已暂停" : "Paused",
+    stateDone: isZh ? "已完成" : "Finished",
+    stateError: isZh ? "出错" : "Error",
+    returnLabel: isZh ? "返回值" : "Return",
+    errorLabel: isZh ? "错误" : "Error",
     notAvail: "<not available>",
     bps: (n) => (isZh ? `${n} 个断点` : `${n} bp${n === 1 ? "" : "s"}`),
   };
@@ -52,6 +63,9 @@
     statusText: L.idleHint,
     stdout: "",
     sessionGen: 0,
+    // false until the program first pauses or exits: status events before
+    // that are runtime boot/compile steps, shown as "Initializing".
+    booted: false,
     starting: false,
     panelOpen: false,
     usingFallbackDrawer: false,
@@ -412,18 +426,53 @@
     const theme = dark ? "dark" : "light";
     if (topBtnEl) topBtnEl.dataset.theme = theme;
     if (tabBtnEl) tabBtnEl.dataset.theme = theme;
+    const tabDivider = document.getElementById("lc-debug-tab-divider");
+    if (tabDivider) tabDivider.dataset.theme = theme;
     if (panelHostEl) panelHostEl.classList.toggle("light", !dark);
     if (floatingBarEl) floatingBarEl.classList.toggle("light", !dark);
   }
+
+  const HEADLINES = {
+    ready: () => L.stateIdle,
+    starting: () => L.stateStarting,
+    running: () => L.stateRunning,
+    paused: () => L.statePaused,
+    done: () => L.stateDone,
+    error: () => L.stateError,
+  };
 
   function setStatus(cls, text) {
     state.statusClass = cls;
     state.statusText = text;
     if (dom) {
       dom.statusDot.className = `status-dot ${cls}`;
+      dom.headline.className = `headline ${cls}`;
+      dom.headlineText.textContent = (HEADLINES[cls] || HEADLINES.ready)();
       dom.statusMsg.textContent = text;
       dom.statusMsg.title = text;
     }
+  }
+
+  // LeetCode "Test Result"-style block: coloured label above a fill box.
+  function showResult(ok, text, vizEl = null) {
+    if (!dom) return;
+    const b = dom.resultBanner;
+    b.innerHTML = "";
+    b.className = `result-banner ${ok ? "ok" : "err"}`;
+    const label = document.createElement("div");
+    label.className = "out-label";
+    label.textContent = ok ? L.returnLabel : L.errorLabel;
+    const box = document.createElement("div");
+    box.className = "result-box";
+    box.textContent = text;
+    if (vizEl) {
+      const viz = document.createElement("div");
+      viz.className = "viz-box";
+      viz.appendChild(vizEl);
+      box.appendChild(viz);
+    }
+    b.append(label, box);
+    b.style.display = "block";
   }
 
   function clearVariables(msg = L.noVars) {
@@ -486,7 +535,7 @@
       const badge = tabBtnEl.querySelector(".lc-dbg-tab-dot");
       if (badge) {
         badge.style.display = active ? "inline-block" : "none";
-        badge.style.background = paused ? "#f59e0b" : "#22c55e";
+        badge.style.background = paused ? "#ffa116" : "#28c244";
       }
     }
 
@@ -532,7 +581,7 @@
 
       const sep = document.createElement("span");
       sep.className = "var-sep";
-      sep.textContent = ":";
+      sep.textContent = "=";
       line.appendChild(sep);
 
       if (!isRich) {
@@ -575,7 +624,7 @@
 
       const sep = document.createElement("span");
       sep.className = "var-sep";
-      sep.textContent = ":";
+      sep.textContent = "=";
       line.appendChild(sep);
 
       if (!w.hasValue) {
@@ -657,13 +706,17 @@
     if (!ev || typeof ev !== "object") return;
     switch (ev.event) {
       case "ready":
-        setStatus("ready", `${state.runtimeLabel || state.language} ready`);
+        setStatus(
+          state.sessionState === "idle" ? "ready" : state.booted ? "running" : "starting",
+          `${state.runtimeLabel || state.language} ready`
+        );
         break;
       case "status":
-        setStatus("running", ev.message || "Working...");
+        setStatus(state.booted ? "running" : "starting", ev.message || "Working...");
         break;
       case "stopped":
         state.sessionState = "paused";
+        state.booted = true;
         state.activeFunction = ev.function || "";
         resetEvalQueue();
         setMonacoActiveLine(ev.line ?? null);
@@ -704,40 +757,21 @@
           if (dom) dom.consoleOutput.textContent = state.stdout;
         }
         updateControls();
-        if (dom) {
-          dom.resultBanner.style.display = "block";
-          dom.resultBanner.innerHTML = "";
-          if (ev.error) {
-            dom.resultBanner.className = "result-banner err";
-            dom.resultBanner.textContent = `Error: ${ev.error}`;
-            setStatus("error", isZh ? "运行/编译出错（见右侧输出）" : "Exited with error (see console)");
-          } else {
-            dom.resultBanner.className = "result-banner ok";
-            const label = document.createElement("div");
-            label.textContent = `Return: ${JSON.stringify(ev.returnValue)}`;
-            dom.resultBanner.appendChild(label);
-            if (state.metaData?.return?.type === "TreeNode" && Array.isArray(ev.returnValue)) {
-              const viz = document.createElement("div");
-              viz.className = "viz-box";
-              viz.appendChild(renderTreeSvg(ev.returnValue));
-              dom.resultBanner.appendChild(viz);
-            } else if (state.metaData?.return?.type === "ListNode" && Array.isArray(ev.returnValue)) {
-              const viz = document.createElement("div");
-              viz.className = "viz-box";
-              viz.appendChild(renderListDiagram(ev.returnValue));
-              dom.resultBanner.appendChild(viz);
-            }
-            setStatus("ready", `Return = ${JSON.stringify(ev.returnValue)}`);
-          }
+        if (ev.error) {
+          showResult(false, String(ev.error));
+          setStatus("error", isZh ? "运行/编译出错（见右侧输出）" : "Exited with error (see Output)");
+        } else {
+          const retType = state.metaData?.return?.type;
+          let vizEl = null;
+          if (retType === "TreeNode" && Array.isArray(ev.returnValue)) vizEl = renderTreeSvg(ev.returnValue);
+          else if (retType === "ListNode" && Array.isArray(ev.returnValue)) vizEl = renderListDiagram(ev.returnValue);
+          showResult(true, JSON.stringify(ev.returnValue), vizEl);
+          setStatus("done", `Return = ${JSON.stringify(ev.returnValue)}`);
         }
         break;
       case "error":
         clearSessionRuntimeUI("error", ev.message || "Debugger error");
-        if (dom) {
-          dom.resultBanner.style.display = "block";
-          dom.resultBanner.className = "result-banner err";
-          dom.resultBanner.textContent = `Error: ${ev.message || "Unknown debugger error"}`;
-        }
+        showResult(false, ev.message || "Unknown debugger error");
         break;
     }
   }
@@ -761,7 +795,8 @@
       clearVariables(L.running);
     }
     updateControls();
-    setStatus("running", L.running);
+    state.booted = false;
+    setStatus("starting", L.running);
 
     try {
       const contentApi = window.__LC_DEBUG_CONTENT__;
@@ -827,22 +862,22 @@
       const style = document.createElement("style");
       style.textContent = `
         :host {
-          --bar-bg: #252526;
-          --bar-border: rgba(255, 255, 255, 0.14);
-          --bar-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+          --bar-bg: #303030;
+          --bar-border: rgba(255, 255, 255, 0.1);
+          --bar-shadow: 0 4px 16px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
           --hover: rgba(255, 255, 255, 0.1);
-          --sep: rgba(255, 255, 255, 0.14);
-          --grip: #858585;
-          --blue: #75beff;
-          --green: #89d185;
-          --red: #f48771;
+          --sep: rgba(255, 255, 255, 0.12);
+          --grip: rgba(219, 221, 226, 0.4);
+          --blue: #3b9eff;
+          --green: #28c244;
+          --red: #f8615c;
           position: fixed;
           z-index: 10000;
           display: none;
           align-items: center;
           gap: 2px;
-          padding: 4px 6px;
-          border-radius: 7px;
+          padding: 3px 4px;
+          border-radius: 8px;
           background: var(--bar-bg);
           border: 1px solid var(--bar-border);
           box-shadow: var(--bar-shadow);
@@ -850,15 +885,15 @@
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         }
         :host(.light) {
-          --bar-bg: #f3f3f3;
-          --bar-border: rgba(0, 0, 0, 0.14);
-          --bar-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
-          --hover: rgba(0, 0, 0, 0.08);
-          --sep: rgba(0, 0, 0, 0.12);
-          --grip: #888888;
-          --blue: #007acc;
-          --green: #388a34;
-          --red: #e51400;
+          --bar-bg: #ffffff;
+          --bar-border: rgba(0, 0, 0, 0.08);
+          --bar-shadow: 0 4px 16px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08);
+          --hover: rgba(0, 10, 32, 0.05);
+          --sep: rgba(0, 0, 0, 0.08);
+          --grip: rgba(60, 60, 67, 0.36);
+          --blue: #007bff;
+          --green: #01b328;
+          --red: #ef4743;
         }
         .grip {
           display: inline-flex;
@@ -874,8 +909,8 @@
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          width: 28px;
-          height: 26px;
+          width: 30px;
+          height: 28px;
           border: none;
           border-radius: 5px;
           background: transparent;
@@ -884,7 +919,8 @@
           transition: background 0.1s;
         }
         .vbtn:hover:not(:disabled) { background: var(--hover); }
-        .vbtn:disabled { opacity: 0.32; cursor: default; }
+        .vbtn:disabled { opacity: 0.3; cursor: default; }
+        .vbtn:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
         .vbtn.blue { color: var(--blue); }
         .vbtn.green { color: var(--green); }
         .vbtn.red { color: var(--red); }
@@ -1016,22 +1052,28 @@
     const style = document.createElement("style");
     style.textContent = `
       :host {
-        --bg: #1e1e1e;
-        --bg-elev: #252526;
-        --bg-hover: rgba(255, 255, 255, 0.05);
-        --border: rgba(255, 255, 255, 0.1);
-        --text: #e5e7eb;
-        --text-dim: #9ca3af;
-        --accent: #f59e0b;
-        --green: #22c55e;
-        --red: #f87171;
-        --blue: #60a5fa;
-        --var-name: #9cdcfe;
-        --val-num: #b5cea8;
-        --val-str: #ce9178;
-        --val-bool: #569cd6;
-        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        /* LeetCode dark tokens (measured from leetcode.com) */
+        --bg: #262626;
+        --fill-1: rgba(255, 255, 255, 0.06);
+        --fill-2: rgba(255, 255, 255, 0.14);
+        --fill-3: rgba(255, 255, 255, 0.1);
+        --divider: rgba(255, 255, 255, 0.1);
+        --text: #f5f5f5;
+        --label-2: rgba(239, 241, 246, 0.75);
+        --label-3: rgba(219, 221, 226, 0.6);
+        --label-4: rgba(219, 221, 226, 0.36);
+        --green: #28c244;
+        --red: #f8615c;
+        --orange: #ffa116;
+        --blue: #3b9eff;
+        --green-bg: rgba(40, 194, 68, 0.12);
+        --red-bg: rgba(248, 97, 92, 0.12);
+        --var-name: #f5f5f5;
+        --val-num: #ffa116;
+        --val-str: #28c244;
+        --val-bool: #3b9eff;
+        --mono: Menlo, Monaco, Consolas, "Courier New", monospace;
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
         display: flex;
         flex-direction: column;
         width: 100%;
@@ -1039,89 +1081,111 @@
         background: var(--bg);
         color: var(--text);
         font-family: var(--sans);
-        font-size: 12px;
+        font-size: 14px;
         box-sizing: border-box;
         overflow: hidden;
       }
       :host(.light) {
         --bg: #ffffff;
-        --bg-elev: #f7f8fa;
-        --bg-hover: rgba(0, 0, 0, 0.04);
-        --border: rgba(0, 0, 0, 0.1);
-        --text: #1f2937;
-        --text-dim: #6b7280;
-        --accent: #b45309;
-        --red: #dc2626;
-        --blue: #2563eb;
-        --var-name: #001080;
-        --val-num: #098658;
-        --val-str: #a31515;
-        --val-bool: #0000ff;
+        --fill-1: rgba(0, 0, 0, 0.02);
+        --fill-2: rgba(0, 10, 32, 0.08);
+        --fill-3: rgba(0, 10, 32, 0.05);
+        --divider: rgba(0, 0, 0, 0.08);
+        --text: #262626;
+        --label-2: rgba(60, 60, 67, 0.75);
+        --label-3: rgba(60, 60, 67, 0.6);
+        --label-4: rgba(60, 60, 67, 0.36);
+        --green: #01b328;
+        --red: #ef4743;
+        --orange: #e68a00;
+        --blue: #007bff;
+        --green-bg: rgba(1, 179, 40, 0.08);
+        --red-bg: rgba(239, 71, 67, 0.08);
+        --var-name: #262626;
+        --val-num: #c06c00;
+        --val-str: #01892a;
+        --val-bool: #007bff;
       }
       * { box-sizing: border-box; }
+      button { font-family: inherit; }
+
+      /* Header: LeetCode "Test Result" style headline + meta chips */
       .infobar {
         display: flex;
         align-items: center;
-        gap: 8px;
-        height: 28px;
-        padding: 0 10px;
-        background: var(--bg-elev);
-        border-bottom: 1px solid var(--border);
+        gap: 10px;
+        padding: 10px 16px 8px;
         flex-shrink: 0;
-        overflow: hidden;
+        min-width: 0;
       }
-      .badge {
-        font-size: 11px;
-        padding: 1px 7px;
-        border-radius: 4px;
-        background: rgba(255, 255, 255, 0.08);
-        color: var(--text-dim);
-        font-family: var(--mono);
-        flex-shrink: 0;
-      }
-      :host(.light) .badge { background: rgba(0, 0, 0, 0.06); }
-      .badge.accent { color: var(--accent); background: rgba(245, 158, 11, 0.14); }
-      .status-wrap {
-        display: flex;
+      .headline {
+        display: inline-flex;
         align-items: center;
         gap: 6px;
-        margin-left: auto;
-        min-width: 0;
-        overflow: hidden;
+        font-size: 16px;
+        font-weight: 600;
+        color: var(--label-2);
+        flex-shrink: 0;
       }
+      .headline.starting { color: var(--label-2); }
+      .headline.running { color: var(--blue); }
+      .headline.paused { color: var(--orange); }
+      .headline.done { color: var(--green); }
+      .headline.error { color: var(--red); }
       .status-dot {
         width: 7px;
         height: 7px;
         border-radius: 50%;
         flex-shrink: 0;
-        background: var(--green);
+        background: currentColor;
       }
-      .status-dot.running { background: var(--blue); }
-      .status-dot.paused { background: #f59e0b; }
-      .status-dot.error { background: var(--red); }
+      .status-dot.starting, .status-dot.running { animation: lc-pulse 1.1s ease-in-out infinite; }
+      @keyframes lc-pulse { 50% { opacity: 0.3; } }
+      @media (prefers-reduced-motion: reduce) { .status-dot.starting, .status-dot.running { animation: none; } }
       .status-msg {
-        color: var(--text-dim);
+        color: var(--label-3);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        font-size: 11px;
+        font-size: 13px;
+        min-width: 0;
+        flex: 1;
+      }
+      .chips { display: flex; gap: 6px; flex-shrink: 0; }
+      .badge {
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 20px;
+        padding: 0 8px;
+        border-radius: 6px;
+        background: var(--fill-3);
+        color: var(--label-2);
+        white-space: nowrap;
       }
       .close-btn {
         display: none;
+        width: 24px;
+        height: 24px;
+        align-items: center;
+        justify-content: center;
         border: none;
+        border-radius: 5px;
         background: transparent;
-        color: var(--text-dim);
+        color: var(--label-3);
         cursor: pointer;
-        font-size: 13px;
-        padding: 0 4px;
+        font-size: 14px;
       }
+      .close-btn:hover { background: var(--fill-3); color: var(--text); }
       :host(.drawer-mode) .close-btn { display: inline-flex; }
+
+      /* Body: two columns separated by a LeetCode-style hairline */
       .body {
         display: grid;
-        grid-template-columns: 1.15fr 1fr;
+        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
         flex: 1;
         min-height: 0;
         overflow: hidden;
+        border-top: 1px solid var(--divider);
       }
       .col {
         display: flex;
@@ -1129,175 +1193,200 @@
         min-height: 0;
         overflow: hidden;
       }
-      .col + .col { border-left: 1px solid var(--border); }
+      .col + .col { border-left: 1px solid var(--divider); }
       .pane-section {
         display: flex;
         flex-direction: column;
         min-height: 0;
         overflow: hidden;
       }
-      .pane-section.vars-sec { flex: 1.2; }
-      .pane-section.watch-sec {
-        flex: 1;
-        border-top: 1px solid var(--border);
-      }
+      .pane-section.vars-sec { flex: 1.3; }
+      .pane-section.watch-sec { flex: 1; border-top: 1px solid var(--divider); }
       .sec-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        height: 24px;
-        padding: 0 10px;
-        background: var(--bg-elev);
-        border-bottom: 1px solid var(--border);
-        font-size: 10.5px;
-        font-weight: 700;
-        color: var(--text-dim);
-        letter-spacing: 0.05em;
+        height: 32px;
+        padding: 0 10px 0 16px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--label-3);
         flex-shrink: 0;
       }
       .sec-action {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
         border: none;
         background: transparent;
-        color: var(--text-dim);
+        color: var(--label-3);
         cursor: pointer;
-        font-size: 15px;
-        line-height: 1;
-        padding: 0 4px;
-        border-radius: 3px;
+        padding: 0;
+        border-radius: 5px;
       }
-      .sec-action:hover { background: var(--bg-hover); color: var(--text); }
+      .sec-action:hover { background: var(--fill-3); color: var(--text); }
       .scroll {
         flex: 1;
         overflow: auto;
-        padding: 4px 0;
+        padding: 0 16px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
       }
-      .scroll.padded { padding: 6px 10px; }
       .empty-state {
-        color: var(--text-dim);
-        font-size: 11.5px;
-        padding: 6px 10px;
+        color: var(--label-4);
+        font-size: 13px;
+        padding: 2px 0;
       }
+
+      /* Variable / watch rows: LeetCode testcase value boxes */
       .kv-row {
-        padding: 2px 10px;
+        padding: 6px 12px;
+        border-radius: 8px;
+        background: var(--fill-3);
         font-family: var(--mono);
-        font-size: 12px;
-        line-height: 1.5;
+        font-size: 13px;
+        line-height: 20px;
+        flex-shrink: 0;
       }
-      .kv-row:hover { background: var(--bg-hover); }
       .kv-line {
         display: flex;
         align-items: baseline;
-        gap: 5px;
+        gap: 6px;
         min-width: 0;
       }
-      .var-name { color: var(--var-name); font-weight: 500; flex-shrink: 0; }
-      .watch-expr { color: var(--var-name); flex-shrink: 0; }
-      .var-sep { color: var(--text-dim); flex-shrink: 0; }
+      .var-name, .watch-expr { color: var(--var-name); font-weight: 600; flex-shrink: 0; }
+      .var-sep { color: var(--label-3); flex-shrink: 0; }
       .val-wrap { min-width: 0; word-break: break-all; }
-      .var-type { color: var(--text-dim); font-size: 11px; }
+      .var-type { color: var(--label-3); font-size: 12px; }
       .val-num { color: var(--val-num); }
       .val-bool { color: var(--val-bool); }
       .val-str { color: var(--val-str); }
-      .val-null { color: var(--text-dim); font-style: italic; }
-      .val-err { color: var(--red); font-size: 11px; }
+      .val-null { color: var(--label-3); font-style: italic; }
+      .val-err { color: var(--red); font-size: 12px; font-family: var(--sans); }
       .val-json { color: var(--text); }
       .watch-rm {
         margin-left: auto;
+        align-self: center;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
         border: none;
-        background: transparent;
-        color: var(--text-dim);
-        cursor: pointer;
-        font-size: 13px;
-        opacity: 0;
-        padding: 0 4px;
-      }
-      .watch-row:hover .watch-rm { opacity: 1; }
-      .watch-rm:hover { color: var(--red); }
-      .watch-add-form {
-        display: none;
-        padding: 4px 8px;
-        border-bottom: 1px solid var(--border);
-        background: var(--bg);
-      }
-      .watch-add-form.open { display: flex; gap: 4px; }
-      .watch-input {
-        flex: 1;
-        height: 22px;
-        padding: 0 6px;
         border-radius: 4px;
-        border: 1px solid var(--blue);
-        background: var(--bg);
+        background: transparent;
+        color: var(--label-3);
+        cursor: pointer;
+        font-size: 14px;
+        opacity: 0;
+        padding: 0;
+        flex-shrink: 0;
+      }
+      .watch-row:hover .watch-rm, .watch-rm:focus-visible { opacity: 1; }
+      .watch-rm:hover { color: var(--red); background: var(--fill-3); }
+      .watch-add-form { display: none; padding: 0 16px 8px; }
+      .watch-add-form.open { display: flex; }
+
+      /* Inputs: LeetCode fill boxes with focus ring */
+      .watch-input, .eval-input {
+        flex: 1;
+        min-width: 0;
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid transparent;
+        background: var(--fill-3);
         color: var(--text);
         font-family: var(--mono);
-        font-size: 11.5px;
+        font-size: 13px;
         outline: none;
+        transition: border-color 0.12s, background 0.12s;
       }
+      .watch-input:focus, .eval-input:focus { border-color: var(--blue); background: transparent; }
+      .watch-input::placeholder, .eval-input::placeholder { color: var(--label-4); font-family: var(--sans); }
+
+      /* Visualizers */
       .viz-box {
-        margin: 4px 0 4px 12px;
-        padding: 5px;
-        background: rgba(0, 0, 0, 0.2);
-        border-radius: 5px;
+        margin-top: 6px;
+        padding: 6px;
+        background: var(--bg);
+        border-radius: 6px;
         overflow-x: auto;
       }
-      :host(.light) .viz-box { background: rgba(0, 0, 0, 0.04); }
-      .tree-edge { stroke: #64748b; stroke-width: 1.5; }
-      .tree-node-circle { fill: #1e293b; stroke: #60a5fa; stroke-width: 1.6; }
-      .tree-node-circle.root { stroke: #f59e0b; stroke-width: 2; }
-      .tree-node-circle.cycle { stroke: #ef4444; }
-      .tree-node-text { fill: #f8fafc; font-size: 11px; text-anchor: middle; dominant-baseline: central; font-family: var(--mono); }
+      .tree-edge { stroke: var(--label-4); stroke-width: 1.5; }
+      .tree-node-circle { fill: var(--bg); stroke: var(--blue); stroke-width: 1.6; }
+      .tree-node-circle.root { stroke: var(--orange); stroke-width: 2; }
+      .tree-node-circle.cycle { stroke: var(--red); }
+      .tree-node-text { fill: var(--text); font-size: 11px; text-anchor: middle; dominant-baseline: central; font-family: var(--mono); }
       .list-diagram { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; padding: 2px 0; }
-      .list-node { display: inline-flex; border: 1px solid #60a5fa; border-radius: 4px; overflow: hidden; background: #1e293b; color: #f8fafc; }
-      .list-node.head { border-color: #f59e0b; }
-      .list-node-val { padding: 2px 6px; font-family: var(--mono); font-size: 11px; }
-      .list-node-next { padding: 2px 4px; background: rgba(255,255,255,0.08); color: #94a3b8; }
-      .list-arrow { color: #94a3b8; font-size: 12px; }
-      .list-null { color: #94a3b8; font-family: var(--mono); font-size: 11px; }
+      .list-node { display: inline-flex; border: 1px solid var(--blue); border-radius: 5px; overflow: hidden; background: var(--bg); color: var(--text); }
+      .list-node.head { border-color: var(--orange); }
+      .list-node-val { padding: 2px 7px; font-family: var(--mono); font-size: 12px; }
+      .list-node-next { padding: 2px 4px; background: var(--fill-3); color: var(--label-3); }
+      .list-arrow { color: var(--label-3); font-size: 12px; }
+      .list-null { color: var(--label-3); font-family: var(--mono); font-size: 12px; }
+
+      /* Output column: Return / Stdout blocks like LeetCode Test Result */
+      .out-label { font-size: 12px; font-weight: 500; color: var(--label-3); margin-bottom: 6px; }
       .result-banner {
         display: none;
-        padding: 6px 8px;
-        border-radius: 5px;
-        margin-bottom: 6px;
+        flex-shrink: 0;
+      }
+      .result-box {
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: var(--fill-3);
         font-family: var(--mono);
-        font-size: 11.5px;
+        font-size: 13px;
+        line-height: 20px;
         white-space: pre-wrap;
         word-break: break-word;
       }
-      .result-banner.ok { background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.35); color: #86efac; }
-      .result-banner.err { background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }
-      :host(.light) .result-banner.ok { color: #166534; }
-      :host(.light) .result-banner.err { color: #991b1b; }
+      .result-banner.ok .out-label { color: var(--green); }
+      .result-banner.err .out-label { color: var(--red); }
+      .result-banner.err .result-box { background: var(--red-bg); color: var(--red); }
+      .out-sec { flex-shrink: 0; }
+      .out-sec:has(.console-out:empty) { display: none; }
       .console-out {
         margin: 0;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: var(--fill-3);
         font-family: var(--mono);
-        font-size: 11.5px;
+        font-size: 13px;
+        line-height: 20px;
         white-space: pre-wrap;
         word-break: break-word;
         color: var(--text);
+        max-height: 220px;
+        overflow: auto;
       }
-      .eval-item { font-family: var(--mono); font-size: 11.5px; padding: 3px 0; border-top: 1px dashed var(--border); }
-      .eval-expr { color: var(--text-dim); }
+      #p-eval-history { display: flex; flex-direction: column; gap: 6px; }
+      #p-eval-history:empty { display: none; }
+      .eval-item {
+        font-family: var(--mono);
+        font-size: 13px;
+        line-height: 20px;
+        padding: 6px 12px;
+        border-radius: 8px;
+        background: var(--fill-3);
+      }
+      .eval-expr { color: var(--label-3); }
       .eval-err { color: var(--red); }
+      .console-empty { display: none; }
+      .scroll.out:not(:has(.result-banner[style*="block"])):has(.console-out:empty):has(#p-eval-history:empty) .console-empty { display: block; }
       .console-prompt {
         display: flex;
         align-items: center;
-        gap: 6px;
-        height: 28px;
-        padding: 0 10px;
-        border-top: 1px solid var(--border);
-        background: var(--bg-elev);
+        gap: 8px;
+        padding: 8px 16px 10px;
         flex-shrink: 0;
       }
-      .prompt-chevron { color: var(--blue); font-family: var(--mono); font-weight: 700; }
-      .eval-input {
-        flex: 1;
-        height: 22px;
-        border: none;
-        background: transparent;
-        color: var(--text);
-        font-family: var(--mono);
-        font-size: 12px;
-        outline: none;
-      }
+      .prompt-chevron { color: var(--label-3); font-family: var(--mono); font-size: 13px; }
+      .sec-action:focus-visible, .close-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
     `;
     root.appendChild(style);
 
@@ -1305,13 +1394,16 @@
     wrap.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;";
     wrap.innerHTML = `
       <div class="infobar">
-        <span id="p-runtime" class="badge accent">ready</span>
-        <span id="p-bps" class="badge">${L.bps(0)}</span>
-        <div class="status-wrap">
+        <span id="p-headline" class="headline">
           <span id="p-dot" class="status-dot ready"></span>
-          <span id="p-status" class="status-msg">${L.idleHint}</span>
+          <span id="p-headline-text">${L.stateIdle}</span>
+        </span>
+        <span id="p-status" class="status-msg">${L.idleHint}</span>
+        <div class="chips">
+          <span id="p-runtime" class="badge" title="${L.runtimeTip}">ready</span>
+          <span id="p-bps" class="badge">${L.bps(0)}</span>
         </div>
-        <button id="p-close" class="close-btn" title="Close">✕</button>
+        <button id="p-close" class="close-btn" type="button" title="Close" aria-label="Close">✕</button>
       </div>
       <div class="body">
         <div class="col">
@@ -1322,24 +1414,30 @@
           <div class="pane-section watch-sec">
             <div class="sec-head">
               <span>${L.watchTitle}</span>
-              <button id="p-watch-add-btn" class="sec-action" title="Add Watch Expression">+</button>
+              <button id="p-watch-add-btn" class="sec-action" type="button" title="${L.watchAdd}" aria-label="${L.watchAdd}">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+              </button>
             </div>
             <form id="p-watch-form" class="watch-add-form">
-              <input id="p-watch-input" class="watch-input" type="text" placeholder="${L.watchPlaceholder}" autocomplete="off" />
+              <input id="p-watch-input" class="watch-input" type="text" placeholder="${L.watchPlaceholder}" autocomplete="off" spellcheck="false" />
             </form>
             <div id="p-watches" class="scroll"><div class="empty-state">${L.watchEmpty}</div></div>
           </div>
         </div>
         <div class="col">
           <div class="sec-head"><span>${L.consoleTitle}</span></div>
-          <div id="p-console-scroll" class="scroll padded">
+          <div id="p-console-scroll" class="scroll out">
             <div id="p-result" class="result-banner"></div>
-            <pre id="p-console" class="console-out"></pre>
+            <div class="out-sec">
+              <div class="out-label">Stdout</div>
+              <pre id="p-console" class="console-out"></pre>
+            </div>
             <div id="p-eval-history"></div>
+            <div class="empty-state console-empty">${L.consoleEmpty}</div>
           </div>
           <form id="p-eval-form" class="console-prompt">
             <span class="prompt-chevron">&gt;</span>
-            <input id="p-eval-input" class="eval-input" type="text" placeholder="${L.evalPlaceholder}" autocomplete="off" />
+            <input id="p-eval-input" class="eval-input" type="text" placeholder="${L.evalPlaceholder}" autocomplete="off" spellcheck="false" />
           </form>
         </div>
       </div>
@@ -1352,6 +1450,8 @@
       runtimeBadge: $("p-runtime"),
       bpBadge: $("p-bps"),
       statusDot: $("p-dot"),
+      headline: $("p-headline"),
+      headlineText: $("p-headline-text"),
       statusMsg: $("p-status"),
       varList: $("p-vars"),
       watchAddBtn: $("p-watch-add-btn"),
@@ -1410,84 +1510,84 @@
     const style = document.createElement("style");
     style.id = "lc-debug-native-host-css";
     style.textContent = `
+      /* Top toolbar button: same shell as LeetCode's Run/Submit group
+         (bg-fill-tertiary, 5px radius, 32px tall, 14px/500 text). */
       #lc-debug-native-btn {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: 6px;
         height: 32px;
-        padding: 0 11px;
-        margin-left: 6px;
-        border-radius: 6px;
-        border: 1px solid rgba(245, 158, 11, 0.42);
-        background: rgba(245, 158, 11, 0.14);
-        color: #fbbf24;
-        font-size: 13px;
+        padding: 0 12px;
+        border: none;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #f5f5f5;
+        font-family: inherit;
+        font-size: 14px;
         font-weight: 500;
         line-height: 1;
-        cursor: pointer;
-        user-select: none;
-        transition: background 0.15s, border-color 0.15s;
-        white-space: nowrap;
-      }
-      #lc-debug-native-btn[data-theme="light"] {
-        background: rgba(245, 158, 11, 0.13);
-        border-color: rgba(180, 83, 9, 0.38);
-        color: #b45309;
-      }
-      #lc-debug-native-btn:hover {
-        background: rgba(245, 158, 11, 0.24);
-        border-color: rgba(245, 158, 11, 0.65);
-      }
-      #lc-debug-native-btn.lc-dbg-active {
-        background: rgba(34, 197, 94, 0.16);
-        border-color: rgba(34, 197, 94, 0.55);
-        color: #4ade80;
-      }
-      #lc-debug-native-btn[data-theme="light"].lc-dbg-active {
-        color: #15803d;
-      }
-      #lc-debug-native-btn.lc-dbg-paused {
-        background: rgba(245, 158, 11, 0.26);
-        border-color: #f59e0b;
-        color: #fde68a;
-      }
-      #lc-debug-native-btn[data-theme="light"].lc-dbg-paused {
-        color: #92400e;
-      }
-      #lc-debug-tab-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        padding: 4px 10px;
-        margin-left: 4px;
-        border-radius: 5px;
-        font-size: 12px;
-        font-weight: 500;
-        color: #9ca3af;
         cursor: pointer;
         user-select: none;
         white-space: nowrap;
         transition: background 0.12s, color 0.12s;
       }
-      #lc-debug-tab-btn[data-theme="light"] { color: #4b5563; }
-      #lc-debug-tab-btn:hover {
-        background: rgba(128, 128, 128, 0.12);
-        color: inherit;
+      #lc-debug-native-btn[data-theme="light"] {
+        background: rgba(0, 0, 0, 0.04);
+        color: #1a1a1a;
       }
-      #lc-debug-tab-btn.lc-dbg-tab-active {
-        background: rgba(245, 158, 11, 0.16);
-        color: #fbbf24;
+      #lc-debug-native-btn:hover { background: rgba(255, 255, 255, 0.14); }
+      #lc-debug-native-btn[data-theme="light"]:hover { background: rgba(0, 0, 0, 0.08); }
+      #lc-debug-native-btn:focus-visible { outline: 2px solid #007bff; outline-offset: 1px; }
+      #lc-debug-native-btn .lc-dbg-btn-icon { color: #ffa116; flex-shrink: 0; }
+      #lc-debug-native-btn.lc-dbg-active .lc-dbg-btn-icon { color: #28c244; }
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-active .lc-dbg-btn-icon { color: #01b328; }
+      #lc-debug-native-btn.lc-dbg-active { color: #28c244; }
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-active { color: #01b328; }
+      #lc-debug-native-btn.lc-dbg-paused,
+      #lc-debug-native-btn.lc-dbg-paused .lc-dbg-btn-icon { color: #ffa116; }
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-paused,
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-paused .lc-dbg-btn-icon { color: #e68a00; }
+
+      /* Bottom tab: mirrors .flexlayout__tab_button (4px 8px, 14px, 5px radius,
+         coloured FA-style icon, selected = label-1 + 500 weight). */
+      #lc-debug-tab-divider {
+        width: 1px;
+        height: 14px;
+        margin: 0 2px;
+        align-self: center;
+        background: rgba(255, 255, 255, 0.1);
+        flex-shrink: 0;
       }
-      #lc-debug-tab-btn[data-theme="light"].lc-dbg-tab-active {
-        background: rgba(245, 158, 11, 0.16);
-        color: #b45309;
+      #lc-debug-tab-divider[data-theme="light"] { background: rgba(0, 0, 0, 0.08); }
+      #lc-debug-tab-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 28px;
+        padding: 4px 8px;
+        border-radius: 5px;
+        font-size: 14px;
+        font-weight: 400;
+        line-height: 20px;
+        color: rgba(255, 255, 255, 0.6);
+        cursor: pointer;
+        user-select: none;
+        white-space: nowrap;
+        transition: background 0.12s, color 0.12s;
       }
+      #lc-debug-tab-btn[data-theme="light"] { color: rgba(0, 0, 0, 0.55); }
+      #lc-debug-tab-btn:hover { background: rgba(255, 255, 255, 0.06); }
+      #lc-debug-tab-btn[data-theme="light"]:hover { background: rgba(0, 0, 0, 0.04); }
+      #lc-debug-tab-btn.lc-dbg-tab-active { color: #f5f5f5; font-weight: 500; }
+      #lc-debug-tab-btn[data-theme="light"].lc-dbg-tab-active { color: #1a1a1a; }
+      #lc-debug-tab-btn .lc-dbg-tab-icon { color: #ffa116; flex-shrink: 0; }
       #lc-debug-tab-btn .lc-dbg-tab-dot {
         display: none;
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        background: #22c55e;
+        margin-left: 2px;
+        background: #28c244;
       }
       #lc-debug-panel-host.lc-dbg-panel-inline {
         position: absolute;
@@ -1502,10 +1602,10 @@
         width: min(680px, calc(100vw - 24px));
         height: 290px;
         z-index: 9999;
-        border-radius: 10px;
+        border-radius: 8px;
         overflow: hidden;
-        border: 1px solid rgba(128, 128, 128, 0.25);
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+        border: 1px solid rgba(128, 128, 128, 0.2);
+        box-shadow: 0 4px 24px rgba(0, 0, 0, 0.24);
         display: none;
       }
     `;
@@ -1576,7 +1676,7 @@
     btn.type = "button";
     btn.title = isZh ? "本地单步调试 (LeetCode Local Debugger)" : "Local step-by-step debugger";
     btn.innerHTML = `
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <svg class="lc-dbg-btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/>
         <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/>
         <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/>
@@ -1604,8 +1704,15 @@
     tab.id = "lc-debug-tab-btn";
     tab.setAttribute("role", "tab");
     tab.innerHTML = `
+      <svg class="lc-dbg-tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/>
+        <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/>
+        <path d="M12 20v-9"/><path d="M6 13H2"/><path d="M22 13h-4"/>
+        <path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
+        <path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/>
+      </svg>
+      <span>${L.tabTitle}</span>
       <span class="lc-dbg-tab-dot"></span>
-      <span>🐛 ${L.tabTitle}</span>
     `;
     tab.addEventListener("click", (e) => {
       e.preventDefault();
@@ -1661,6 +1768,9 @@
 
       if (!tabBtnEl || !document.contains(tabBtnEl)) {
         tabBtnEl = document.getElementById("lc-debug-tab-btn") || createTabButton();
+        const divider = document.getElementById("lc-debug-tab-divider") || document.createElement("div");
+        divider.id = "lc-debug-tab-divider";
+        bottomAnchor.tabbar.appendChild(divider);
         bottomAnchor.tabbar.appendChild(tabBtnEl);
       }
 
@@ -1739,6 +1849,12 @@
       ensureMounted();
     }, 250);
   }
+
+  // Follow LeetCode's light/dark toggle (class on <html>) immediately.
+  new MutationObserver(syncThemeClasses).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
 
   const observer = new MutationObserver(scheduleMount);
   if (document.body) {
