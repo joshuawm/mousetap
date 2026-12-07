@@ -1,0 +1,9 @@
+# Generated disk images, bundles, build dirs, and logs
+*.ext4
+*.erofs
+*.tar
+*.log
+*.wasm
+__pycache__/
+extension/vendor/
+cpp-clang/build-clang-wasm/

@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+// Local CORP + CORS + HTTP Range asset server for lc-debug Chrome Extension
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+
+const PORT = Number(process.env.PORT || 8765);
+const ROOT = path.resolve(import.meta.dirname);
+const REPO = path.resolve(process.env.UNKERNEL_DIR || "/data/unkernel");
+
+const FILES = {
+  "/unkernel.wasm": {
+    path: path.join(REPO, "vendor/build/bundle/unkernel.wasm"),
+    mime: "application/wasm",
+  },
+  "/base-thin.erofs": {
+    path: path.join(ROOT, "base-thin.erofs"),
+    mime: "application/octet-stream",
+  },
+};
+
+const server = http.createServer((req, res) => {
+  const urlPath = (req.url || "/").split("?")[0];
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Range");
+  res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  res.setHeader("Accept-Ranges", "bytes");
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  const entry = FILES[urlPath];
+  if (!entry || !fs.existsSync(entry.path)) {
+    res.writeHead(404);
+    res.end("Not Found");
+    return;
+  }
+
+  const stat = fs.statSync(entry.path);
+  const total = stat.size;
+  res.setHeader("Content-Type", entry.mime);
+
+  const range = req.headers.range;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!m) {
+      res.writeHead(416, { "Content-Range": `bytes */${total}` });
+      res.end();
+      return;
+    }
+    const start = m[1] ? Number(m[1]) : Math.max(0, total - Number(m[2]));
+    const end = m[2] ? Math.min(total - 1, Number(m[2])) : total - 1;
+    if (start > end || start >= total) {
+      res.writeHead(416, { "Content-Range": `bytes */${total}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, {
+      "Content-Range": `bytes ${start}-${end}/${total}`,
+      "Content-Length": end - start + 1,
+    });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    fs.createReadStream(entry.path, { start, end }).pipe(res);
+    return;
+  }
+
+  res.writeHead(200, { "Content-Length": total });
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  fs.createReadStream(entry.path).pipe(res);
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`lc-debug asset server listening on http://127.0.0.1:${PORT}`);
+});

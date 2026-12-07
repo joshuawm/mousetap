@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""End-to-end Computer-Use test of the Chrome Extension (MV3 Side Panel)
+running BOTH BrowserJS AND real unkernel.wasm + base-thin.erofs (Python) in Chromium 152.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+
+ROOT_DIR = Path(__file__).resolve().parent
+EXT_DIR = ROOT_DIR / "extension"
+SERVE_JS = ROOT_DIR / "assets/serve.mjs"
+SHOT_DIR = Path("/home/user/.gemini/antigravity-cli/brain/7a87a947-c5f0-41cb-ad98-d4defde11a98/scratch")
+SHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+PY_INVERT_TREE = """class Solution:
+    def invertTree(self, root):
+        if not root:
+            return None
+        left = self.invertTree(root.left)
+        right = self.invertTree(root.right)
+        root.left, root.right = right, left
+        return root
+"""
+
+INVERT_TREE_META = '{"name":"invertTree","params":[{"name":"root","type":"TreeNode"}],"return":{"type":"TreeNode"}}'
+
+def wait_for_server(url, timeout=10.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            req = urllib.request.Request(url, method="HEAD")
+            with urllib.request.urlopen(req, timeout=2) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.2)
+    raise RuntimeError(f"Asset server did not start at {url}")
+
+def main():
+    srv = subprocess.Popen(
+        ["node", str(SERVE_JS)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    user_data_dir = tempfile.mkdtemp(prefix="lc-dbg-chrome-")
+    try:
+        wait_for_server("http://127.0.0.1:8765/base-thin.erofs")
+        print("[server] http://127.0.0.1:8765 ready (unkernel.wasm + base-thin.erofs)")
+
+        with sync_playwright() as p:
+            ctx = p.chromium.launch_persistent_context(
+                user_data_dir,
+                executable_path="/usr/bin/chromium",
+                headless=False,
+                viewport={"width": 480, "height": 860},
+                args=[
+                    f"--disable-extensions-except={EXT_DIR}",
+                    f"--load-extension={EXT_DIR}",
+                    "--no-sandbox",
+                    "--disable-gpu-sandbox",
+                ],
+            )
+            # Get extension ID from service worker
+            sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker", timeout=15000)
+            ext_id = sw.url.split("/")[2]
+            print(f"[chrome] Loaded extension ID: {ext_id}")
+
+            page = ctx.new_page()
+            console_errors = []
+            page.on("console", lambda m: console_errors.append(f"[{m.type}] {m.text}") if m.type == "error" else None)
+            page.on("pageerror", lambda e: console_errors.append(f"[pageerror] {e}"))
+
+            # Open the real chrome-extension:// sidepanel.html with ?standalone=1&preset=invertTree
+            page.goto(f"chrome-extension://{ext_id}/sidepanel.html?standalone=1&preset=invertTree", wait_until="domcontentloaded")
+            page.wait_for_selector("#code-view .code-line")
+            coi = page.evaluate("window.crossOriginIsolated")
+            jspi = page.evaluate("typeof WebAssembly.Suspending")
+            print(f"[chrome] crossOriginIsolated={coi}, WebAssembly.Suspending={jspi}")
+            assert coi is True, "Expected crossOriginIsolated=true in MV3 extension page!"
+            assert jspi == "function", "Expected JSPI support in Chromium!"
+
+            # =========================================================
+            # TEST 1: In-Browser JavaScript twoSum (default preloaded)
+            # =========================================================
+            print("\n=== TEST 1: BrowserJS twoSum ===")
+            page.locator("#btn-debug").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="5"]', timeout=5000)
+            page.screenshot(path=str(SHOT_DIR / "01_js_twosum.png"))
+            js_vars = page.locator("#var-list").inner_text()
+            print(f"[js] Stopped at line 5, locals={js_vars.replace(chr(10), ' ')}")
+            assert "nums" in js_vars and "target" in js_vars
+            # Step Over
+            page.locator("#btn-step-over").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="6"]', timeout=5000)
+            # Live-remove breakpoint on line 5 while paused -> single Continue must finish!
+            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[0,1]", timeout=5000)
+            res_text = page.locator("#result-banner").inner_text()
+            print(f"[js] Result: {res_text}")
+            assert "[0,1]" in res_text
+
+            # =========================================================
+            # TEST 2: REAL unkernel.wasm + base-thin.erofs Python invertTree!
+            # =========================================================
+            print("\n=== TEST 2: REAL unkernel WASM Linux + Python invertTree ===")
+            # Set testcase input to invertTree's tree
+            page.locator("#testcase-input").fill("[4,2,7,1,3,6,9]")
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            # Switch language to Python
+            page.locator("#lang-select").select_option("python")
+            # Edit code to Python invertTree
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(PY_INVERT_TREE)
+            page.locator("#btn-toggle-edit").click()
+            # Ensure metaData is set for invertTree
+            page.locator("#btn-settings").click()
+            page.locator("#cfg-metadata").fill(INVERT_TREE_META)
+            page.locator("#btn-save-settings").click()
+            # Set breakpoint on line 7 (line 5 was already cleared in Test 1!)
+            page.locator('#code-view .code-line[data-line="7"] .gutter').click()
+
+            t0 = time.time()
+            page.locator("#btn-debug").click()
+            try:
+                page.wait_for_selector('#code-view .code-line.active-line[data-line="7"]', timeout=45000)
+            except Exception:
+                print("[debug] status-msg:", page.locator("#status-msg").inner_text())
+                print("[debug] console_errors:", console_errors)
+                page.screenshot(path=str(SHOT_DIR / "02_python_error.png"))
+                raise
+            t_cold = (time.time() - t0) * 1000
+            py_svg_count = page.locator("#var-list svg").count()
+            var_text = page.locator("#var-list").inner_text()
+            print(f"[python/unkernel] Cold boot + hit BP line 7 in {t_cold:.0f} ms! SVG count={py_svg_count}")
+            assert py_svg_count >= 1, f"Expected TreeNode SVG in Python unkernel Variables! Got: {var_text}"
+            page.screenshot(path=str(SHOT_DIR / "02_python_unkernel_stopped.png"))
+
+            # Test Step Over inside real unkernel Python!
+            t_step0 = time.time()
+            page.locator("#btn-step-over").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="8"]', timeout=10000)
+            t_step = (time.time() - t_step0) * 1000
+            print(f"[python/unkernel] stepOver line 7 -> 8 in {t_step:.1f} ms")
+
+            # Test Eval 'root.val' in Watch/Eval tab!
+            page.locator('.tab-btn[data-tab="eval"]').click()
+            page.locator("#eval-input").fill("root.val")
+            page.locator('#eval-form button[type="submit"]').click()
+            expect(page.locator("#eval-history")).to_contain_text("root.val", timeout=5000)
+            eval_text = page.locator("#eval-history").inner_text()
+            print(f"[python/unkernel] Eval history: {eval_text.strip()}")
+
+            # Live-remove breakpoint on line 7 while paused -> single Continue must finish all remaining 6 nodes!
+            page.locator('#code-view .code-line[data-line="7"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=10000)
+            py_res = page.locator("#result-banner").inner_text()
+            print(f"[python/unkernel] Result: {py_res}")
+            assert "[4,7,2,9,6,3,1]" in py_res
+
+            # Warm Run #2 in real Chromium unkernel!
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+            t_warm0 = time.time()
+            page.locator("#btn-debug").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="5"]', timeout=10000)
+            t_warm = (time.time() - t_warm0) * 1000
+            print(f"[python/unkernel] WARM Run #2 hit BP line 5 in {t_warm:.1f} ms!")
+            page.screenshot(path=str(SHOT_DIR / "03_python_unkernel_warm_tree.png"))
+
+            if console_errors:
+                print("[warn] Console errors:", console_errors)
+            print("\nALL CHROMIUM EXTENSION E2E TESTS PASSED!")
+            ctx.close()
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=3)
+        except Exception:
+            srv.kill()
+
+if __name__ == "__main__":
+    main()
