@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright, expect
 ROOT_DIR = Path(__file__).resolve().parent
 EXT_DIR = ROOT_DIR / "extension"
 SERVE_JS = ROOT_DIR / "assets/serve.mjs"
-SHOT_DIR = Path("/home/user/.gemini/antigravity-cli/brain/7a87a947-c5f0-41cb-ad98-d4defde11a98/scratch")
+SHOT_DIR = Path(os.environ.get("LC_E2E_SHOT_DIR") or tempfile.mkdtemp(prefix="lc-e2e-shots-"))
 SHOT_DIR.mkdir(parents=True, exist_ok=True)
 
 PY_INVERT_TREE = """class Solution:
@@ -31,9 +31,7 @@ GO_INVERT_TREE = """func invertTree(root *TreeNode) *TreeNode {
     if root == nil {
         return nil
     }
-    left := invertTree(root.Left)
-    right := invertTree(root.Right)
-    root.Left, root.Right = right, left
+    root.Left, root.Right = invertTree(root.Right), invertTree(root.Left)
     return root
 }
 """
@@ -50,14 +48,41 @@ JAVA_INVERT_TREE = """class Solution {
 }
 """
 
-TS_INVERT_TREE = """function invertTree(root: TreeNode | null): TreeNode | null {
+TS_INVERT_TREE = """class Swapper {
+    private count: number = 0;
+    constructor(private readonly tag: string) {}
+    swap(n: TreeNode): void { const t: TreeNode | null = n.left; n.left = n.right; n.right = t; this.count++; }
+}
+function invertTree(root: TreeNode | null): TreeNode | null {
     if (!root) return null;
-    const left: TreeNode | null = invertTree(root!.left);
-    const right: TreeNode | null = invertTree(root!.right);
-    root!.left = right;
-    root!.right = left;
+    new Swapper("s").swap(root!);
+    invertTree(root!.left);
+    invertTree(root!.right);
     return root;
 }
+"""
+
+JS_TOPK = """class Counter {
+    constructor() { this.m = new Map(); }
+    add(x) { this.m.set(x, (this.m.get(x) || 0) + 1); }
+}
+var topKFrequent = function(nums, k) {
+    const c = new Counter();
+    nums.forEach(x => c.add(x));
+    const keys = [...c.m.keys()];
+    keys.sort((a, b) => c.m.get(b) - c.m.get(a));
+    return keys.slice(0, k);
+};
+"""
+
+TOPK_META = '{"name":"topKFrequent","params":[{"name":"nums","type":"integer[]"},{"name":"k","type":"integer"}],"return":{"type":"integer[]"}}'
+
+JS_INFINITE = """var topKFrequent = function(nums, k) {
+    let n = 0;
+    while (true) {
+        n++;
+    }
+};
 """
 
 CPP_INVERT_TREE = """class Solution {
@@ -218,7 +243,16 @@ def main():
             page.locator('#code-view .code-line[data-line="5"] .gutter').click()
             t_warm0 = time.time()
             page.locator("#btn-debug").click()
-            page.wait_for_selector('#code-view .code-line.active-line[data-line="5"]', timeout=10000)
+            try:
+                page.wait_for_selector('#code-view .code-line.active-line[data-line="5"]', timeout=10000)
+            except Exception:
+                print("[debug/warm] status-msg:", page.locator("#status-msg").inner_text())
+                print("[debug/warm] bp-count:", page.locator("#bp-count").inner_text() if page.locator("#bp-count").count() else "?")
+                print("[debug/warm] console:", page.locator("#console-output").inner_text()[-500:])
+                print("[debug/warm] result:", page.locator("#result-banner").inner_text())
+                print("[debug/warm] console_errors:", console_errors)
+                page.screenshot(path=str(SHOT_DIR / "03_python_warm_error.png"))
+                raise
             t_warm = (time.time() - t_warm0) * 1000
             print(f"[python/unkernel] WARM Run #2 hit BP line 5 in {t_warm:.1f} ms!")
             page.screenshot(path=str(SHOT_DIR / "03_python_unkernel_warm_tree.png"))
@@ -232,19 +266,19 @@ def main():
             page.locator("#btn-toggle-edit").click()
             page.locator("#code-editor").fill(GO_INVERT_TREE)
             page.locator("#btn-toggle-edit").click()
-            # Clear leftover line 5 BP, set BP on line 7 (root.Left, root.Right = right, left)
+            # Clear leftover line 5 BP, set BP on line 6 (return root, after the canonical tuple assignment)
             page.locator('#code-view .code-line[data-line="5"] .gutter').click()
-            page.locator('#code-view .code-line[data-line="7"] .gutter').click()
+            page.locator('#code-view .code-line[data-line="6"] .gutter').click()
 
             t_go0 = time.time()
             page.locator("#btn-debug").click()
-            page.wait_for_selector('#code-view .code-line.active-line[data-line="7"]', timeout=15000)
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="6"]', timeout=15000)
             t_go = (time.time() - t_go0) * 1000
             go_svg = page.locator("#var-list svg").count()
-            print(f"[go/wasm] Cold load + hit BP line 7 in {t_go:.0f} ms! SVG count={go_svg}")
+            print(f"[go/wasm] Cold load + hit BP line 6 in {t_go:.0f} ms! SVG count={go_svg}")
             assert go_svg >= 1, "Expected TreeNode SVG in Go Variables!"
-            # Live-remove BP line 7 -> single Continue finishes!
-            page.locator('#code-view .code-line[data-line="7"] .gutter').click()
+            # Live-remove BP line 6 -> single Continue finishes!
+            page.locator('#code-view .code-line[data-line="6"] .gutter').click()
             page.locator("#btn-continue").click()
             page.locator('.tab-btn[data-tab="console"]').click()
             expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=10000)
@@ -285,16 +319,16 @@ def main():
             page.locator("#btn-toggle-edit").click()
             page.locator("#code-editor").fill(TS_INVERT_TREE)
             page.locator("#btn-toggle-edit").click()
-            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+            page.locator('#code-view .code-line[data-line="4"] .gutter').click()
 
             t_ts0 = time.time()
             page.locator("#btn-debug").click()
-            page.wait_for_selector('#code-view .code-line.active-line[data-line="5"]', timeout=5000)
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="4"]', timeout=5000)
             t_ts = (time.time() - t_ts0) * 1000
             ts_svg = page.locator("#var-list svg").count()
-            print(f"[ts/browser] Hit BP line 5 in {t_ts:.1f} ms! SVG count={ts_svg}")
+            print(f"[ts/browser] Hit BP line 4 (class method) in {t_ts:.1f} ms! SVG count={ts_svg}")
             assert ts_svg >= 1, "Expected TreeNode SVG in TypeScript Variables!"
-            page.locator('#code-view .code-line[data-line="5"] .gutter').click()
+            page.locator('#code-view .code-line[data-line="4"] .gutter').click()
             page.locator("#btn-continue").click()
             page.locator('.tab-btn[data-tab="console"]').click()
             expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=5000)
@@ -333,9 +367,57 @@ def main():
             expect(page.locator("#result-banner")).to_contain_text("[4,7,2,9,6,3,1]", timeout=15000)
             print(f"[cpp/unkernel+wasi] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
 
+            page.locator('.tab-btn[data-tab="variables"]').click()
+
+            # =========================================================
+            # TEST 7: BrowserJS class + Array callbacks (forEach / sort comparator)
+            # =========================================================
+            print("\n=== TEST 7: BrowserJS class + callbacks topKFrequent ===")
+            page.locator("#lang-select").select_option("javascript")
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(JS_TOPK)
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#btn-settings").click()
+            page.locator("#cfg-metadata").fill(TOPK_META)
+            page.locator("#btn-save-settings").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            page.locator("#testcase-input").fill("[1,1,1,2,2,3]\n2")
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            # BP on line 3 = class method body reached through the forEach callback
+            page.locator('#code-view .code-line[data-line="3"] .gutter').click()
+            page.locator("#btn-debug").click()
+            page.wait_for_selector('#code-view .code-line.active-line[data-line="3"]', timeout=5000)
+            assert "x" in page.locator("#var-list").inner_text()
+            page.locator('#code-view .code-line[data-line="3"] .gutter').click()
+            page.locator("#btn-continue").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[1,2]", timeout=5000)
+            print(f"[js/class+callbacks] Result: {page.locator('#result-banner').inner_text().splitlines()[0]}")
+
+            # =========================================================
+            # TEST 8: Stop interrupts an infinite loop, next run still works
+            # =========================================================
+            print("\n=== TEST 8: BrowserJS infinite loop + Stop ===")
+            page.locator('.tab-btn[data-tab="variables"]').click()
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(JS_INFINITE)
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#btn-debug").click()
+            time.sleep(1.5)
+            page.locator("#btn-stop").click()
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#code-editor").fill(JS_TOPK)
+            page.locator("#btn-toggle-edit").click()
+            page.locator("#btn-debug").click()
+            page.locator('.tab-btn[data-tab="console"]').click()
+            expect(page.locator("#result-banner")).to_contain_text("[1,2]", timeout=5000)
+            print("[js/stop] Infinite loop stopped; next run returned [1,2]")
+
+            print(f"[shots] {SHOT_DIR}")
             if console_errors:
                 print("[warn] Console errors:", console_errors)
-            print("\nALL 6-LANGUAGE (JS + TS + Python + Go + Java + C++) CHROMIUM E2E TESTS PASSED!")
+                raise AssertionError(f"Console errors during E2E: {console_errors}")
+            print("\nALL CHROMIUM E2E TESTS PASSED (JS, TS, Python, Go, Java, C++, JS class/callbacks, Stop)")
             ctx.close()
     finally:
         srv.terminate()

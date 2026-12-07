@@ -7,3 +7,4 @@
 __pycache__/
 extension/vendor/
 cpp-clang/build-clang-wasm/
+test_cdp_shots/
