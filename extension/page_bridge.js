@@ -1,41 +1,343 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 unkernel contributors
-// Injected into the LeetCode page main world (via web_accessible_resources) to read
-// Monaco editor models directly without violating page CSP.
+// Injected into the LeetCode page main world (via web_accessible_resources).
+// Provides:
+//   1. Live Monaco buffer & language reading (LC_DEBUG_READ_MONACO)
+//   2. Native Monaco gutter-click breakpoint toggling (red dots)
+//   3. Native Monaco active execution line highlighting & auto-scroll
 
 (() => {
   if (window.__LC_DEBUG_PAGE_BRIDGE__) return;
   window.__LC_DEBUG_PAGE_BRIDGE__ = true;
 
-  function readMonacoState() {
-    try {
-      const monacoApi = window.monaco;
-      if (!monacoApi?.editor?.getModels) {
-        return { found: false };
-      }
-      const models = monacoApi.editor.getModels();
-      if (!Array.isArray(models) || models.length === 0) {
-        return { found: false };
-      }
+  const STYLE_ID = "lc-debug-monaco-styles";
+  const breakpoints = new Set();
+  let activeLine = null;
+  let boundEditor = null;
+  let boundModel = null;
+  let editorMouseDisposable = null;
+  let decorationIds = [];
+  let modelDecorationIds = [];
+  let domFallbackBound = false;
 
-      // Prefer a model that looks like a code editor (non-plaintext, or largest content).
-      let best = models[0];
-      for (const m of models) {
-        const lang = typeof m.getLanguageId === "function" ? m.getLanguageId() : "";
-        const bestLang = typeof best.getLanguageId === "function" ? best.getLanguageId() : "";
-        const val = typeof m.getValue === "function" ? m.getValue() : "";
-        const bestVal = typeof best.getValue === "function" ? best.getValue() : "";
-        if (bestLang === "plaintext" && lang && lang !== "plaintext") {
-          best = m;
-        } else if (val.length > bestVal.length && (lang !== "plaintext" || bestLang === "plaintext")) {
-          best = m;
+  function ensureStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = STYLE_ID;
+    style.textContent = `
+      .monaco-editor .lc-dbg-bp-glyph {
+        display: flex !important;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      .monaco-editor .lc-dbg-bp-glyph::before {
+        content: "";
+        display: block;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #ef4444;
+        box-shadow: 0 0 0 1.5px rgba(239, 68, 68, 0.35);
+      }
+      .monaco-editor .lc-dbg-active-glyph {
+        display: flex !important;
+        align-items: center;
+        justify-content: center;
+      }
+      .monaco-editor .lc-dbg-active-glyph::before {
+        content: "▶";
+        color: #f59e0b;
+        font-size: 11px;
+        line-height: 1;
+        text-shadow: 0 0 4px rgba(245, 158, 11, 0.6);
+      }
+      .monaco-editor .lc-dbg-bp-active-glyph {
+        display: flex !important;
+        align-items: center;
+        justify-content: center;
+      }
+      .monaco-editor .lc-dbg-bp-active-glyph::before {
+        content: "";
+        display: block;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #f59e0b;
+        box-shadow: 0 0 0 2px #ef4444;
+      }
+      .monaco-editor .lc-dbg-bp-line {
+        background: rgba(239, 68, 68, 0.08) !important;
+      }
+      .monaco-editor .lc-dbg-active-line {
+        background: rgba(245, 158, 11, 0.24) !important;
+        box-shadow: inset 3px 0 0 #f59e0b;
+      }
+      .monaco-editor .margin-view-overlays .line-numbers {
+        cursor: pointer;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function pickBestModel() {
+    const monacoApi = window.monaco;
+    if (!monacoApi?.editor?.getModels) return null;
+    const models = monacoApi.editor.getModels();
+    if (!Array.isArray(models) || models.length === 0) return null;
+
+    let best = models[0];
+    for (const m of models) {
+      const lang = typeof m.getLanguageId === "function" ? m.getLanguageId() : "";
+      const bestLang = typeof best.getLanguageId === "function" ? best.getLanguageId() : "";
+      const val = typeof m.getValue === "function" ? m.getValue() : "";
+      const bestVal = typeof best.getValue === "function" ? best.getValue() : "";
+      if (bestLang === "plaintext" && lang && lang !== "plaintext") {
+        best = m;
+      } else if (val.length > bestVal.length && (lang !== "plaintext" || bestLang === "plaintext")) {
+        best = m;
+      }
+    }
+    return best;
+  }
+
+  function findEditorViaReactFiber() {
+    const el = document.querySelector(".monaco-editor");
+    if (!el) return null;
+    let cur = el;
+    for (let depth = 0; cur && depth < 12; depth++, cur = cur.parentElement) {
+      const keys = Object.keys(cur);
+      for (const k of keys) {
+        if (!k.startsWith("__reactFiber$") && !k.startsWith("__reactInternalInstance$")) continue;
+        let fiber = cur[k];
+        for (let steps = 0; fiber && steps < 25; steps++, fiber = fiber.return) {
+          const candidates = [
+            fiber.memoizedProps?.editor,
+            fiber.stateNode?.editor,
+            fiber.stateNode?._editor,
+            fiber.memoizedState?.memoizedState?.current,
+          ];
+          for (const c of candidates) {
+            if (c && typeof c.getModel === "function" && typeof c.deltaDecorations === "function") {
+              return c;
+            }
+          }
         }
       }
+    }
+    return null;
+  }
 
+  function pickBestEditor(bestModel) {
+    const monacoApi = window.monaco;
+    if (monacoApi?.editor?.getEditors) {
+      const editors = monacoApi.editor.getEditors();
+      if (Array.isArray(editors) && editors.length > 0) {
+        if (bestModel) {
+          const match = editors.find((ed) => {
+            try {
+              return typeof ed.getModel === "function" && ed.getModel() === bestModel;
+            } catch {
+              return false;
+            }
+          });
+          if (match) return match;
+        }
+        return editors[0];
+      }
+    }
+    return findEditorViaReactFiber();
+  }
+
+  function makeRange(lineNumber) {
+    const monacoApi = window.monaco;
+    if (monacoApi?.Range) {
+      return new monacoApi.Range(lineNumber, 1, lineNumber, 1);
+    }
+    return {
+      startLineNumber: lineNumber,
+      startColumn: 1,
+      endLineNumber: lineNumber,
+      endColumn: 1,
+    };
+  }
+
+  function buildDecorations(lineCount) {
+    const list = [];
+    for (const bpLine of breakpoints) {
+      if (lineCount && (bpLine < 1 || bpLine > lineCount)) continue;
+      const isBoth = activeLine === bpLine;
+      list.push({
+        range: makeRange(bpLine),
+        options: {
+          isWholeLine: true,
+          className: isBoth ? "lc-dbg-active-line" : "lc-dbg-bp-line",
+          glyphMarginClassName: isBoth ? "lc-dbg-bp-active-glyph" : "lc-dbg-bp-glyph",
+          glyphMarginHoverMessage: { value: `Breakpoint at line ${bpLine}` },
+          stickiness: 1, // NeverGrowsWhenTypingAtEdges
+        },
+      });
+    }
+    if (activeLine != null && !breakpoints.has(activeLine)) {
+      if (!lineCount || (activeLine >= 1 && activeLine <= lineCount)) {
+        list.push({
+          range: makeRange(activeLine),
+          options: {
+            isWholeLine: true,
+            className: "lc-dbg-active-line",
+            glyphMarginClassName: "lc-dbg-active-glyph",
+            stickiness: 1,
+          },
+        });
+      }
+    }
+    return list;
+  }
+
+  function applyDecorations() {
+    ensureStyles();
+    const model = pickBestModel();
+    const editor = pickBestEditor(model);
+
+    if (editor && editor !== boundEditor) {
+      bindEditor(editor);
+    }
+    if (model && model !== boundModel) {
+      boundModel = model;
+    }
+
+    const lineCount =
+      model && typeof model.getLineCount === "function" ? model.getLineCount() : 0;
+    const decs = buildDecorations(lineCount);
+
+    if (boundEditor && typeof boundEditor.deltaDecorations === "function") {
+      try {
+        decorationIds = boundEditor.deltaDecorations(decorationIds, decs);
+        if (activeLine != null && typeof boundEditor.revealLineInCenterIfOutsideViewport === "function") {
+          boundEditor.revealLineInCenterIfOutsideViewport(activeLine);
+        }
+        return;
+      } catch {
+        decorationIds = [];
+      }
+    }
+
+    if (boundModel && typeof boundModel.deltaDecorations === "function") {
+      try {
+        modelDecorationIds = boundModel.deltaDecorations(modelDecorationIds, decs);
+      } catch {
+        modelDecorationIds = [];
+      }
+    }
+  }
+
+  function notifyBreakpoints() {
+    const sorted = Array.from(breakpoints).sort((a, b) => a - b);
+    window.postMessage(
+      {
+        type: "LC_DEBUG_BREAKPOINTS_CHANGED",
+        breakpoints: sorted,
+      },
+      "*"
+    );
+  }
+
+  function toggleBreakpoint(lineNumber) {
+    if (!Number.isInteger(lineNumber) || lineNumber < 1) return;
+    if (breakpoints.has(lineNumber)) {
+      breakpoints.delete(lineNumber);
+    } else {
+      breakpoints.add(lineNumber);
+    }
+    applyDecorations();
+    notifyBreakpoints();
+  }
+
+  function bindEditor(editor) {
+    if (editorMouseDisposable) {
+      try {
+        editorMouseDisposable.dispose();
+      } catch {}
+      editorMouseDisposable = null;
+    }
+    boundEditor = editor;
+    decorationIds = [];
+
+    try {
+      if (typeof editor.updateOptions === "function") {
+        editor.updateOptions({ glyphMargin: true });
+      }
+    } catch {}
+
+    if (typeof editor.onMouseDown === "function") {
+      const mtt = window.monaco?.editor?.MouseTargetType || {
+        GUTTER_GLYPH_MARGIN: 2,
+        GUTTER_LINE_NUMBERS: 3,
+        GUTTER_LINE_DECORATIONS: 4,
+      };
+      editorMouseDisposable = editor.onMouseDown((e) => {
+        const type = e?.target?.type;
+        if (
+          type === mtt.GUTTER_GLYPH_MARGIN ||
+          type === mtt.GUTTER_LINE_NUMBERS ||
+          type === mtt.GUTTER_LINE_DECORATIONS
+        ) {
+          const line = e?.target?.position?.lineNumber;
+          if (line != null) {
+            toggleBreakpoint(line);
+          }
+        }
+      });
+    }
+  }
+
+  function bindDomGutterFallback() {
+    if (domFallbackBound) return;
+    domFallbackBound = true;
+    document.addEventListener(
+      "click",
+      (ev) => {
+        // Only handle clicks when Monaco ICodeEditor mouse hook is not attached.
+        if (boundEditor && editorMouseDisposable) return;
+        const target = ev.target;
+        if (!target || typeof target.closest !== "function") return;
+        const margin = target.closest(".monaco-editor .margin");
+        if (!margin) return;
+        const lineNumEl = target.closest(".line-numbers") || target.parentElement?.querySelector?.(".line-numbers");
+        if (!lineNumEl) return;
+        const line = parseInt((lineNumEl.textContent || "").trim(), 10);
+        if (Number.isInteger(line) && line >= 1) {
+          toggleBreakpoint(line);
+        }
+      },
+      true
+    );
+  }
+
+  function tryAttachMonaco() {
+    ensureStyles();
+    bindDomGutterFallback();
+    const model = pickBestModel();
+    const editor = pickBestEditor(model);
+    if (model) boundModel = model;
+    if (editor && editor !== boundEditor) {
+      bindEditor(editor);
+      applyDecorations();
+    }
+  }
+
+  function readMonacoState() {
+    try {
+      tryAttachMonaco();
+      const best = pickBestModel();
+      if (!best) {
+        return { found: false };
+      }
       return {
         found: true,
         code: typeof best.getValue === "function" ? best.getValue() : "",
         languageId: typeof best.getLanguageId === "function" ? best.getLanguageId() : "",
+        breakpoints: Array.from(breakpoints).sort((a, b) => a - b),
       };
     } catch (err) {
       return { found: false, error: String(err) };
@@ -45,15 +347,73 @@
   window.addEventListener("message", (event) => {
     if (event.source !== window) return;
     const msg = event.data;
-    if (!msg || msg.type !== "LC_DEBUG_READ_MONACO") return;
-    const result = readMonacoState();
-    window.postMessage(
-      {
-        type: "LC_DEBUG_MONACO_RESULT",
-        requestId: msg.requestId,
-        ...result,
-      },
-      "*"
-    );
+    if (!msg || typeof msg !== "object") return;
+
+    if (msg.type === "LC_DEBUG_READ_MONACO") {
+      const result = readMonacoState();
+      window.postMessage(
+        {
+          type: "LC_DEBUG_MONACO_RESULT",
+          requestId: msg.requestId,
+          ...result,
+        },
+        "*"
+      );
+      return;
+    }
+
+    if (msg.type === "LC_DEBUG_INIT_MONACO") {
+      tryAttachMonaco();
+      window.postMessage(
+        {
+          type: "LC_DEBUG_MONACO_ATTACHED",
+          hasEditor: !!boundEditor,
+          hasModel: !!boundModel,
+          breakpoints: Array.from(breakpoints).sort((a, b) => a - b),
+        },
+        "*"
+      );
+      return;
+    }
+
+    if (msg.type === "LC_DEBUG_SET_ACTIVE_LINE") {
+      activeLine = typeof msg.line === "number" && msg.line >= 1 ? msg.line : null;
+      applyDecorations();
+      return;
+    }
+
+    if (msg.type === "LC_DEBUG_SET_BREAKPOINTS") {
+      breakpoints.clear();
+      if (Array.isArray(msg.breakpoints)) {
+        for (const bp of msg.breakpoints) {
+          const n = Number(bp);
+          if (Number.isInteger(n) && n >= 1) breakpoints.add(n);
+        }
+      }
+      applyDecorations();
+      return;
+    }
+
+    if (msg.type === "LC_DEBUG_TOGGLE_BREAKPOINT") {
+      toggleBreakpoint(Number(msg.line));
+      return;
+    }
+
+    if (msg.type === "LC_DEBUG_RESET") {
+      breakpoints.clear();
+      activeLine = null;
+      applyDecorations();
+      notifyBreakpoints();
+    }
   });
+
+  // Auto-attach once Monaco finishes mounting in LeetCode's SPA.
+  let attachAttempts = 0;
+  const attachTimer = setInterval(() => {
+    attachAttempts++;
+    tryAttachMonaco();
+    if ((boundEditor && boundModel) || attachAttempts >= 40) {
+      clearInterval(attachTimer);
+    }
+  }, 500);
 })();

@@ -273,6 +273,15 @@
     };
   }
 
+  // Expose helpers for native_ui.js running in the same content-script world.
+  window.__LC_DEBUG_CONTENT__ = {
+    ensurePageBridge,
+    getProblemSlug,
+    getProblemState,
+    normalizeLanguage,
+    extractTestCaseFromDom,
+  };
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || msg.type !== "GET_PROBLEM_STATE") return undefined;
     getProblemState()

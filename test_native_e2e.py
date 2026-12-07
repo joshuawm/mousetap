@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""End-to-end Chromium test of the Native In-Page LeetCode Debugger architecture:
+  - Top toolbar native Debug button (#lc-debug-native-btn)
+  - Bottom flexlayout native "调试" tab (#lc-debug-tab-btn) & Shadow DOM panel (#lc-debug-panel-host)
+  - Native Monaco gutter breakpoints & active-line highlight via page_bridge.js
+  - Background router:
+      1) Native V8 CDP (background.js -> CdpJsAdapter) for JavaScript (with TreeNode SVG!)
+      2) Headless Offscreen Document (background.js -> offscreen.html -> BrowserJsAdapter)
+  - Zero manual "Sync LeetCode" required
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT_DIR = Path(__file__).resolve().parent
+EXT_DIR = ROOT_DIR / "extension"
+SHOT_DIR = Path(os.environ.get("LC_NATIVE_E2E_SHOT_DIR") or tempfile.mkdtemp(prefix="lc-native-e2e-"))
+SHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+INVERT_TREE_JS = """function invertTree(root) {
+    if (!root) return null;
+    const left = invertTree(root.left);
+    const right = invertTree(root.right);
+    root.left = right;
+    root.right = left;
+    console.log("swapped", root.val);
+    return root;
+}"""
+
+MOCK_LEETCODE_HTML = f"""<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>226. 翻转二叉树 - 力扣（LeetCode）</title>
+  <style>
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      background: #0f0f0f;
+      color: #eff1f6;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }}
+    header {{
+      height: 48px;
+      background: #1a1a1a;
+      border-bottom: 1px solid #2e2e2e;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 16px;
+    }}
+    #ide-top-btns {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }}
+    .lc-btn {{
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid #333;
+      background: #262626;
+      color: #eff1f6;
+      font-size: 13px;
+      cursor: pointer;
+    }}
+    .lc-btn.submit {{ color: #22c55e; }}
+    .main {{
+      display: grid;
+      grid-template-columns: 1fr 1.25fr;
+      gap: 8px;
+      padding: 8px;
+      flex: 1;
+      min-height: 0;
+    }}
+    .left-pane {{
+      background: #1a1a1a;
+      border-radius: 8px;
+      padding: 16px;
+      border: 1px solid #2e2e2e;
+    }}
+    .right-col {{
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }}
+    .editor-card {{
+      flex: 1.1;
+      background: #1a1a1a;
+      border-radius: 8px;
+      border: 1px solid #2e2e2e;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }}
+    .editor-head {{
+      padding: 8px 12px;
+      background: #222;
+      border-bottom: 1px solid #2e2e2e;
+      font-size: 12px;
+    }}
+    .monaco-editor {{
+      flex: 1;
+      padding: 8px 0;
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 13px;
+      line-height: 22px;
+      overflow: auto;
+    }}
+    .mock-line {{
+      display: flex;
+      align-items: center;
+      height: 22px;
+    }}
+    .mock-glyph {{
+      width: 22px;
+      height: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }}
+    .mock-num {{
+      width: 28px;
+      text-align: right;
+      padding-right: 8px;
+      color: #6b7280;
+      cursor: pointer;
+      user-select: none;
+    }}
+    .mock-text {{
+      white-space: pre;
+      padding-left: 6px;
+    }}
+    .flexlayout__tabset {{
+      flex: 1;
+      background: #1a1a1a;
+      border-radius: 8px;
+      border: 1px solid #2e2e2e;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }}
+    .flexlayout__tabset_tabbar_inner_tab_container {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      background: #222;
+      border-bottom: 1px solid #2e2e2e;
+    }}
+    .flexlayout__tab_button {{
+      padding: 4px 10px;
+      border-radius: 5px;
+      font-size: 12px;
+      color: #d1d5db;
+      cursor: pointer;
+    }}
+    .flexlayout__tabset_content {{
+      flex: 1;
+      position: relative;
+      padding: 12px;
+    }}
+  </style>
+</head>
+<body>
+  <header>
+    <div id="ide-top-btns">
+      <button class="lc-btn" data-e2e-locator="console-run-button">▶ 运行</button>
+      <button class="lc-btn submit" data-e2e-locator="console-submit-button">☁ 提交</button>
+    </div>
+  </header>
+  <div class="main">
+    <div class="left-pane">
+      <h2>226. 翻转二叉树</h2>
+      <p>给你一棵二叉树的根节点 <code>root</code>，翻转这棵二叉树，并返回其根节点。</p>
+      <p>示例：输入 <code>[4,2,7,1,3,6,9]</code>，输出 <code>[4,7,2,9,6,3,1]</code></p>
+    </div>
+    <div class="right-col">
+      <div class="editor-card">
+        <div class="editor-head">&lt;/&gt; 代码 — JavaScript</div>
+        <div class="monaco-editor" id="mock-monaco"></div>
+      </div>
+      <div class="flexlayout__tabset">
+        <div class="flexlayout__tabset_tabbar_inner_tab_container">
+          <div class="flexlayout__tab_button" id="tab-testcase">☑ 测试用例</div>
+          <div class="flexlayout__tab_button" id="tab-result">&gt;_ 测试结果</div>
+        </div>
+        <div class="flexlayout__tabset_content">
+          <div data-e2e-locator="console-testcase-input">
+            <div class="cm-content">[4,2,7,1,3,6,9]</div>
+          </div>
+          <div id="native-result-placeholder" style="color:#6b7280;margin-top:20px;">请先执行代码</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const CODE = {json.dumps(INVERT_TREE_JS)};
+    const lines = CODE.split("\\n");
+    const editorRoot = document.getElementById("mock-monaco");
+    const mouseListeners = [];
+    let currentDecorations = [];
+    window.__mockEditorState = {{
+      glyphMarginEnabled: false,
+      decorations: [],
+      revealedLines: [],
+    }};
+
+    function renderMockEditor() {{
+      editorRoot.innerHTML = "";
+      lines.forEach((txt, idx) => {{
+        const lineNo = idx + 1;
+        const row = document.createElement("div");
+        row.className = "mock-line";
+        row.dataset.line = String(lineNo);
+        const dec = currentDecorations.find((d) => d.range.startLineNumber === lineNo);
+        if (dec?.options?.className) row.classList.add(dec.options.className);
+
+        const glyph = document.createElement("div");
+        glyph.className = "mock-glyph";
+        if (dec?.options?.glyphMarginClassName) glyph.classList.add(dec.options.glyphMarginClassName);
+        glyph.addEventListener("click", () => {{
+          for (const fn of mouseListeners) {{
+            fn({{ target: {{ type: 2, position: {{ lineNumber: lineNo }} }} }});
+          }}
+        }});
+
+        const num = document.createElement("div");
+        num.className = "mock-num line-numbers";
+        num.textContent = String(lineNo);
+        num.addEventListener("click", () => {{
+          for (const fn of mouseListeners) {{
+            fn({{ target: {{ type: 3, position: {{ lineNumber: lineNo }} }} }});
+          }}
+        }});
+
+        const codeSpan = document.createElement("span");
+        codeSpan.className = "mock-text";
+        codeSpan.textContent = txt;
+
+        row.appendChild(glyph);
+        row.appendChild(num);
+        row.appendChild(codeSpan);
+        editorRoot.appendChild(row);
+      }});
+    }}
+
+    const mockModel = {{
+      getValue: () => CODE,
+      getLanguageId: () => "javascript",
+      getLineCount: () => lines.length,
+      deltaDecorations: (_old, next) => {{
+        currentDecorations = next || [];
+        window.__mockEditorState.decorations = currentDecorations;
+        renderMockEditor();
+        return currentDecorations.map((_, i) => "m-" + i);
+      }},
+    }};
+
+    const mockEditor = {{
+      getModel: () => mockModel,
+      updateOptions: (opts) => {{
+        if (opts && opts.glyphMargin) window.__mockEditorState.glyphMarginEnabled = true;
+      }},
+      onMouseDown: (fn) => {{
+        mouseListeners.push(fn);
+        return {{ dispose: () => {{}} }};
+      }},
+      deltaDecorations: (_old, next) => {{
+        currentDecorations = next || [];
+        window.__mockEditorState.decorations = currentDecorations;
+        renderMockEditor();
+        return currentDecorations.map((_, i) => "e-" + i);
+      }},
+      revealLineInCenterIfOutsideViewport: (line) => {{
+        window.__mockEditorState.revealedLines.push(line);
+      }},
+    }};
+
+    window.monaco = {{
+      Range: class Range {{
+        constructor(sL, sC, eL, eC) {{
+          this.startLineNumber = sL;
+          this.startColumn = sC;
+          this.endLineNumber = eL;
+          this.endColumn = eC;
+        }}
+      }},
+      editor: {{
+        MouseTargetType: {{ GUTTER_GLYPH_MARGIN: 2, GUTTER_LINE_NUMBERS: 3, GUTTER_LINE_DECORATIONS: 4 }},
+        getModels: () => [mockModel],
+        getEditors: () => [mockEditor],
+      }},
+    }};
+    renderMockEditor();
+  </script>
+</body>
+</html>
+"""
+
+MOCK_GRAPHQL_RESPONSE = json.dumps({
+    "data": {
+        "question": {
+            "questionId": "226",
+            "questionFrontendId": "226",
+            "title": "翻转二叉树",
+            "titleSlug": "invert-binary-tree",
+            "metaData": json.dumps({
+                "name": "invertTree",
+                "params": [{"name": "root", "type": "TreeNode"}],
+                "return": {"type": "TreeNode"},
+            }),
+            "sampleTestCase": "[4,2,7,1,3,6,9]",
+            "exampleTestcaseList": ["[4,2,7,1,3,6,9]"],
+            "codeSnippets": [],
+        }
+    }
+})
+
+
+def run_test():
+    user_data_dir = tempfile.mkdtemp(prefix="lc-native-profile-")
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            user_data_dir,
+            headless=False,
+            args=[
+                f"--disable-extensions-except={EXT_DIR}",
+                f"--load-extension={EXT_DIR}",
+                "--no-sandbox",
+            ],
+            viewport={"width": 1366, "height": 840},
+        )
+        try:
+            page = ctx.new_page()
+
+            def handle_route(route):
+                url = route.request.url
+                if url.endswith("/graphql"):
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=MOCK_GRAPHQL_RESPONSE,
+                    )
+                else:
+                    route.fulfill(
+                        status=200,
+                        content_type="text/html; charset=utf-8",
+                        body=MOCK_LEETCODE_HTML,
+                    )
+
+            page.route("https://leetcode.cn/problems/invert-binary-tree/**", handle_route)
+            page.route("https://leetcode.cn/graphql", handle_route)
+
+            page.goto("https://leetcode.cn/problems/invert-binary-tree/", wait_until="domcontentloaded")
+
+            # 1. Verify native top Debug button and bottom "调试" tab are injected automatically.
+            page.wait_for_selector("#lc-debug-native-btn", timeout=10000)
+            page.wait_for_selector("#lc-debug-tab-btn", timeout=10000)
+            print("[PASS] Native top Debug button & bottom 调试 tab injected.")
+
+            # Wait for page_bridge.js to attach to Monaco.
+            page.wait_for_function("() => window.__mockEditorState.glyphMarginEnabled === true", timeout=8000)
+            print("[PASS] page_bridge.js attached to Monaco and enabled glyphMargin.")
+
+            # 2. Click line 5 in Monaco gutter to toggle a native breakpoint!
+            page.locator('.mock-line[data-line="5"] .mock-glyph').click()
+            page.wait_for_function(
+                "() => window.__mockEditorState.decorations.some(d => d.range.startLineNumber === 5 && d.options.glyphMarginClassName === 'lc-dbg-bp-glyph')",
+                timeout=5000,
+            )
+            print("[PASS] Native Monaco gutter click created red breakpoint decoration on line 5.")
+
+            # 3. Click the top native Debug button (NO Sync button needed!)
+            page.locator("#lc-debug-native-btn").click()
+
+            # Wait for bottom Shadow DOM Debug Panel to open & pause at line 5!
+            page.wait_for_function(
+                """() => {
+                    const host = document.getElementById('lc-debug-panel-host');
+                    if (!host || getComputedStyle(host).display === 'none' || !host.shadowRoot) return false;
+                    const status = host.shadowRoot.getElementById('p-status')?.textContent || '';
+                    return status.includes('Paused') && status.includes('line 5');
+                }""",
+                timeout=15000,
+            )
+            print("[PASS] Native Debug started automatically (no Sync) and paused at line 5!")
+
+            # Verify active-line highlight in Monaco
+            has_active_dec = page.evaluate(
+                "() => window.__mockEditorState.decorations.some(d => d.range.startLineNumber === 5 && d.options.className === 'lc-dbg-active-line')"
+            )
+            assert has_active_dec, "Expected lc-dbg-active-line decoration on line 5"
+            print("[PASS] Monaco active-line highlight applied on line 5.")
+
+            # Verify TreeNode SVG rendered inside Shadow DOM panel!
+            svg_nodes = page.evaluate(
+                """() => {
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    return sr.querySelectorAll('.tree-svg .tree-node-circle').length;
+                }"""
+            )
+            assert svg_nodes > 0, f"Expected TreeNode SVG circles, got {svg_nodes}"
+            print(f"[PASS] TreeNode SVG visualizer rendered inside native Shadow DOM panel ({svg_nodes} circles).")
+
+            page.screenshot(path=str(SHOT_DIR / "native_paused.png"))
+
+            # 4. Evaluate expression in Watch/Eval input while paused
+            page.evaluate(
+                """() => {
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    const input = sr.getElementById('p-eval-input');
+                    input.value = 'root.val';
+                    sr.getElementById('p-eval-form').requestSubmit();
+                }"""
+            )
+            page.wait_for_function(
+                """() => {
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    const hist = sr.getElementById('p-eval-history')?.textContent || '';
+                    return hist.includes('root.val');
+                }""",
+                timeout=5000,
+            )
+            print("[PASS] Watch/Eval evaluated root.val while paused.")
+
+            # 5. Step Over and verify line advances to 6
+            page.evaluate(
+                """() => {
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    sr.getElementById('p-over').click();
+                }"""
+            )
+            page.wait_for_function(
+                """() => {
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    const status = sr.getElementById('p-status')?.textContent || '';
+                    return status.includes('Paused') && status.includes('line 6');
+                }""",
+                timeout=10000,
+            )
+            print("[PASS] Step Over advanced to line 6.")
+
+            # 6. Clear breakpoint & Continue to finish
+            page.locator('.mock-line[data-line="5"] .mock-glyph').click()
+            page.evaluate(
+                """() => {
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    sr.getElementById('p-continue').click();
+                }"""
+            )
+            page.wait_for_function(
+                """() => {
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    const res = sr.getElementById('p-result')?.textContent || '';
+                    return res.includes('[4,7,2,9,6,3,1]');
+                }""",
+                timeout=15000,
+            )
+            print("[PASS] Finished with inverted TreeNode return [4,7,2,9,6,3,1]!")
+
+            # 7. Now test Offscreen Document backend explicitly (force JS interpreter via storage)
+            page.evaluate("() => new Promise(r => window.postMessage({ type: 'LC_DEBUG_SET_BREAKPOINTS', breakpoints: [5] }, '*') || setTimeout(r, 100))")
+            # Force offscreen interp via service worker storage
+            sw = ctx.service_workers[0]
+            sw.evaluate("() => chrome.storage.local.set({ lc_debug_js_engine: 'interp' })")
+            page.locator("#lc-debug-native-btn").click()
+            page.wait_for_function(
+                """() => {
+                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
+                    const status = sr.getElementById('p-status')?.textContent || '';
+                    const rt = sr.getElementById('p-runtime')?.textContent || '';
+                    return rt === 'BrowserJS' && status.includes('Paused') && status.includes('line 5');
+                }""",
+                timeout=15000,
+            )
+            print("[PASS] Offscreen Document runtime (BrowserJS) paused cleanly at line 5!")
+
+            # 8. Clicking native "测试结果" tab hides Debug Panel cleanly
+            page.locator("#tab-result").click()
+            is_hidden = page.evaluate(
+                "() => getComputedStyle(document.getElementById('lc-debug-panel-host')).display === 'none'"
+            )
+            assert is_hidden, "Expected Debug panel to hide when clicking native 测试结果 tab"
+            print("[PASS] Clicking native 测试结果 tab cleanly hides Debug panel.")
+
+            print(f"\nALL NATIVE IN-PAGE E2E CHECKS PASSED! Screenshot: {SHOT_DIR / 'native_paused.png'}")
+        finally:
+            ctx.close()
+
+
+if __name__ == "__main__":
+    run_test()
