@@ -58,7 +58,7 @@ sudo rm -rf \
   /usr/share/doc \
   /usr/share/man \
   /usr/share/info
-sudo find "$PYDIR" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+# Keep __pycache__ so Python3 starts fast inside AArch64 emulation.
 
 echo "=== Installing WASI llvm.wasm + symlinks + Clang resource headers ==="
 sudo mkdir -p /usr/local/bin /usr/local/lib/clang/22/include /opt/lc-debug
@@ -85,12 +85,13 @@ sudo cp /mnt/cpp/gdb_daemon.py /mnt/cpp/harness_c.py /mnt/cpp/harness_cpp.py /mn
 sudo chmod 755 /opt/lc-debug/gdb_daemon.py
 sudo chmod 644 /opt/lc-debug/harness_c.py /opt/lc-debug/harness_cpp.py /opt/lc-debug/stl_inspect.py
 
-echo "=== Building /opt/lc-debug/lc_preamble.hpp.pch via llvm.wasm ==="
+echo "=== Building /opt/lc-debug/lc_preamble.hpp.pch and lc_runtime.o via llvm.wasm ==="
 python3 -c '
 import sys
 sys.path.insert(0, "/opt/lc-debug")
-from harness_cpp import PREAMBLE
-open("/tmp/lc_preamble.hpp", "w").write(PREAMBLE)
+from harness_cpp import PCH_HEADER, build_runtime_cpp
+open("/tmp/lc_preamble.hpp", "w").write(PCH_HEADER)
+open("/tmp/lc_runtime.cpp", "w").write(build_runtime_cpp())
 '
 sudo cp /tmp/lc_preamble.hpp /opt/lc-debug/lc_preamble.hpp
 sudo chmod 644 /opt/lc-debug/lc_preamble.hpp
@@ -104,8 +105,30 @@ sudo /usr/local/bin/clang++ -std=c++17 -g -O0 -fintegrated-cc1 \
   -isystem /usr/include \
   -fPIE -x c++-header /opt/lc-debug/lc_preamble.hpp \
   -o /opt/lc-debug/lc_preamble.hpp.pch
-sudo chmod 644 /opt/lc-debug/lc_preamble.hpp.pch
-ls -lh /usr/local/bin/llvm.wasm /opt/lc-debug/lc_preamble.hpp.pch
+sudo /usr/local/bin/clang++ -std=c++17 -O2 -c -fintegrated-cc1 \
+  -target aarch64-alpine-linux-musl \
+  -resource-dir /usr/local/lib/clang/22 \
+  -isystem "/usr/include/c++/$GCCVER" \
+  -isystem "/usr/include/c++/$GCCVER/aarch64-alpine-linux-musl" \
+  -isystem "/usr/include/c++/$GCCVER/backward" \
+  -isystem /usr/local/lib/clang/22/include \
+  -isystem /usr/include \
+  -fPIE /tmp/lc_runtime.cpp \
+  -o /tmp/lc_rt_only.o
+cat > /tmp/lc_types.cpp << 'TYPEEOF'
+struct ListNode { int val; ListNode *next; };
+struct TreeNode { int val; TreeNode *left; TreeNode *right; };
+ListNode _lc_dwarf_list = {0, nullptr};
+TreeNode _lc_dwarf_tree = {0, nullptr, nullptr};
+TYPEEOF
+sudo /usr/local/bin/clang++ -std=c++17 -g -O0 -c -fintegrated-cc1 \
+  -target aarch64-alpine-linux-musl \
+  -fPIE /tmp/lc_types.cpp \
+  -o /tmp/lc_types.o
+sudo /usr/local/bin/ld.lld -flavor gnu -r /tmp/lc_rt_only.o /tmp/lc_types.o -o /opt/lc-debug/lc_runtime.o
+sudo rm -f /tmp/lc_runtime.cpp /tmp/lc_rt_only.o /tmp/lc_types.cpp /tmp/lc_types.o
+sudo chmod 644 /opt/lc-debug/lc_preamble.hpp.pch /opt/lc-debug/lc_runtime.o
+ls -lh /usr/local/bin/llvm.wasm /opt/lc-debug/lc_preamble.hpp.pch /opt/lc-debug/lc_runtime.o
 
 echo "=== Packing / into /mnt/out/lang-cpp.tar ==="
 sudo tar -cf /mnt/out/lang-cpp.tar \

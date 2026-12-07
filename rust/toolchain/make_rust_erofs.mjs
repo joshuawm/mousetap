@@ -70,7 +70,7 @@ sudo rm -rf \\
   "$PYDIR/test" "$PYDIR/idlelib" "$PYDIR/pydoc_data" "$PYDIR/ensurepip" \\
   "$PYDIR/tkinter" "$PYDIR/turtledemo" "$PYDIR/unittest" "$PYDIR/lib2to3" \\
   /usr/share/doc /usr/share/man /usr/share/info
-sudo find "$PYDIR" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+# Keep __pycache__ so Python3 starts fast inside AArch64 emulation.
 
 echo "=== Installing WASI llvm.wasm + rustc.wasm + rust sysroot + tooling ==="
 sudo mkdir -p /usr/local/bin /opt/lc-debug/rust

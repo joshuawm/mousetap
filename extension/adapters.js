@@ -220,6 +220,12 @@ async function loadCompiledKernel(kernelUrl) {
   return p;
 }
 
+// Warm-compile unkernel.wasm in the background when running inside the
+// extension (zero guest RAM, shaves ~250-350 ms off the first unkernel run).
+if (typeof globalThis.location === "object" && globalThis.location?.protocol === "chrome-extension:") {
+  void loadCompiledKernel(DEFAULT_UNKERNEL_CONFIG.kernelUrl).catch(() => {});
+}
+
 export class UnkernelAdapter extends DebugAdapter {
   #config;
   #language;

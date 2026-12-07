@@ -240,45 +240,49 @@ struct Deser<std::string> {
     static std::string from(const Json &j) { return j.s; }
 };
 
+static inline ListNode *deser_list_node(const Json &j) {
+    if (j.kind != Json::Array || j.arr.empty()) return nullptr;
+    ListNode dummy(0);
+    ListNode *cur = &dummy;
+    for (const auto &el : j.arr) {
+        cur->next = new ListNode(static_cast<int>(el.i));
+        cur = cur->next;
+    }
+    return dummy.next;
+}
+
 template <>
 struct Deser<ListNode *> {
-    static ListNode *from(const Json &j) {
-        if (j.kind != Json::Array || j.arr.empty()) return nullptr;
-        ListNode dummy(0);
-        ListNode *cur = &dummy;
-        for (const auto &el : j.arr) {
-            cur->next = new ListNode(static_cast<int>(el.i));
-            cur = cur->next;
-        }
-        return dummy.next;
-    }
+    static ListNode *from(const Json &j) { return deser_list_node(j); }
 };
+
+static inline TreeNode *deser_tree_node(const Json &j) {
+    if (j.kind != Json::Array || j.arr.empty() || j.arr[0].kind == Json::Null) return nullptr;
+    TreeNode *root = new TreeNode(static_cast<int>(j.arr[0].i));
+    std::queue<TreeNode *> q;
+    q.push(root);
+    size_t i = 1;
+    size_t n = j.arr.size();
+    while (!q.empty() && i < n) {
+        TreeNode *node = q.front();
+        q.pop();
+        if (i < n && j.arr[i].kind != Json::Null) {
+            node->left = new TreeNode(static_cast<int>(j.arr[i].i));
+            q.push(node->left);
+        }
+        ++i;
+        if (i < n && j.arr[i].kind != Json::Null) {
+            node->right = new TreeNode(static_cast<int>(j.arr[i].i));
+            q.push(node->right);
+        }
+        ++i;
+    }
+    return root;
+}
 
 template <>
 struct Deser<TreeNode *> {
-    static TreeNode *from(const Json &j) {
-        if (j.kind != Json::Array || j.arr.empty() || j.arr[0].kind == Json::Null) return nullptr;
-        TreeNode *root = new TreeNode(static_cast<int>(j.arr[0].i));
-        std::queue<TreeNode *> q;
-        q.push(root);
-        size_t i = 1;
-        size_t n = j.arr.size();
-        while (!q.empty() && i < n) {
-            TreeNode *node = q.front();
-            q.pop();
-            if (i < n && j.arr[i].kind != Json::Null) {
-                node->left = new TreeNode(static_cast<int>(j.arr[i].i));
-                q.push(node->left);
-            }
-            ++i;
-            if (i < n && j.arr[i].kind != Json::Null) {
-                node->right = new TreeNode(static_cast<int>(j.arr[i].i));
-                q.push(node->right);
-            }
-            ++i;
-        }
-        return root;
-    }
+    static TreeNode *from(const Json &j) { return deser_tree_node(j); }
 };
 
 template <typename T>
@@ -447,6 +451,86 @@ static inline void emit_return(const std::string &ret_json) {
 """
 
 
+EPILOGUE_DECLS = r"""
+namespace _lc {
+
+struct Json {
+    enum Kind { Null, Bool, Int, Double, String, Array } kind = Null;
+    bool b = false;
+    long long i = 0;
+    double d = 0.0;
+    std::string s;
+    std::vector<Json> arr;
+};
+
+Json parse_json(const std::string &s);
+ListNode *deser_list_node(const Json &j);
+TreeNode *deser_tree_node(const Json &j);
+
+template <typename T>
+struct Deser;
+
+template <> struct Deser<int> { static int from(const Json &j) { return static_cast<int>(j.i); } };
+template <> struct Deser<long long> { static long long from(const Json &j) { return j.i; } };
+template <> struct Deser<double> { static double from(const Json &j) { return j.kind == Json::Int ? static_cast<double>(j.i) : j.d; } };
+template <> struct Deser<bool> { static bool from(const Json &j) { return j.b; } };
+template <> struct Deser<char> { static char from(const Json &j) { return j.s.empty() ? '\0' : j.s[0]; } };
+template <> struct Deser<std::string> { static std::string from(const Json &j) { return j.s; } };
+template <> struct Deser<ListNode *> { static ListNode *from(const Json &j) { return deser_list_node(j); } };
+template <> struct Deser<TreeNode *> { static TreeNode *from(const Json &j) { return deser_tree_node(j); } };
+
+template <typename T>
+struct Deser<std::vector<T>> {
+    static std::vector<T> from(const Json &j) {
+        std::vector<T> out;
+        out.reserve(j.arr.size());
+        for (const auto &el : j.arr) out.push_back(Deser<T>::from(el));
+        return out;
+    }
+};
+
+std::string ser(int v);
+std::string ser(long long v);
+std::string ser(bool v);
+std::string ser(char v);
+std::string ser(const std::string &v);
+std::string ser(double v);
+std::string ser(ListNode *head);
+std::string ser(TreeNode *root);
+
+template <typename T>
+inline std::string ser(const std::vector<T> &vec) {
+    std::string out = "[";
+    for (size_t i = 0; i < vec.size(); ++i) {
+        if (i > 0) out += ",";
+        out += ser(vec[i]);
+    }
+    out += "]";
+    return out;
+}
+
+std::vector<std::string> load_lines(const std::vector<std::string> &defaults);
+void emit_return(const std::string &ret_json);
+
+} // namespace _lc
+"""
+
+PCH_HEADER = PREAMBLE + EPILOGUE_DECLS
+
+
+def build_runtime_cpp() -> str:
+    """Return a standalone C++ translation unit implementing EPILOGUE_DECLS
+    for precompilation into /opt/lc-debug/lc_runtime.o."""
+    impl = EPILOGUE_RUNTIME
+    impl = impl.replace("static inline Json parse_json", "Json parse_json")
+    impl = impl.replace("static inline ListNode *deser_list_node", "ListNode *deser_list_node")
+    impl = impl.replace("static inline TreeNode *deser_tree_node", "TreeNode *deser_tree_node")
+    impl = impl.replace("static inline std::string ser(", "std::string ser(")
+    impl = impl.replace("static inline std::vector<std::string> load_lines", "std::vector<std::string> load_lines")
+    impl = impl.replace("static inline void emit_return", "void emit_return")
+    return PREAMBLE + impl
+
+
 def lc_type_to_cpp(type_name: str) -> str:
     t = type_name.strip()
     if t.endswith("[]"):
@@ -578,6 +662,7 @@ def generate_harness(
     source = PREAMBLE + code_block + EPILOGUE_RUNTIME + main_fn
     return {
         "source": source,
+        "source_with_pch": code_block + main_fn,
         "line_offset": LINE_OFFSET,
         "user_line_count": user_line_count,
         "entry_name": entry_name,

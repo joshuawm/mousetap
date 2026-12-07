@@ -12,7 +12,7 @@ sudo rm -rf \
   "$PYDIR/turtledemo" \
   "$PYDIR/unittest" \
   "$PYDIR/lib2to3"
-sudo find "$PYDIR" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+# Keep __pycache__ so Python3 starts fast inside AArch64 emulation.
 sudo mkdir -p /opt/lc-debug
 sudo cp /mnt/lc/python/harness.py /mnt/lc/python/dbg_daemon.py /opt/lc-debug/
 sudo chmod 644 /opt/lc-debug/harness.py
