@@ -6,6 +6,7 @@
 //   - UnkernelAdapter (boots unkernel WASM Linux in browser & speaks JSON-line protocol to dbg_daemon.py / gdb_daemon.py)
 
 import { JsSteppingSession } from "./js_stepper.js";
+import { stripTypeScriptTypes } from "./ts_strip.js";
 export { BrowserGoAdapter } from "./vendor/go/go_adapter.mjs";
 
 /**
@@ -53,6 +54,12 @@ export class DebugAdapter {
 
 export class BrowserJsAdapter extends DebugAdapter {
   #session = null;
+  #isTypeScript = false;
+
+  constructor(onEvent, { isTypeScript = false } = {}) {
+    super(onEvent);
+    this.#isTypeScript = isTypeScript;
+  }
 
   async init() {
     this.ready = true;
@@ -69,8 +76,10 @@ export class BrowserJsAdapter extends DebugAdapter {
         this.#session = null;
       }
 
+      const rawCode = cmdObj.code || "";
+      const code = this.#isTypeScript ? stripTypeScriptTypes(rawCode) : rawCode;
       const session = new JsSteppingSession({
-        code: cmdObj.code || "",
+        code,
         metaData: cmdObj.metaData || {},
         testCase: cmdObj.testCase || "",
         breakpoints: Array.isArray(cmdObj.breakpoints) ? cmdObj.breakpoints : [],

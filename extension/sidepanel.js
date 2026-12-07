@@ -184,9 +184,11 @@ function updateControls() {
   ui.runtimeBadge.textContent =
     state.language === "javascript"
       ? "BrowserJS"
-      : state.language === "go"
-        ? "BrowserGo (WASM)"
-        : `unkernel (${state.language})`;
+      : state.language === "typescript"
+        ? "BrowserTS"
+        : state.language === "go"
+          ? "BrowserGo (WASM)"
+          : `unkernel (${state.language})`;
 }
 
 // ============================================================================
@@ -558,9 +560,11 @@ async function ensureAdapter() {
   const key =
     state.language === "javascript"
       ? "js"
-      : state.language === "go"
-        ? `go:${state.unkernelConfig.goWasmUrl}`
-        : `unkernel:${state.language}:${state.unkernelConfig.sdkUrl}:${state.unkernelConfig.distroUrl}`;
+      : state.language === "typescript"
+        ? "ts"
+        : state.language === "go"
+          ? `go:${state.unkernelConfig.goWasmUrl}`
+          : `unkernel:${state.language}:${state.unkernelConfig.sdkUrl}:${state.unkernelConfig.distroUrl}`;
 
   if (state.adapter && state.adapterKey === key && state.adapter.ready) {
     return state.adapter;
@@ -572,8 +576,8 @@ async function ensureAdapter() {
   }
 
   const adapter =
-    state.language === "javascript"
-      ? new BrowserJsAdapter(handleAdapterEvent)
+    state.language === "javascript" || state.language === "typescript"
+      ? new BrowserJsAdapter(handleAdapterEvent, { isTypeScript: state.language === "typescript" })
       : state.language === "go"
         ? new BrowserGoAdapter(handleAdapterEvent, { wasmUrl: state.unkernelConfig.goWasmUrl })
         : new UnkernelAdapter(handleAdapterEvent, {
