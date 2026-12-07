@@ -321,10 +321,28 @@ static inline std::string ser(long long v) { return std::to_string(v); }
 static inline std::string ser(bool v) { return v ? "true" : "false"; }
 static inline std::string ser(char v) { return escape_json_str(std::string(1, v)); }
 static inline std::string ser(const std::string &v) { return escape_json_str(v); }
+
+// Shortest round-trip decimal form: start from %.17g and drop trailing digits
+// while the value still parses back to the exact same double (strtod check).
+// NaN and +-Inf are not representable in JSON, so they serialize to null
+// (matching LeetCode, whose own JSON encoder emits null for them).
 static inline std::string ser(double v) {
-    std::ostringstream oss;
-    oss << v;
-    return oss.str();
+    if (v != v || v == std::numeric_limits<double>::infinity() || v == -std::numeric_limits<double>::infinity())
+        return "null";
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.17g", v);
+    std::string s(buf);
+    for (size_t len = s.size(); len > 1; --len) {
+        std::string cand = s.substr(0, len);
+        char *end = nullptr;
+        double back = std::strtod(cand.c_str(), &end);
+        if (end && *end == '\0' && back == v) {
+            s = cand;
+        } else {
+            break;
+        }
+    }
+    return s;
 }
 
 static inline std::string ser(ListNode *head) {

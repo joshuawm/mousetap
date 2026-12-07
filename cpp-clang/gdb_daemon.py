@@ -3,21 +3,33 @@
 """Resident GDB/MI debug daemon for LeetCode C++ problems.
 
 Speaks the Unified JSON Debug Protocol over stdin/stdout (matching python/dbg_daemon.py):
-  Commands: start, continue, stepOver, stepInto, stepOut, eval, quit.
+  Commands: start, continue, stepOver, stepInto, stepOut, eval, quit,
+            setBreakpoints (while paused or running).
   Events:   ready, stopped, evalResult, exited, error.
 
 Keeps ONE `gdb -i=mi` process alive across multiple sessions, reloading binaries
 via `-file-exec-and-symbols` and extracting clean JSON locals/evals via stl_inspect.py.
+
+The daemon runs each debug session on a worker thread so the stdin command
+stream keeps being served while the inferior runs: `quit`/`start` interrupt and
+kill the running program, `setBreakpoints` is queued for the next stop, and a
+wall-clock running-time limit (LC_CPP_TIME_LIMIT, default 60 s) turns infinite
+loops into a "Time limit exceeded" exit.
 """
 
 import hashlib
 import json
 import os
+import queue
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +38,101 @@ if SCRIPT_DIR not in sys.path:
 
 from harness_cpp import PREAMBLE, generate_harness, parse_test_case_lines
 
+DEFAULT_TIME_LIMIT = float(os.environ.get("LC_CPP_TIME_LIMIT") or 60)
+COMPILE_TIMEOUT = 300.0      # hard cap for one clang/g++ invocation
+STOP_WAIT_TIMEOUT = 45.0     # cap on waiting for *stopped after an -exec-* command
+FINISH_OUT_TIMEOUT = 90.0   # wall-clock budget for unwinding out of non-user frames
+MAX_DIAG_ERRORS = 8          # first N compile errors shown to the user
+MAX_FINISH_OUT = 1000        # safety cap on -exec-finish unwinding out of non-user frames
+KILL_TIMEOUT = 5.0
+
+
+class _TimeLimitExceeded(Exception):
+    """Raised when the inferior exceeded its running-time budget."""
+
+
+# ---------------------------------------------------------------------------
+# Compiler diagnostic remapping
+# ---------------------------------------------------------------------------
+
+_SOL_LOC_RE = re.compile(
+    r"^(?P<path>(?:[^\s:]*[\\/])?sol_[0-9a-f]{16}\.cpp):(?P<line>\d+)(?::(?P<col>\d+))?(?P<rest>.*)$"
+)
+_SEV_RE = re.compile(r"\b(fatal error|error|warning|note)\b:")
+
+
+def _remap_compile_diagnostics(
+    raw: str,
+    src_name: str,
+    line_offset: int,
+    user_line_count: int,
+    max_errors: int = MAX_DIAG_ERRORS,
+) -> str:
+    """Rewrite compiler diagnostics from harness-absolute to user-relative lines.
+
+    Locations in the generated sol_<hash>.cpp are rewritten to sol.cpp:<user
+    line>:<col>.  Diagnostics that point into the generated preamble/epilogue
+    (harness code) are relabeled as "[harness] ..." and their caret/code-echo
+    lines are dropped.  At most `max_errors` errors are shown.
+    """
+    out: List[str] = []
+    dropping = False  # currently skipping the body of a harness-internal diagnostic
+    errors_shown = 0
+    truncated = False
+
+    for ln in raw.splitlines():
+        m = _SOL_LOC_RE.match(ln)
+        if m and m.group("path").endswith(src_name):
+            fline = int(m.group("line"))
+            col = m.group("col")
+            rest = m.group("rest")  # like ": error: expected ';' ..." (or "")
+            uline = fline - line_offset
+            m_sev = _SEV_RE.search(rest)
+            severity = m_sev.group(1) if m_sev else ""
+
+            if 1 <= uline <= user_line_count:
+                if severity == "error" and errors_shown >= max_errors:
+                    truncated = True
+                    break
+                if severity == "error":
+                    errors_shown += 1
+                dropping = False
+                loc = f"sol.cpp:{uline}" + (f":{col}" if col else "")
+                out.append(loc + rest)
+            else:
+                if severity == "error" and errors_shown >= max_errors:
+                    truncated = True
+                    break
+                if severity == "error":
+                    errors_shown += 1
+                dropping = True
+                msg = rest.lstrip(": ").strip() or "diagnostic in generated code"
+                out.append(f"[harness] {msg}")
+            continue
+
+        if dropping:
+            # Skip caret/visualisation and code-echo lines belonging to the
+            # dropped harness-internal diagnostic; resume at a blank line, a
+            # new location line, or an include-trace line.
+            if (
+                ln.strip() == ""
+                or _SOL_LOC_RE.match(ln)
+                or ln.startswith("In file included from")
+                or _SEV_RE.search(ln)
+            ):
+                dropping = False
+            else:
+                continue
+        out.append(ln)
+
+    if truncated:
+        out.append(f"... (showing first {max_errors} errors)")
+    return "\n".join(out).strip()
+
+
+# ---------------------------------------------------------------------------
+# MI helpers
+# ---------------------------------------------------------------------------
 
 def _is_wasm_file(path: Optional[str]) -> bool:
     if not path or not os.path.isfile(path):
@@ -114,7 +221,24 @@ def _unescape_mi_cstring(raw: str) -> str:
 
 
 def _escape_mi_arg(s: str) -> str:
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    """Escape a string for use inside a quoted GDB/MI / CLI command argument."""
+    out: List[str] = []
+    for ch in s:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append("\\%03o" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _clean_func_name(raw_name: Optional[str]) -> str:
@@ -137,7 +261,40 @@ def _parse_stop_reason(stop_line: str) -> Tuple[str, str]:
     return reason, sig
 
 
+def _extract_stopped(lines: List[str]) -> Optional[str]:
+    """Return the first *stopped record from a command's auxiliary output
+    (present when MI async mode is off and an -exec-* command blocked until
+    the inferior stopped), if any."""
+    for l in lines:
+        if l.startswith("*stopped"):
+            return l
+    return None
+
+
+def _is_user_func_name(func: str) -> bool:
+    """True when a frame's function is user code (Solution method or harness
+    main), not an inlined STL/libc helper.  gdb reports inlined frames with
+    the *inlinee's* name, e.g. 'std::vector<int, std::allocator<int>
+    >::vector()', even though the address sits inside the caller."""
+    if not func:
+        return False
+    # User Solution methods (possibly with namespace qualifiers).
+    if "Solution::" in func:
+        return True
+    # Harness main (strip lambdas/blocks: 'main' but not 'operator::main'-like).
+    return func == "main" or func.startswith("main(")
+
+
 class GdbMiSession:
+    """A `gdb -i=mi` process with manual (select-based) line buffering.
+
+    Manual buffering is required so that wait_stopped() can poll an abort flag
+    and running-time limit while the inferior runs (select() cannot be mixed
+    with a buffered reader).  MI async mode is enabled when supported, so
+    -exec-continue/-exec-next return immediately and *stopped records arrive
+    asynchronously.
+    """
+
     def __init__(self, init_script: str):
         self.proc = subprocess.Popen(
             [
@@ -155,38 +312,111 @@ class GdbMiSession:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
         )
+        self.mi_async = False
+        self._buf = b""
+        self._limit_check = None  # callable → bool, set per session by the daemon
         self._drain_until_prompt()
         self.token = 1
+        try:
+            res, _ = self.cmd("-gdb-set mi-async on")
+            self.mi_async = res.startswith("^done")
+        except Exception:
+            self.mi_async = False
+        # Do not step into system/STL code (stepInto must stay in user code).
+        # -gfi (file globs) covers out-of-line header code; -rfu (function
+        # regex) covers *inlined* STL functions, which gdb attributes to the
+        # includer's file (sol.cpp) and which -gfi alone does not skip.
+        for skip_cmd in (
+            "skip -gfi /usr/include/*",
+            "skip -gfi /usr/local/lib/clang/*/include/*",
+            "skip -rfu ^std::",
+            "skip -rfu ^__gnu_cxx::",
+            "skip -rfu ^__cxxabiv1::",
+        ):
+            try:
+                self.cmd(f'-interpreter-exec console "{skip_cmd}"')
+            except Exception:
+                pass
 
-    def _drain_until_prompt(self) -> List[str]:
-        lines: List[str] = []
+    # -- low-level reading ---------------------------------------------------
+
+    def _readline(self, timeout: float, abort_check=None, deadline: Optional[float] = None):
+        """Read one MI line.
+
+        Returns "abort" if abort_check() fires, or "limit" if the session's
+        running-time budget is exhausted (the inferior keeps running — the
+        caller decides whether to interrupt).  With `deadline` (monotonic
+        time), returns None once it passes.  Raises on EOF/GDB death.
+        """
         assert self.proc.stdout is not None
+        fd = self.proc.stdout.fileno()
+        while b"\n" not in self._buf:
+            if abort_check is not None and abort_check():
+                return "abort"
+            if self._limit_check is not None and self._limit_check():
+                return "limit"
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
+            try:
+                r, _, _ = select.select([fd], [], [], timeout)
+            except (OSError, ValueError):
+                raise RuntimeError("GDB stdout closed")
+            if not r:
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                raise RuntimeError("GDB exited unexpectedly")
+            self._buf += chunk
+        raw, self._buf = self._buf.split(b"\n", 1)
+        return raw.decode("utf-8", "replace").rstrip("\r")
+
+    def _drain_until_prompt(self, tolerant: bool = False, deadline: Optional[float] = None) -> List[str]:
+        lines: List[str] = []
         while True:
-            line = self.proc.stdout.readline()
-            if not line:
-                raise RuntimeError("GDB exited unexpectedly during startup")
-            line = line.rstrip("\r\n")
+            try:
+                line = self._readline(5.0, deadline=deadline)
+            except RuntimeError:
+                if tolerant:
+                    return lines
+                raise
+            if line is None or line == "abort" or line == "limit":
+                return lines
             if line.strip() == "(gdb)":
                 return lines
             lines.append(line)
 
-    def cmd(self, mi_cmd: str) -> Tuple[str, List[str]]:
-        assert self.proc.stdin is not None and self.proc.stdout is not None
+    # -- MI commands ----------------------------------------------------------
+
+    def cmd(self, mi_cmd: str, timeout: float = 120.0) -> Tuple[str, List[str]]:
+        assert self.proc.stdin is not None
         tok = self.token
         self.token += 1
-        self.proc.stdin.write(f"{tok}{mi_cmd}\n")
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(f"{tok}{mi_cmd}\n".encode("utf-8"))
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            raise RuntimeError(f"GDB stdin closed during {mi_cmd}")
+        prefix = f"{tok}^"
         out: List[str] = []
         result: Optional[str] = None
-        prefix = f"{tok}^"
+        deadline = time.monotonic() + timeout
         while True:
-            line = self.proc.stdout.readline()
-            if not line:
-                raise RuntimeError(f"GDB exited during {mi_cmd}")
-            line = line.rstrip("\r\n")
+            line = self._readline(30.0, deadline=deadline)
+            if line == "limit":
+                # Sync MI: a blocking -exec-* command must be unblocked by
+                # interrupting the inferior; GDB then emits *stopped plus the
+                # token result.  Abort is handled via SIGINT from the serve
+                # thread (see CppDebugDaemon._request_abort).
+                try:
+                    os.kill(self.proc.pid, signal.SIGINT)
+                except OSError:
+                    pass
+                continue
+            if line is None:
+                if result is not None:
+                    return result, out
+                raise RuntimeError(f"GDB timed out after {timeout:g}s during {mi_cmd}")
             if line.strip() == "(gdb)":
                 if result is not None:
                     return result, out
@@ -195,17 +425,31 @@ class GdbMiSession:
             else:
                 out.append(line)
 
-    def wait_stopped(self) -> Tuple[str, List[str]]:
-        assert self.proc.stdout is not None
-        out: List[str] = []
+    def wait_stopped(self, timeout: float = 0.25, abort_check=None, deadline: Optional[float] = None):
+        """Wait for the next *stopped record.
+
+        Returns the record line, or a status string while the inferior is
+        still running:
+          - "abort": abort_check() reported a daemon-level abort (quit/start);
+          - "limit": the session's running-time budget is exhausted;
+          - "timeout": `deadline` (monotonic time) passed with no stop record.
+        In all three cases the inferior is still running and the caller
+        decides whether to interrupt/kill it (the caller thread owns GDB).
+        """
         while True:
-            line = self.proc.stdout.readline()
-            if not line:
-                raise RuntimeError("GDB exited while waiting for *stopped")
-            line = line.rstrip("\r\n")
-            out.append(line)
-            if line.startswith("*stopped,"):
-                return line, out
+            line = self._readline(timeout, abort_check=abort_check, deadline=deadline)
+            if isinstance(line, str) and line == "abort":
+                return "abort"
+            if isinstance(line, str) and line == "limit":
+                return "limit"
+            if line is None:
+                if deadline is not None and time.monotonic() >= deadline:
+                    return "timeout"
+                return "abort"
+            if line.startswith("*stopped"):
+                return line
+
+    # -- inspection -----------------------------------------------------------
 
     def _extract_tagged_console_payload(self, lines: List[str], tag: str) -> Optional[str]:
         # GDB/MI console stream records look like: ~"TAG:payload\n"
@@ -221,33 +465,129 @@ class GdbMiSession:
         return None
 
     def inspect_locals(self) -> Dict[str, Any]:
-        res, lines = self.cmd('-interpreter-exec console "lc-locals"')
+        res, lines = self.cmd('-interpreter-exec console "lc-locals"', timeout=60.0)
         payload = self._extract_tagged_console_payload(lines, "LC_JSON:")
         if payload is not None:
-            return json.loads(payload)
+            try:
+                return json.loads(payload)
+            except Exception as e:
+                return {"error": f"LC_JSON parse failed: {e}", "raw": payload[:2000]}
         return {"error": "LC_JSON not found", "res": res, "raw": lines}
+
+    def stack_frame_loc(self) -> Dict[str, Any]:
+        """Cheap current-frame location via MI (no python pretty-printing).
+
+        Returns {"file": ..., "line": ..., "func": ...} with whatever gdb
+        reports; empty strings when unavailable.  Used to route non-user
+        frames BEFORE running the (potentially slow) lc-locals inspection.
+        """
+        try:
+            res, _ = self.cmd("-stack-info-frame", timeout=30.0)
+        except Exception as e:
+            return {"file": "", "line": 0, "func": "", "error": str(e)}
+        if not res.startswith("^done"):
+            return {"file": "", "line": 0, "func": "", "error": res}
+
+        def _field(name: str) -> str:
+            m = re.search(rf'{name}="((?:[^"\\]|\\.)*)"', res)
+            return _unescape_mi_cstring(m.group(1)) if m else ""
+
+        try:
+            line = int(_field("line"))
+        except ValueError:
+            line = 0
+        return {"file": _field("file"), "line": line, "func": _field("func")}
+
+    def mi_locals_basic(self, loc: Dict[str, Any]) -> Dict[str, Any]:
+        """Plain-MI locals (no gdb python): -stack-list-variables --simple-values.
+
+        Scalars come back as values; aggregates as name={...} type only.  A
+        fallback used when the lc-locals python helper wedges.
+        """
+        res, _ = self.cmd("-stack-list-variables --simple-values", timeout=30.0)
+        if not res.startswith("^done"):
+            raise RuntimeError(f"-stack-list-variables failed: {res}")
+        locals_out: Dict[str, Any] = {}
+        # tuples like: {name="i",value="0"}, {name="v",type="std::vector<...>"}
+        for m in re.finditer(r'\{name="((?:[^"\\]|\\.)*)"([^}]*)\}', res):
+            name = _unescape_mi_cstring(m.group(1))
+            rest = m.group(2)
+            mv = re.search(r'value="((?:[^"\\]|\\.)*)"', rest)
+            if mv:
+                locals_out[name] = _unescape_mi_cstring(mv.group(1))
+            else:
+                mt = re.search(r'type="((?:[^"\\]|\\.)*)"', rest)
+                locals_out[name] = f"<{mt.group(1)}>" if mt else "<unavailable>"
+        return {
+            "func": loc.get("func"),
+            "file": loc.get("file"),
+            "line": loc.get("line"),
+            "printers": False,
+            "locals": locals_out,
+        }
 
     def eval_expr(self, expr: str) -> Tuple[bool, Any]:
         escaped = _escape_mi_arg(f"lc-eval {expr}")
-        res, lines = self.cmd(f'-interpreter-exec console "{escaped}"')
+        res, lines = self.cmd(f'-interpreter-exec console "{escaped}"', timeout=60.0)
         ok_payload = self._extract_tagged_console_payload(lines, "LC_EVAL:")
         if ok_payload is not None:
-            return True, json.loads(ok_payload)
+            try:
+                return True, json.loads(ok_payload)
+            except Exception as e:
+                return False, f"LC_EVAL parse failed: {e}"
         err_payload = self._extract_tagged_console_payload(lines, "LC_EVAL_ERR:")
         if err_payload is not None:
-            return False, json.loads(err_payload)
+            try:
+                return False, json.loads(err_payload)
+            except Exception:
+                return False, err_payload
         return False, f"GDB eval failed: {res}"
 
-    def kill_inferior(self) -> None:
+    # -- inferior lifecycle ----------------------------------------------------
+
+    def interrupt(self) -> Optional[str]:
+        """Stop a running inferior.  Returns the *stopped record if it was
+        captured from -exec-interrupt's output (async MI), else None (the
+        caller must then wait for it)."""
+        if self.mi_async:
+            try:
+                res, aux = self.cmd("-exec-interrupt")
+                if res.startswith("^error"):
+                    return None
+                return _extract_stopped(aux)
+            except Exception:
+                return None
         try:
-            self.cmd('-interpreter-exec console "kill"')
+            os.kill(self.proc.pid, signal.SIGINT)
+        except OSError:
+            pass
+        return None
+
+    def kill_inferior(self) -> None:
+        """Interrupt (if running) and kill the inferior, draining async records."""
+        try:
+            stopped = self.interrupt()
+            if stopped is None:
+                # Consume the *stopped produced by the interrupt (if any).
+                self._readline(3.0, deadline=time.monotonic() + 3.0)
+        except Exception:
+            pass
+        for kill_cmd in ("-target-kill", '-interpreter-exec console "kill"'):
+            try:
+                res, _ = self.cmd(kill_cmd, timeout=10.0)
+                if not res.startswith("^error"):
+                    break
+            except Exception:
+                pass
+        try:
+            self._drain_until_prompt(tolerant=True, deadline=time.monotonic() + 10.0)
         except Exception:
             pass
 
     def close(self) -> None:
         try:
             if self.proc.stdin is not None:
-                self.proc.stdin.write("-gdb-exit\n")
+                self.proc.stdin.write(b"-gdb-exit\n")
                 self.proc.stdin.flush()
             self.proc.wait(timeout=5)
         except Exception:
@@ -266,10 +606,64 @@ class CppDebugDaemon:
         self.bin_cache: Dict[str, Tuple[str, str, int, int]] = {}
         self.daemon_quitting = False
         self.pending_start: Optional[Dict[str, Any]] = None
+        self.emit_lock = threading.Lock()
+
+        # Session state shared between serve() (stdin reader) and the worker
+        # thread that owns GDB while a session is active.
+        self._run_thread: Optional[threading.Thread] = None
+        self._abort_event = threading.Event()      # stop/kill current session quietly
+        self._resume_queue: "queue.SimpleQueue" = queue.SimpleQueue()  # paused commands
+        self._compile_proc_lock = threading.Lock()
+        self._paused = False
+        self._inferior_running = False
+        self._compile_proc: Optional[subprocess.Popen] = None
+        self._queued_breakpoints: Optional[List[int]] = None
+        self._pending_stop: Optional[str] = None   # sync-MI stop captured from cmd aux output
+        self._time_limit = DEFAULT_TIME_LIMIT
+        self._t_running_since: Optional[float] = None
+        self._t_running_total = 0.0
+
+    # -- protocol output -------------------------------------------------------
 
     def emit(self, payload: Dict[str, Any]) -> None:
-        self.proto_out.write(json.dumps(payload, separators=(",", ":")) + "\n")
-        self.proto_out.flush()
+        with self.emit_lock:
+            self.proto_out.write(json.dumps(payload, separators=(",", ":")) + "\n")
+            self.proto_out.flush()
+
+    # -- run-time accounting ----------------------------------------------------
+
+    def _mark_running(self) -> None:
+        self._t_running_since = time.monotonic()
+        self._inferior_running = True
+        # Arm the running-time check for MI reads.  This measures the wall
+        # clock of the current unbounded run/continue — bounded step commands
+        # run far below the limit, and per-command re-arming keeps gdb's own
+        # processing time (large on an emulated guest) from accumulating into
+        # a false "Time limit exceeded".
+        self.gdb._limit_check = self._limit_exceeded
+
+    def _mark_stopped(self) -> None:
+        if self._t_running_since is not None:
+            self._t_running_total += time.monotonic() - self._t_running_since
+            self._t_running_since = None
+        self._inferior_running = False
+        self.gdb._limit_check = None
+
+    def _running_time(self) -> float:
+        # Wall clock of the current unbounded run/continue segment only (each
+        # -exec-* command re-arms _t_running_since), so slow gdb step
+        # processing between stops cannot accumulate into a false limit.
+        if self._t_running_since is not None:
+            return time.monotonic() - self._t_running_since
+        return 0.0
+
+    def _limit_exceeded(self) -> bool:
+        return self._running_time() >= self._time_limit
+
+    def _abort_requested(self) -> bool:
+        return self._abort_event.is_set() or self.daemon_quitting
+
+    # -- temp files --------------------------------------------------------------
 
     def _read_stdout(self) -> str:
         try:
@@ -278,15 +672,23 @@ class CppDebugDaemon:
         except FileNotFoundError:
             return ""
 
-    def _read_return_value(self) -> Any:
+    def _read_return_value(self) -> Tuple[Any, Optional[str]]:
+        """Returns (value, error).  Parse failures surface as errors, not None."""
         try:
             with open(self.ret_file, "r", encoding="utf-8") as f:
                 raw = f.read().strip()
-            if not raw:
-                return None
-            return json.loads(raw)
-        except Exception:
-            return None
+        except FileNotFoundError:
+            return None, "Return value file was not written by the harness"
+        except OSError as e:
+            return None, f"Cannot read return value file: {e}"
+        if not raw:
+            return None, "Return value file is empty"
+        try:
+            return json.loads(raw), None
+        except Exception as e:
+            return None, f"Invalid return value JSON ({e}): {raw[:200]!r}"
+
+    # -- compilation ---------------------------------------------------------------
 
     def _compile_source(
         self, meta: Dict[str, Any], code: str, test_case: Any
@@ -317,6 +719,9 @@ class CppDebugDaemon:
             use_pch = os.path.isfile(pch_path) and source.startswith(PREAMBLE)
 
             if use_pch:
+                # The preamble comes from the PCH, so the compiled file holds
+                # user code at line 1 (line_offset 0) followed by the harness
+                # epilogue/main.
                 with open(src_path, "w", encoding="utf-8") as f:
                     f.write(source[len(PREAMBLE):])
                 line_offset = 0
@@ -344,9 +749,24 @@ class CppDebugDaemon:
                 compile_cmd += ["-include-pch", pch_path]
             compile_cmd += [src_path, "-o", obj_path]
 
-            p1 = subprocess.run(compile_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                p1 = subprocess.Popen(compile_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                with self._compile_proc_lock:
+                    self._compile_proc = p1
+                try:
+                    c_out, c_err = p1.communicate(timeout=COMPILE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    p1.kill()
+                    c_out, c_err = p1.communicate()
+                    return None, None, 0, 0, f"CompileError:\nclang timed out after {COMPILE_TIMEOUT}s"
+            finally:
+                with self._compile_proc_lock:
+                    self._compile_proc = None
+            if self._abort_requested():
+                return None, None, 0, 0, None  # aborted mid-compile: no event
             if p1.returncode != 0:
-                err_msg = (p1.stderr or p1.stdout or "Compilation failed").strip()
+                err_msg = (c_err or c_out or "Compilation failed").strip()
+                err_msg = _remap_compile_diagnostics(err_msg, src_name, line_offset, user_line_count)
                 return None, None, 0, 0, f"CompileError:\n{err_msg}"
 
             link_cmd = [
@@ -393,13 +813,30 @@ class CppDebugDaemon:
         if shutil.which("ld.lld"):
             cmd.insert(4, "-fuse-ld=lld")
 
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if proc.returncode != 0:
-            err_msg = (proc.stderr or proc.stdout or "Compilation failed").strip()
+        try:
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            with self._compile_proc_lock:
+                self._compile_proc = p
+            try:
+                n_out, n_err = p.communicate(timeout=COMPILE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                n_out, n_err = p.communicate()
+                return None, None, 0, 0, f"CompileError:\n{compiler} timed out after {COMPILE_TIMEOUT}s"
+        finally:
+            with self._compile_proc_lock:
+                self._compile_proc = None
+        if self._abort_requested():
+            return None, None, 0, 0, None  # aborted mid-compile: no event
+        if p.returncode != 0:
+            err_msg = (n_err or n_out or "Compilation failed").strip()
+            err_msg = _remap_compile_diagnostics(err_msg, src_name, line_offset, user_line_count)
             return None, None, 0, 0, f"CompileError:\n{err_msg}"
 
         self.bin_cache[cache_key] = (bin_path, src_name, line_offset, user_line_count)
         return bin_path, src_name, line_offset, user_line_count, None
+
+    # -- locations & breakpoints ---------------------------------------------------
 
     def _is_user_loc(
         self,
@@ -416,7 +853,103 @@ class CppDebugDaemon:
             return False
         return line_offset < line <= (line_offset + user_line_count)
 
-    def run_session(self, req: Dict[str, Any]) -> None:
+    def _insert_breakpoint(self, src_name: str, target_line: int, max_line: int) -> bool:
+        """Insert a breakpoint; if the line has no code, walk forward within the
+        user range to the next line that does.  Returns True if placed."""
+        res, _ = self.gdb.cmd(f"-break-insert {src_name}:{target_line}")
+        if res.startswith("^done"):
+            return True
+        for line in range(target_line + 1, max_line + 1):
+            res, _ = self.gdb.cmd(f"-break-insert {src_name}:{line}")
+            if res.startswith("^done"):
+                return True
+        return False
+
+    def _apply_breakpoints(self, bps: List[int], src_name: str, line_offset: int, user_line_count: int) -> None:
+        self.gdb.cmd("-break-delete")
+        max_line = line_offset + user_line_count
+        for bp in bps:
+            if isinstance(bp, int) and 1 <= bp <= user_line_count:
+                self._insert_breakpoint(src_name, bp + line_offset, max_line)
+
+    # -- session worker ---------------------------------------------------------
+
+    def _quiet_kill(self) -> None:
+        """Abort cleanup: kill the inferior and drain async output. No events."""
+        try:
+            self.gdb.kill_inferior()
+        except Exception:
+            pass
+        self._mark_stopped()
+
+    def _wait_resume(self) -> Optional[Tuple[str, Dict[str, Any]]]:
+        """Wait (paused) for the next user command.  None → abort requested."""
+        self._paused = True
+        try:
+            while True:
+                if self._abort_requested():
+                    return None
+                try:
+                    return self._resume_queue.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+        finally:
+            self._paused = False
+
+    def _interrupt_for_limit(self) -> None:
+        """Time limit fired: interrupt+kill inferior and drain GDB output."""
+        try:
+            stopped = self.gdb.interrupt()
+            if stopped is None:
+                # Consume the *stopped produced by the interrupt (if any).
+                self._readline_drain(3.0)
+        except Exception:
+            pass
+        try:
+            self.gdb.kill_inferior()
+        except Exception:
+            pass
+
+    def _readline_drain(self, timeout: float) -> None:
+        try:
+            self.gdb._readline(timeout)
+        except Exception:
+            pass
+
+    def _run_session(self, req: Dict[str, Any]) -> None:
+        try:
+            self._run_session_inner(req)
+        except _TimeLimitExceeded:
+            self.emit(
+                {
+                    "event": "exited",
+                    "returnValue": None,
+                    "stdout": self._read_stdout(),
+                    "error": f"Time limit exceeded ({self._time_limit:g}s running)",
+                }
+            )
+        except Exception as e:
+            self.emit(
+                {
+                    "event": "exited",
+                    "returnValue": None,
+                    "stdout": self._read_stdout(),
+                    "error": f"{type(e).__name__}: {e}",
+                }
+            )
+        finally:
+            # Never leave an inferior running across sessions (a timed-out or
+            # failed command may have lost track of it).
+            if self._inferior_running:
+                try:
+                    self.gdb.kill_inferior()
+                except Exception:
+                    pass
+            self._mark_stopped()
+            self._paused = False
+            self._inferior_running = False
+
+    def _run_session_inner(self, req: Dict[str, Any]) -> None:
         meta_data = req.get("metaData")
         if isinstance(meta_data, str):
             meta = json.loads(meta_data)
@@ -450,6 +983,8 @@ class CppDebugDaemon:
             bin_path, src_name, line_offset, user_line_count, comp_err = self._compile_source(
                 meta, code, test_case
             )
+            if self._abort_requested():
+                return
             if comp_err is not None or bin_path is None or src_name is None:
                 self.emit(
                     {
@@ -479,6 +1014,11 @@ class CppDebugDaemon:
         self.gdb.cmd(f"-gdb-set environment LC_STDOUT_FILE {self.stdout_file}")
         self.gdb.cmd(f"-gdb-set environment LC_RET_FILE {self.ret_file}")
 
+        self._t_running_total = 0.0
+        self._t_running_since = None
+        self._limit_fired = False
+        self._pending_stop = None
+
         self.gdb.cmd("-break-delete")
         res, _ = self.gdb.cmd(f"-file-exec-and-symbols {bin_path}")
         if not res.startswith("^done"):
@@ -492,13 +1032,12 @@ class CppDebugDaemon:
             )
             return
 
-        for bp in breakpoints:
-            if isinstance(bp, int) and 1 <= bp <= user_line_count:
-                target_line = bp + line_offset
-                self.gdb.cmd(f"-break-insert {src_name}:{target_line}")
+        self._apply_breakpoints(breakpoints, src_name, line_offset, user_line_count)
 
-        res, _ = self.gdb.cmd("-exec-run")
+        self._mark_running()
+        res, aux = self.gdb.cmd("-exec-run")
         if res.startswith("^error"):
+            self._mark_stopped()
             self.emit(
                 {
                     "event": "exited",
@@ -508,26 +1047,99 @@ class CppDebugDaemon:
                 }
             )
             return
+        if not self.gdb.mi_async:
+            # Sync MI: -exec-run blocked until the first stop (breakpoint hit or
+            # exit); the record arrived in the aux output.
+            st = _extract_stopped(aux)
+            if st is not None:
+                self._pending_stop = st
 
-        last_action = "continue"
-        auto_finish_budget = 0
+        finish_out_count = 0
+        finish_deadline = 0.0
+        stop_deadline = time.monotonic() + STOP_WAIT_TIMEOUT
 
         while True:
-            stop_line, _ = self.gdb.wait_stopped()
+            # In sync-MI mode an -exec-* command may have captured the *stopped
+            # record in its aux output already.
+            if self._pending_stop is not None:
+                stop_line, self._pending_stop = self._pending_stop, None
+            else:
+                wait_res = self.gdb.wait_stopped(
+                    0.25, abort_check=self._abort_requested, deadline=stop_deadline
+                )
+                if wait_res == "timeout":
+                    # A step/continue was accepted but no *stopped record ever
+                    # arrived (lost stop): surface as an error, not a hang.
+                    self._quiet_kill()
+                    self.emit(
+                        {
+                            "event": "exited",
+                            "returnValue": None,
+                            "stdout": self._read_stdout(),
+                            "error": (
+                                f"Debugger stopped responding: no stop record within "
+                                f"{STOP_WAIT_TIMEOUT:g}s (gdb wedge, likely deep STL code)"
+                            ),
+                        }
+                    )
+                    return
+                if wait_res == "abort":
+                    # start/quit requested while the program ran: clean up quietly.
+                    self._quiet_kill()
+                    return
+                if wait_res == "limit":
+                    # Running-time budget exhausted while the inferior ran on:
+                    # interrupt it and treat the resulting stop as the limit.
+                    self._interrupt_for_limit()
+                    stop_line = self.gdb.wait_stopped(0.25, abort_check=self._abort_requested)
+                    if isinstance(stop_line, str):
+                        self._quiet_kill()
+                        return
+                    self._mark_stopped()
+                    reason, sig = _parse_stop_reason(stop_line)
+                    if reason in ("exited-normally", "exited"):
+                        ret_val, ret_err = self._read_return_value()
+                        self.emit(
+                            {
+                                "event": "exited",
+                                "returnValue": ret_val,
+                                "stdout": self._read_stdout(),
+                                "error": ret_err,
+                            }
+                        )
+                        return
+                    raise _TimeLimitExceeded()
+                stop_line = wait_res
+            self._mark_stopped()
+            # Reset the lost-stop watchdog: we are driving gdb again.
+            stop_deadline = time.monotonic() + STOP_WAIT_TIMEOUT
+
+            if self._limit_exceeded():
+                self._interrupt_for_limit()
+                raise _TimeLimitExceeded()
+
             reason, sig = _parse_stop_reason(stop_line)
 
             if reason in ("exited-normally", "exited"):
+                ret_val, ret_err = self._read_return_value()
                 self.emit(
                     {
                         "event": "exited",
-                        "returnValue": self._read_return_value(),
+                        "returnValue": ret_val,
                         "stdout": self._read_stdout(),
-                        "error": None,
+                        "error": ret_err,
                     }
                 )
                 return
 
-            if reason == "exited-signalled" or reason == "signal-received":
+            if reason in ("exited-signalled", "signal-received"):
+                if sig == "SIGINT":
+                    if self._abort_requested():
+                        self._quiet_kill()
+                        return
+                    if self._limit_exceeded():
+                        self._interrupt_for_limit()
+                        raise _TimeLimitExceeded()
                 self.gdb.kill_inferior()
                 self.emit(
                     {
@@ -539,26 +1151,100 @@ class CppDebugDaemon:
                 )
                 return
 
-            snap = self.gdb.inspect_locals()
-            if not self._is_user_loc(snap, src_name, line_offset, user_line_count):
-                fname = snap.get("file") or ""
-                # If we stepped into a system/STL header, finish back out to user code.
+            # Route on a cheap MI frame-location probe first: lc-locals (gdb
+            # python pretty-printing) can take minutes on deep STL frames in
+            # an emulated guest, so only run it once we know we are in user
+            # code.  The frame must BOTH map into the user's line range AND be
+            # a user function: clang inlines STL constructors into sol.cpp, so
+            # an inlined std::vector ctor stop still reports file=sol.cpp with
+            # a user line — only the mangled/demangled function name tells it
+            # apart ("std::vector<int, ...>::vector(...)" vs "Solution::twoSum").
+            loc = self.gdb.stack_frame_loc()
+            frame_func = loc.get("func") or ""
+            user_func = _is_user_func_name(frame_func)
+            user_loc = user_func and self._is_user_loc(
+                {"file": loc.get("file"), "line": loc.get("line")},
+                src_name,
+                line_offset,
+                user_line_count,
+            )
+            snap: Optional[Dict[str, Any]] = None
+            if user_loc:
+                try:
+                    snap = self.gdb.inspect_locals()
+                except RuntimeError as e:
+                    # lc-locals wedged (deep/inlined STL frame): recover with a
+                    # plain MI locals read; degrade to empty locals rather
+                    # than tearing the session down.
+                    try:
+                        snap = self.gdb.mi_locals_basic(loc)
+                    except Exception:
+                        snap = {
+                            "func": loc.get("func"),
+                            "file": loc.get("file"),
+                            "line": loc.get("line"),
+                            "locals": {},
+                            "note": f"locals unavailable ({e})",
+                        }
+                if "error" in snap:
+                    # lc-locals failed in a user frame: surface and bail out.
+                    self.gdb.kill_inferior()
+                    self.emit(
+                        {
+                            "event": "exited",
+                            "returnValue": None,
+                            "stdout": self._read_stdout(),
+                            "error": f"Frame inspection failed: {snap.get('error')}",
+                        }
+                    )
+                    return
+            if not user_loc:
+                # Stop landed outside user code (STL header, libc, harness
+                # epilogue): finish the current frame out and repeat until we
+                # are back in a user frame or the program exits.  Bounded by
+                # BOTH a unwind count and a wall-clock budget so a frame chain
+                # gdb cannot finish out of becomes an error, not a hang.
+                finish_out_count += 1
+                if finish_out_count == 1:
+                    finish_deadline = time.monotonic() + FINISH_OUT_TIMEOUT
                 if (
-                    last_action in ("stepInto", "stepOver", "stepOut")
-                    and os.path.basename(fname) != src_name
-                    and auto_finish_budget > 0
+                    finish_out_count > MAX_FINISH_OUT
+                    or time.monotonic() > finish_deadline
                 ):
-                    auto_finish_budget -= 1
-                    res, _ = self.gdb.cmd("-exec-finish")
-                    if res.startswith("^error"):
-                        self.gdb.cmd("-exec-continue")
-                    continue
-                # Otherwise we left user code (e.g. returned to main/epilogue): run to exit.
-                last_action = "continue"
-                self.gdb.cmd("-exec-continue")
+                    self.gdb.kill_inferior()
+                    self.emit(
+                        {
+                            "event": "exited",
+                            "returnValue": None,
+                            "stdout": self._read_stdout(),
+                            "error": f"Lost user code after {MAX_FINISH_OUT} frame unwinds",
+                        }
+                    )
+                    return
+                self._mark_running()
+                res, aux = self.gdb.cmd("-exec-finish")
+                if res.startswith("^error"):
+                    self.gdb.cmd("-exec-continue")
+                elif not self.gdb.mi_async:
+                    # Sync MI: -exec-finish blocked until the stop; the record
+                    # is in the aux output and wait_stopped would hang.
+                    st = _extract_stopped(aux)
+                    if st is not None:
+                        self._pending_stop = st
                 continue
 
+            finish_out_count = 0
             user_line = int(snap["line"]) - line_offset
+
+            # Breakpoints changed while the program ran: apply them now.
+            if self._queued_breakpoints is not None:
+                queued = self._queued_breakpoints
+                self._queued_breakpoints = None
+                self._apply_breakpoints(queued, src_name, line_offset, user_line_count)
+
+            # Mark paused BEFORE emitting so a client that reacts instantly to
+            # the stopped event can immediately continue/step/eval.
+            self._paused = True
             self.emit(
                 {
                     "event": "stopped",
@@ -569,103 +1255,198 @@ class CppDebugDaemon:
                 }
             )
 
-            # Wait for next debugger command while paused
+            # Wait for the next debugger command while paused.
             while True:
-                raw = self.proto_in.readline()
-                if not raw:
-                    self.daemon_quitting = True
-                    self.gdb.kill_inferior()
+                action = self._wait_resume()
+                if action is None:
+                    self._quiet_kill()
                     return
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    msg = json.loads(raw)
-                except Exception as e:
-                    self.emit({"event": "error", "message": f"Invalid JSON: {e}"})
-                    continue
+                kind, msg = action
 
-                cmd = msg.get("cmd")
-                if cmd == "continue":
-                    last_action = "continue"
-                    auto_finish_budget = 0
-                    self.gdb.cmd("-exec-continue")
-                    break
-                elif cmd == "setBreakpoints":
-                    bps = msg.get("breakpoints") or []
-                    self.gdb.cmd("-break-delete")
-                    for bp in bps:
-                        if isinstance(bp, int) and 1 <= bp <= user_line_count:
-                            self.gdb.cmd(f"-break-insert {src_name}:{bp + line_offset}")
-                elif cmd == "stepOver":
-                    last_action = "stepOver"
-                    auto_finish_budget = 4
-                    self.gdb.cmd("-exec-next")
-                    break
-                elif cmd == "stepInto":
-                    last_action = "stepInto"
-                    auto_finish_budget = 8
-                    self.gdb.cmd("-exec-step")
-                    break
-                elif cmd == "stepOut":
-                    last_action = "stepOut"
-                    auto_finish_budget = 4
-                    self.gdb.cmd("-exec-finish")
-                    break
-                elif cmd == "eval":
+                if kind == "eval":
                     expr = msg.get("expr", "")
                     ok, val = self.gdb.eval_expr(expr)
                     if ok:
                         self.emit({"event": "evalResult", "result": val})
                     else:
                         self.emit({"event": "evalResult", "error": str(val)})
-                elif cmd == "quit":
-                    self.daemon_quitting = True
-                    self.gdb.kill_inferior()
-                    return
-                elif cmd == "start":
-                    self.pending_start = msg
-                    self.gdb.kill_inferior()
-                    return
-                else:
-                    self.emit({"event": "error", "message": f"Unknown command while paused: {cmd}"})
+                    continue
+
+                if kind == "setBreakpoints":
+                    bps = msg.get("breakpoints") or []
+                    self._apply_breakpoints(bps, src_name, line_offset, user_line_count)
+                    continue
+
+                exec_mi = {
+                    "continue": "-exec-continue",
+                    "stepOver": "-exec-next",
+                    "stepInto": "-exec-step",
+                    "stepOut": "-exec-finish",
+                }.get(kind)
+                if exec_mi is None:
+                    self.emit({"event": "error", "message": f"Unknown command while paused: {kind}"})
+                    continue
+
+                self._mark_running()
+                self._inferior_running = True
+                # gdb async mode can briefly report "thread is running" right
+                # after a stop record; retry a few times before failing.
+                for attempt in range(4):
+                    res, aux = self.gdb.cmd(exec_mi, timeout=STOP_WAIT_TIMEOUT)
+                    if not (
+                        res.startswith("^error")
+                        and "thread is running" in res
+                    ):
+                        break
+                    time.sleep(0.3)
+                if res.startswith("^error"):
+                    self._mark_stopped()
+                    self._inferior_running = False
+                    self.emit(
+                        {
+                            "event": "error",
+                            "message": f"{kind} failed: {res}",
+                        }
+                    )
+                    continue
+                if not self.gdb.mi_async:
+                    # Sync MI: the command blocked until the stop; the record
+                    # is in the aux output and wait_stopped would hang.
+                    st = _extract_stopped(aux)
+                    if st is not None:
+                        self._pending_stop = st
+                    else:
+                        # No stop record (e.g. program exited without one in
+                        # some sync flows): fall back to waiting.
+                        pass
+                break  # resume the stop-wait loop
+
+    # -- stdin serving ------------------------------------------------------------
+
+    def _dispatch_active(self, msg: Dict[str, Any]) -> None:
+        """Handle a stdin command while a session is active on the worker thread."""
+        cmd = msg.get("cmd")
+        if cmd == "quit":
+            self.daemon_quitting = True
+            self._request_abort()
+            return
+        if cmd == "start":
+            self.pending_start = msg
+            self._request_abort()
+            return
+        if cmd == "eval":
+            if self._paused:
+                self._resume_queue.put(("eval", msg))
+            else:
+                self.emit({"event": "evalResult", "error": "Program is running; pause before evaluating."})
+            return
+        if cmd == "setBreakpoints":
+            bps = msg.get("breakpoints") or []
+            if self._paused:
+                self._resume_queue.put(("setBreakpoints", msg))
+            else:
+                # Compiling or running: apply at the next stop.
+                self._queued_breakpoints = bps
+            return
+        if cmd in ("continue", "stepOver", "stepInto", "stepOut"):
+            if self._paused:
+                self._resume_queue.put((cmd, msg))
+            else:
+                self.emit({"event": "error", "message": f"Cannot {cmd} while the program is running."})
+            return
+        self.emit({"event": "error", "message": f"Unknown command while session active: {cmd}"})
+
+    def _request_abort(self) -> None:
+        self._abort_event.set()
+        # Kill an in-flight compile (worker is blocked in p1.communicate()).
+        with self._compile_proc_lock:
+            proc = self._compile_proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        # In sync-MI mode the worker may be blocked inside a GDB command while
+        # the inferior runs; SIGINT makes GDB stop it so the abort is noticed.
+        # (A paused worker polls _abort_requested every 0.2 s.)
+        if not self.gdb.mi_async and self._inferior_running:
+            try:
+                os.kill(self.gdb.proc.pid, signal.SIGINT)
+            except OSError:
+                pass
 
     def serve(self) -> None:
         self.emit({"event": "ready"})
         while not self.daemon_quitting:
             if self.pending_start is not None:
+                if self._run_thread is not None:
+                    self._run_thread.join(timeout=30)
+                    self._run_thread = None
+                if self.daemon_quitting:
+                    break
                 msg = self.pending_start
                 self.pending_start = None
-            else:
-                raw = self.proto_in.readline()
-                if not raw:
-                    break
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    msg = json.loads(raw)
-                except Exception as e:
-                    self.emit({"event": "error", "message": f"Invalid JSON: {e}"})
-                    continue
+                self._begin_session(msg)
+                continue
+
+            raw = self.proto_in.readline()
+            if not raw:
+                # stdin closed: abort any active session and exit.
+                if self._run_thread is not None and self._run_thread.is_alive():
+                    self._request_abort()
+                    self._run_thread.join(timeout=15)
+                break
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                msg = json.loads(raw)
+            except Exception as e:
+                self.emit({"event": "error", "message": f"Invalid JSON: {e}"})
+                continue
 
             cmd = msg.get("cmd")
+            if self._run_thread is not None and self._run_thread.is_alive():
+                self._dispatch_active(msg)
+                if cmd in ("quit", "start"):
+                    # Wait for the worker to release GDB before continuing.
+                    self._run_thread.join(timeout=KILL_TIMEOUT + 20)
+                    if self._run_thread.is_alive():
+                        # Worker did not unwind in time; GDB state is uncertain.
+                        # Kill the whole GDB process so the next start is clean.
+                        try:
+                            self.gdb.proc.kill()
+                        except Exception:
+                            pass
+                    self._run_thread = None
+                continue
+
             if cmd == "start":
-                try:
-                    self.run_session(msg)
-                except Exception as e:
-                    self.emit(
-                        {
-                            "event": "exited",
-                            "returnValue": None,
-                            "stdout": self._read_stdout(),
-                            "error": f"{type(e).__name__}: {e}",
-                        }
-                    )
+                self._begin_session(msg)
             elif cmd == "quit":
                 break
             else:
                 self.emit({"event": "error", "message": f"Unknown command: {cmd}"})
+
+        # Ensure the worker is gone before tearing down GDB.
+        if self._run_thread is not None:
+            self._request_abort()
+            self._run_thread.join(timeout=15)
+
+    def _begin_session(self, msg: Dict[str, Any]) -> None:
+        self._abort_event.clear()
+        self._queued_breakpoints = None
+        self._pending_stop = None
+        # Drain any stale resume commands from a previous session.
+        while True:
+            try:
+                self._resume_queue.get_nowait()
+            except queue.Empty:
+                break
+        self._run_thread = threading.Thread(
+            target=self._run_session, args=(msg,), daemon=True
+        )
+        self._run_thread.start()
 
     def close(self) -> None:
         self.gdb.close()
