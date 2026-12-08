@@ -80,6 +80,48 @@ def _summarize(val, depth=0):
         if tname == "String" or tname.endswith(".String"):
             return _decode_swift_string(val)
 
+        # Swift generic stdlib containers in DWARF appear as wrapper structs containing a
+        # single mangled field like `$sSaySiGD` (Array<Int>), `$sSaySSGD` (Array<String>),
+        # or `$sSDy...GD` (Dictionary<K, V>).
+        mangled = ""
+        if len(fields) == 1 and fields[0].type is not None:
+            mangled = str(fields[0].type.strip_typedefs().unqualified()).removeprefix("struct ").strip()
+        if not mangled:
+            mangled = tname
+
+        if val.address is not None and (mangled.startswith("$sSay") or mangled.startswith("Array<") or mangled.startswith("Swift.Array<")):
+            addr = int(val.address)
+            storage = _read_u64(addr)
+            if storage != 0:
+                count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
+                if 0 <= count <= 4096:
+                    if mangled == "$sSaySiGD" or "<Int>" in mangled or "<Swift.Int>" in mangled:
+                        n = min(count, MAX_ITEMS)
+                        raw = _read_bytes(storage + 32, n * 8)
+                        arr = list(struct.unpack(f"<{n}q", raw))
+                        if count > MAX_ITEMS:
+                            arr.append("...")
+                        return arr
+                    if mangled == "$sSaySdGD" or "<Double>" in mangled:
+                        n = min(count, MAX_ITEMS)
+                        raw = _read_bytes(storage + 32, n * 8)
+                        arr = list(struct.unpack(f"<{n}d", raw))
+                        if count > MAX_ITEMS:
+                            arr.append("...")
+                        return arr
+                    return f"<Array count={count}>"
+            return []
+
+        if val.address is not None and (mangled.startswith("$sSDy") or mangled.startswith("Dictionary<")):
+            addr = int(val.address)
+            storage = _read_u64(addr)
+            if storage != 0:
+                # Swift _DictionaryStorage header: isa(8) + refcount(8) + count(8) + capacity(8)
+                count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
+                if 0 <= count <= 4096:
+                    return f"<Dictionary count={count}>"
+            return {}
+
         if len(fields) == 0 and val.address is not None:
             addr = int(val.address)
             sz = t.sizeof
@@ -89,19 +131,6 @@ def _summarize(val, depth=0):
                 return _read_bytes(addr, 1)[0] != 0
             if tname in ("Double", "Swift.Double") and sz == 8:
                 return struct.unpack("<d", _read_bytes(addr, 8))[0]
-            if tname.startswith("Array<") or tname.startswith("Swift.Array<"):
-                # Swift Array<T> is a single pointer to ContiguousArrayStorage (isa(8) + refcount(8) + count(8) + cap(8) + elements...)
-                storage = _read_u64(addr)
-                if storage != 0:
-                    count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
-                    if 0 <= count <= 1024 and ("<Int>" in tname or "<Swift.Int>" in tname):
-                        n = min(count, MAX_ITEMS)
-                        raw = _read_bytes(storage + 32, n * 8)
-                        arr = list(struct.unpack(f"<{n}q", raw))
-                        if count > MAX_ITEMS:
-                            arr.append("...")
-                        return arr
-                    return f"<Array count={count}>"
             return f"<{tname}>"
 
         # Generic struct/class fallback: inspect named fields
