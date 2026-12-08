@@ -221,7 +221,7 @@ public class LcKotlinDaemon {
     }
 
     @SuppressWarnings("unchecked")
-    public static void step(int line, String func, Map<String, Object> locals) {
+    public static void step(int line, String func, Object... kv) {
         steps++;
         if ((steps & 0x3FF) == 0 && timeLimitMs > 0 && (System.currentTimeMillis() - startMs > timeLimitMs)) {
             throw new TimeLimit();
@@ -232,9 +232,13 @@ public class LcKotlinDaemon {
             || ("stepOut".equals(mode) && depth < targetDepth);
         if (!pause) return;
 
+        Map<String, Object> locals = new LinkedHashMap<>();
         Map<String, Object> summ = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> e : locals.entrySet()) {
-            summ.put(e.getKey(), summarize(e.getValue(), 0));
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            String k = String.valueOf(kv[i]);
+            Object v = kv[i + 1];
+            locals.put(k, v);
+            summ.put(k, summarize(v, 0));
         }
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("event", "stopped");
@@ -339,13 +343,11 @@ public class LcKotlinDaemon {
                     List<String> vars = new ArrayList<>();
                     Set<String> seen = new HashSet<>();
                     for (List<String> sc : scopes) for (String v : sc) if (seen.add(v)) vars.add(v);
-                    StringBuilder mapExpr = new StringBuilder("linkedMapOf<String, Any?>(");
-                    for (int vi = 0; vi < vars.size(); vi++) {
-                        if (vi > 0) mapExpr.append(", ");
-                        mapExpr.append('"').append(vars.get(vi)).append("\" to ").append(vars.get(vi));
+                    out.append("LcKotlinDaemon.step(").append(lineNo).append(", \"").append(curFunc).append('"');
+                    for (String v : vars) {
+                        out.append(", \"").append(v).append("\", ").append(v);
                     }
-                    mapExpr.append(')');
-                    out.append("LcKotlinDaemon.step(").append(lineNo).append(", \"").append(curFunc).append("\", ").append(mapExpr).append("); ");
+                    out.append("); ");
                 }
 
                 // Track braces & scopes
