@@ -108,18 +108,31 @@ const TARGETS = {
     memoryMiB: 512,
     daemonCmd: "java -Xmx384m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/kotlin:/opt/lc-debug/kotlin/* LcKotlinDaemon",
     wasi: false,
-    // Pre-warm K2JVMCompiler in RAM before snapshot (cuts compile from ~133 s cold to ~29 s warm).
-    warmup: {
-      cmd: "start",
-      metaData: {
-        name: "warmup",
-        params: [{ name: "x", type: "integer" }],
-        return: { type: "integer" },
+    // Pre-warm K2JVMCompiler + pinned KotlinCoreEnvironment in RAM before snapshot (2 runs: ~133 s cold -> ~16 s warm).
+    warmup: [
+      {
+        cmd: "start",
+        metaData: {
+          name: "warmup",
+          params: [{ name: "x", type: "integer" }],
+          return: { type: "integer" },
+        },
+        code: "class Solution {\n  fun warmup(x: Int): Int {\n    return x + 1\n  }\n}\n",
+        testCase: "1",
+        breakpoints: [],
       },
-      code: "class Solution {\n  fun warmup(x: Int): Int {\n    return x + 1\n  }\n}\n",
-      testCase: "1",
-      breakpoints: [],
-    },
+      {
+        cmd: "start",
+        metaData: {
+          name: "warmup2",
+          params: [{ name: "nums", type: "integer[]" }],
+          return: { type: "integer[]" },
+        },
+        code: "class Solution {\n  fun warmup2(nums: IntArray): IntArray {\n    val m = HashMap<Int, Int>()\n    m[nums[0]] = 0\n    return intArrayOf(m[nums[0]]!!)\n  }\n}\n",
+        testCase: "[1]",
+        breakpoints: [],
+      },
+    ],
   },
   dart: {
     distro: path.join(ASSETS, "lang-dart.erofs"),

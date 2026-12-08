@@ -421,13 +421,43 @@ public class LcKotlinDaemon {
 
     static Method compilerExec;
     static Object compilerInst;
-    static String daemonClasspath;
+    static String compileClasspath;
+    static Object pinnedEnv; // keeps KotlinCoreEnvironment.ourProjectCount >= 1 so VFS/JAR/JRT caches persist
 
     static void initCompiler() throws Exception {
+        // Pin KotlinCoreEnvironment alive across K2JVMCompiler.exec() calls so IntelliJ VFS,
+        // JAR indexes, and JDK jrt:// caches are never torn down between runs.
+        try {
+            Class<?> dispCls = Class.forName("com.intellij.openapi.util.Disposer");
+            Object pinnedDisp = dispCls.getMethod("newDisposable", String.class).invoke(null, "lc-kotlin-pinned");
+            Class<?> cfgCls = Class.forName("org.jetbrains.kotlin.config.CompilerConfiguration");
+            Object cfg = cfgCls.getDeclaredConstructor().newInstance();
+            Class<?> ecfCls = Class.forName("org.jetbrains.kotlin.cli.jvm.compiler.EnvironmentConfigFiles");
+            Object jvmCfg = ecfCls.getField("JVM_CONFIG_FILES").get(null);
+            Class<?> envCls = Class.forName("org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment");
+            pinnedEnv = envCls.getMethod("createForProduction",
+                Class.forName("com.intellij.openapi.Disposable"), cfgCls, ecfCls)
+                .invoke(null, pinnedDisp, cfg, jvmCfg);
+        } catch (Throwable ignored) {
+            // Fall back gracefully if internal API changes.
+        }
+
         Class<?> cls = Class.forName("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler");
         compilerInst = cls.getDeclaredConstructor().newInstance();
         compilerExec = cls.getMethod("exec", PrintStream.class, String[].class);
-        daemonClasspath = System.getProperty("java.class.path");
+
+        // Only pass runtime jars (~1.8 MB) to user compilation, NOT kotlin-compiler.jar (~50 MB)!
+        List<String> cpParts = new ArrayList<>();
+        String fullCp = System.getProperty("java.class.path", "");
+        for (String entry : fullCp.split(File.pathSeparator)) {
+            if (entry.isEmpty()) continue;
+            String base = Path.of(entry).getFileName().toString();
+            if (base.startsWith("kotlin-compiler") || base.startsWith("trove4j") || base.startsWith("kotlinx-coroutines")) {
+                continue;
+            }
+            cpParts.add(entry);
+        }
+        compileClasspath = cpParts.isEmpty() ? fullCp : String.join(File.pathSeparator, cpParts);
     }
 
     @SuppressWarnings("unchecked")
@@ -474,10 +504,14 @@ public class LcKotlinDaemon {
             ByteArrayOutputStream compErr = new ByteArrayOutputStream();
             String[] kargs = new String[] {
                 ktFile.toString(),
-                "-cp", daemonClasspath,
+                "-cp", compileClasspath,
                 "-d", outDir.toString(),
                 "-no-stdlib",
-                "-jvm-target", "21"
+                "-no-reflect",
+                "-jvm-target", "21",
+                "-Xno-call-assertions",
+                "-Xno-param-assertions",
+                "-Xno-receiver-assertions"
             };
             Object exitCode = compilerExec.invoke(compilerInst, new PrintStream(compErr, true, StandardCharsets.UTF_8), (Object) kargs);
             if (!"OK".equals(String.valueOf(exitCode))) {
