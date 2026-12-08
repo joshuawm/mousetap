@@ -119,7 +119,7 @@ for image in base-thin.erofs lang-java.erofs lang-cpp.erofs lang-rust.erofs lang
 done
 
 rm -f "$VENDOR/unkernel"/snap-*.kwsnap.gz "$VENDOR/unkernel"/snap-*.kwsnap.dr
-for snap in snap-python.kwsnap.dr snap-java.kwsnap.dr snap-cpp.kwsnap.dr snap-rust.kwsnap.dr snap-php.kwsnap.dr snap-ruby.kwsnap.dr snap-csharp.kwsnap.dr snap-kotlin.kwsnap.dr snap-dart.kwsnap.dr snap-swift.kwsnap.dr llvm.wasm.dr rustc.wasm.dr wasi-manifest.json; do
+for snap in snap-python.kwsnap.dr snap-java.kwsnap.dr snap-cpp.kwsnap.dr snap-rust.kwsnap.dr snap-php.kwsnap.dr snap-ruby.kwsnap.dr snap-csharp.kwsnap.dr snap-kotlin.kwsnap.dr snap-dart.kwsnap.dr snap-swift.kwsnap.dr llvm.wasm.dr rustc.wasm.dr swift-frontend.wasm.dr wasi-manifest.json; do
   if [[ -f "$ROOT/assets/$snap" ]]; then
     echo "==> Copying $snap into the extension"
     cp "$ROOT/assets/$snap" "$VENDOR/unkernel/$snap"

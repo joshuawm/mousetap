@@ -135,6 +135,59 @@ def _decode_swift_dict(storage, mangled):
     return out
 
 
+def _decode_swift_tree_node(ptr, max_nodes=64):
+    if ptr == 0:
+        return None
+    root_val = struct.unpack("<q", _read_bytes(ptr + 16, 8))[0]
+    out = []
+    q = [ptr]
+    seen = set()
+    count = 0
+    while q and count < max_nodes:
+        cur = q.pop(0)
+        if cur == 0:
+            out.append(None)
+        elif cur in seen:
+            out.append("<cycle>")
+        else:
+            seen.add(cur)
+            try:
+                v, left, right = struct.unpack("<qQQ", _read_bytes(cur + 16, 24))
+                out.append(v)
+                count += 1
+                q.append(left)
+                q.append(right)
+            except Exception:
+                out.append("<invalid>")
+    while out and out[-1] is None:
+        out.pop()
+    return {"$type": "TreeNode", "val": root_val, "tree": out}
+
+
+def _decode_swift_list_node(ptr, max_nodes=64):
+    if ptr == 0:
+        return None
+    head_val = struct.unpack("<q", _read_bytes(ptr + 16, 8))[0]
+    out = []
+    seen = set()
+    cur = ptr
+    while cur != 0 and len(out) < max_nodes:
+        if cur in seen:
+            out.append("<cycle>")
+            break
+        seen.add(cur)
+        try:
+            v, nxt = struct.unpack("<qQ", _read_bytes(cur + 16, 16))
+            out.append(v)
+            cur = nxt
+        except Exception:
+            out.append("<invalid>")
+            break
+    if cur != 0 and len(out) >= max_nodes:
+        out.append("...")
+    return {"$type": "ListNode", "val": head_val, "list": out}
+
+
 def _summarize(val, depth=0):
     if depth >= MAX_DEPTH:
         return str(val)[:120]
@@ -164,6 +217,16 @@ def _summarize(val, depth=0):
             mangled = str(fields[0].type.strip_typedefs().unqualified()).removeprefix("struct ").strip()
         if not mangled:
             mangled = tname
+
+        if val.address is not None and (
+            tname in ("TreeNode", "LcHarness.TreeNode") or "8TreeNodeC" in mangled
+        ):
+            return _decode_swift_tree_node(_read_u64(int(val.address)))
+
+        if val.address is not None and (
+            tname in ("ListNode", "LcHarness.ListNode") or "8ListNodeC" in mangled
+        ):
+            return _decode_swift_list_node(_read_u64(int(val.address)))
 
         if val.address is not None and (mangled.startswith("$sSay") or mangled.startswith("Array<") or mangled.startswith("Swift.Array<")):
             addr = int(val.address)

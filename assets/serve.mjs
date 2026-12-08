@@ -101,6 +101,10 @@ const FILES = {
     path: path.join(ROOT, "rustc.wasm.dr"),
     mime: "application/octet-stream",
   },
+  "/swift-frontend.wasm.dr": {
+    path: path.join(ROOT, "swift-frontend.wasm.dr"),
+    mime: "application/octet-stream",
+  },
   "/wasi-manifest.json": {
     path: path.join(ROOT, "wasi-manifest.json"),
     mime: "application/json",

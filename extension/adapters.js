@@ -176,6 +176,7 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   swiftSnapshotUrl: "./vendor/unkernel/snap-swift.kwsnap.dr",
   llvmWasmUrl: "./vendor/unkernel/llvm.wasm.dr",
   rustcWasmUrl: "./vendor/unkernel/rustc.wasm.dr",
+  swiftFrontendWasmUrl: "./vendor/unkernel/swift-frontend.wasm.dr",
   wasiManifestUrl: "./vendor/unkernel/wasi-manifest.json",
   goWasmUrl: new URL("./vendor/go/go_dbg.wasm", import.meta.url).href,
   wispUrl: "", // optional Wisp WebSocket proxy for guest networking
@@ -439,21 +440,28 @@ export class UnkernelAdapter extends DebugAdapter {
     };
     const snapshotUrl = snapshotMap[this.#language] ?? this.#config.pythonSnapshotUrl;
 
-    const needsWasi = this.#language === "cpp" || this.#language === "c" || this.#language === "rust";
+    const needsWasi =
+      this.#language === "cpp" ||
+      this.#language === "c" ||
+      this.#language === "rust" ||
+      this.#language === "swift";
     const wantsRust = this.#language === "rust";
+    const wantsSwift = this.#language === "swift";
 
     const manifest = needsWasi ? await loadWasiManifest(this.#config.wasiManifestUrl) : null;
     const llvmSha = manifest?.["llvm.wasm.dr"]?.sha256 || null;
     const rustcSha = manifest?.["rustc.wasm.dr"]?.sha256 || null;
+    const swiftSha = manifest?.["swift-frontend.wasm.dr"]?.sha256 || null;
 
-    let compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc;
+    let compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc, hostSwiftFrontend;
     try {
-      [compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc] = await Promise.all([
+      [compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc, hostSwiftFrontend] = await Promise.all([
         kernelUrl ? loadCompiledKernel(kernelUrl) : Promise.resolve(null),
         this.#prepareDistroAsset(sdk, effectiveDistro),
         this.#loadSnapshot(sdk, snapshotUrl),
         needsWasi ? loadCompiledWasiModule(sdk, this.#config.llvmWasmUrl, llvmSha) : Promise.resolve(null),
         wantsRust ? loadCompiledWasiModule(sdk, this.#config.rustcWasmUrl, rustcSha) : Promise.resolve(null),
+        wantsSwift ? loadCompiledWasiModule(sdk, this.#config.swiftFrontendWasmUrl, swiftSha) : Promise.resolve(null),
       ]);
     } catch (err) {
       const msg = err?.message || String(err);
@@ -462,7 +470,7 @@ export class UnkernelAdapter extends DebugAdapter {
     }
 
     const wasiOpts =
-      hostLlvm || hostRustc
+      hostLlvm || hostRustc || hostSwiftFrontend
         ? {
             // Only substitute the 8-byte \0asm stubs installed in the slim EROFS
             // images; real user WASI binaries of other sizes pass through untouched.
@@ -475,12 +483,15 @@ export class UnkernelAdapter extends DebugAdapter {
               if (hostRustc && base.includes("rustc")) {
                 return hostRustc;
               }
+              if (hostSwiftFrontend && base.includes("swift-frontend")) {
+                return hostSwiftFrontend;
+              }
               return null;
             },
           }
         : undefined;
 
-    const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512, swift: 512 };
+    const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512, swift: 256 };
     const guestMemoryMiB = memMap[this.#language] || 256;
     const kernelOpts = {
       distro: preparedDistro,
@@ -537,6 +548,20 @@ export class UnkernelAdapter extends DebugAdapter {
                 "printf 'fn main(){}\\n' > /tmp/lc_pw.rs && /opt/lc-debug/rustc-wasi /tmp/lc_pw.rs -o /tmp/lc_pw && rm -f /tmp/lc_pw.rs /tmp/lc_pw",
               ],
               { timeout: 20000 }
+            )
+            .catch(() => {});
+        }
+        if (wantsSwift && this.#wasiServer && this.#vm) {
+          // Pre-warm swift-frontend.wasm + ld.lld WASI workers and guest
+          // Swift module cache in the background while the user reads.
+          void this.#vm
+            .exec(
+              "sh",
+              [
+                "-c",
+                "printf 'print(1)\\n' > /tmp/lc_pw.swift && /opt/lc-debug/swiftc-wasi /tmp/lc_pw.swift -o /tmp/lc_pw && rm -f /tmp/lc_pw.swift /tmp/lc_pw",
+              ],
+              { timeout: 30000 }
             )
             .catch(() => {});
         }

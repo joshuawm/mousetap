@@ -167,9 +167,9 @@ const TARGETS = {
   },
   swift: {
     distro: path.join(ASSETS, "lang-swift.erofs"),
-    memoryMiB: 512,
+    memoryMiB: 256,
     daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang swift",
-    wasi: false,
+    wasi: true,
     warmup: null,
   },
 };

@@ -984,6 +984,40 @@ class CppDebugDaemon:
 
     # -- Swift compilation --------------------------------------------------
 
+    def _swift_compile_cmd(self) -> Optional[str]:
+        """The guest-side Swift driver: LC_SWIFTC, WASI swiftc-wasi, or native swiftc."""
+        env_cmd = (os.environ.get("LC_SWIFTC") or "").strip()
+        if env_cmd:
+            return env_cmd
+        for path in ("/opt/lc-debug/swiftc-wasi", "/usr/local/bin/swiftc-wasi"):
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        swiftc = shutil.which("swiftc")
+        if swiftc:
+            return swiftc
+        if os.path.isfile("/usr/libexec/swift/bin/swiftc"):
+            return "/usr/libexec/swift/bin/swiftc"
+        return None
+
+    @staticmethod
+    def _remap_swift_diagnostics(
+        raw: str, src_path: str, line_offset: int, user_line_count: int
+    ) -> str:
+        src_name = os.path.basename(src_path)
+        pat = re.compile(
+            rf"(?:{re.escape(src_path)}|(?:[^\s:]*[\\/])?{re.escape(src_name)}):(\d+)(:\d+)?"
+        )
+
+        def _repl(m: re.Match) -> str:
+            fline = int(m.group(1))
+            col = m.group(2) or ""
+            uline = fline - line_offset
+            if 1 <= uline <= user_line_count:
+                return f"sol.swift:{uline}{col}"
+            return f"[harness]:{fline}{col}"
+
+        return pat.sub(_repl, raw).replace(src_path, "sol.swift")
+
     def _compile_source_swift(
         self, meta: Dict[str, Any], code: str, test_case: Any
     ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
@@ -1009,19 +1043,25 @@ class CppDebugDaemon:
         with open(src_path, "w", encoding="utf-8") as f:
             f.write(source)
 
-        swiftc = shutil.which("swiftc") or "/usr/libexec/swift/bin/swiftc"
-        cmd = [swiftc, "-g", "-Onone", "-use-ld=bfd"]
-        harness_dir = None
-        for _d in ("/opt/lc-debug/swift", "/tmp"):
-            if os.path.isfile(os.path.join(_d, "LcHarness.swiftmodule")) and os.path.isfile(
-                os.path.join(_d, "LcHarness.o")
-            ):
-                harness_dir = _d
-                break
-        if harness_dir is not None:
-            cmd.extend(["-I", harness_dir, src_path, os.path.join(harness_dir, "LcHarness.o"), "-o", bin_path])
+        swiftc = self._swift_compile_cmd()
+        if not swiftc:
+            return None, None, 0, 0, "No Swift compiler (swiftc-wasi or swiftc) found"
+
+        if os.path.basename(swiftc) == "swiftc-wasi":
+            cmd = [swiftc, src_path, "-o", bin_path]
         else:
-            cmd.extend([src_path, "-o", bin_path])
+            cmd = [swiftc, "-g", "-Onone", "-use-ld=bfd"]
+            harness_dir = None
+            for _d in ("/opt/lc-debug/swift", "/tmp"):
+                if os.path.isfile(os.path.join(_d, "LcHarness.swiftmodule")) and os.path.isfile(
+                    os.path.join(_d, "LcHarness.o")
+                ):
+                    harness_dir = _d
+                    break
+            if harness_dir is not None:
+                cmd.extend(["-I", harness_dir, src_path, os.path.join(harness_dir, "LcHarness.o"), "-o", bin_path])
+            else:
+                cmd.extend([src_path, "-o", bin_path])
         try:
             p1 = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
@@ -1042,7 +1082,7 @@ class CppDebugDaemon:
             return None, None, 0, 0, None
         if p1.returncode != 0 or not os.path.isfile(bin_path):
             err_msg = (c_err or c_out or "Compilation failed").strip()
-            err_msg = err_msg.replace(src_path, "sol.swift")
+            err_msg = self._remap_swift_diagnostics(err_msg, src_path, line_offset, user_line_count)
             m_line = re.search(r"sol\.swift:(\d+):", err_msg)
             return None, None, 0, 0, {
                 "error": f"CompileError:\n{err_msg}",
