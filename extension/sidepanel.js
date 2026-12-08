@@ -878,7 +878,7 @@ async function syncFromLeetCode() {
       slug: res.slug,
       metaData: res.metaData,
       code: res.code,
-      language: ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust", "php", "ruby", "csharp", "kotlin", "dart"].includes(res.language)
+      language: ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust", "php", "ruby", "csharp", "kotlin", "dart", "swift"].includes(res.language)
         ? res.language
         : "python",
       testCase: res.testCase,

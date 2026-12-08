@@ -72,6 +72,16 @@ if LANGUAGE == "rust":
             sys.path.insert(0, _p)
             break
     import harness_rust as _harness_lang
+elif LANGUAGE == "swift":
+    for _p in (
+        os.path.join(os.path.dirname(SCRIPT_DIR), "swift"),
+        "/opt/lc-debug/swift",
+        "/opt/lc-debug",
+    ):
+        if os.path.isfile(os.path.join(_p, "harness_swift.py")) and _p not in sys.path:
+            sys.path.insert(0, _p)
+            break
+    import harness_swift as _harness_lang
 else:
     import harness_cpp as _harness_cpp
     try:
@@ -106,6 +116,24 @@ if LANGUAGE == "rust":
     if not GDB_INIT_SCRIPT:
         # Shipped image default; gdb reports a clear error if it is missing.
         GDB_INIT_SCRIPT = "/opt/lc-debug/rust_inspect.py"
+elif LANGUAGE == "swift":
+    from harness_swift import generate_harness as _swift_generate
+    from harness_swift import parse_test_case_lines as _swift_parse_lines
+
+    generate_harness = _swift_generate
+    parse_test_case_lines = _swift_parse_lines
+    GDB_INIT_SCRIPT = ""
+    for _p in (
+        os.path.join(os.path.dirname(SCRIPT_DIR), "swift", "swift_inspect.py"),
+        os.path.join(SCRIPT_DIR, "swift_inspect.py"),
+        "/opt/lc-debug/swift/swift_inspect.py",
+        "/opt/lc-debug/swift_inspect.py",
+    ):
+        if os.path.isfile(_p):
+            GDB_INIT_SCRIPT = _p
+            break
+    if not GDB_INIT_SCRIPT:
+        GDB_INIT_SCRIPT = "/opt/lc-debug/swift/swift_inspect.py"
 else:
     GDB_INIT_SCRIPT = os.path.join(SCRIPT_DIR, "stl_inspect.py")
 
@@ -552,6 +580,10 @@ class GdbMiSession:
                 # The harness runtime module (mod _lc in the generated file).
                 "skip -gfi *sol_*.rs",
             )
+        elif LANGUAGE == "swift":
+            skip_cmds = (
+                "skip -rfu ^\\$s.*_lc",
+            )
         else:
             skip_cmds = (
                 "skip -gfi /usr/include/*",
@@ -944,9 +976,81 @@ class CppDebugDaemon:
     ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
         if LANGUAGE == "rust":
             return self._compile_source_rust(meta, code, test_case)
+        if LANGUAGE == "swift":
+            return self._compile_source_swift(meta, code, test_case)
         if LANGUAGE == "c":
             return self._compile_source_c(meta, code, test_case)
         return self._compile_source_cpp(meta, code, test_case)
+
+    # -- Swift compilation --------------------------------------------------
+
+    def _compile_source_swift(
+        self, meta: Dict[str, Any], code: str, test_case: Any
+    ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
+        try:
+            gen = generate_harness(meta, code, test_case)
+        except ValueError as e:
+            return None, None, 0, 0, f"Unsupported problem: {e}"
+        source = gen["source"]
+        line_offset = gen["line_offset"]
+        user_line_count = gen["user_line_count"]
+
+        cache_key = hashlib.sha256(
+            ("swift\0" + json.dumps(meta, sort_keys=True) + "\0" + code).encode("utf-8")
+        ).hexdigest()[:16]
+        if cache_key in self.bin_cache:
+            bin_path, src_name, lo, ulc = self.bin_cache[cache_key]
+            if os.path.isfile(bin_path):
+                return bin_path, src_name, lo, ulc, None
+
+        src_name = f"sol_{cache_key}.swift"
+        src_path = os.path.join(self.work_dir, src_name)
+        bin_path = os.path.join(self.work_dir, f"sol_{cache_key}")
+        with open(src_path, "w", encoding="utf-8") as f:
+            f.write(source)
+
+        swiftc = shutil.which("swiftc") or "/usr/libexec/swift/bin/swiftc"
+        cmd = [swiftc, "-g", "-Onone", "-use-ld=bfd"]
+        harness_dir = None
+        for _d in ("/opt/lc-debug/swift", "/tmp"):
+            if os.path.isfile(os.path.join(_d, "LcHarness.swiftmodule")) and os.path.isfile(
+                os.path.join(_d, "LcHarness.o")
+            ):
+                harness_dir = _d
+                break
+        if harness_dir is not None:
+            cmd.extend(["-I", harness_dir, src_path, os.path.join(harness_dir, "LcHarness.o"), "-o", bin_path])
+        else:
+            cmd.extend([src_path, "-o", bin_path])
+        try:
+            p1 = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            )
+            with self._compile_proc_lock:
+                self._compile_proc = p1
+            try:
+                c_out, c_err = p1.communicate(timeout=COMPILE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                p1.kill()
+                c_out, c_err = p1.communicate()
+                return None, None, 0, 0, f"CompileError:\nswiftc timed out after {COMPILE_TIMEOUT:g}s"
+        finally:
+            with self._compile_proc_lock:
+                self._compile_proc = None
+
+        if self._abort_requested():
+            return None, None, 0, 0, None
+        if p1.returncode != 0 or not os.path.isfile(bin_path):
+            err_msg = (c_err or c_out or "Compilation failed").strip()
+            err_msg = err_msg.replace(src_path, "sol.swift")
+            m_line = re.search(r"sol\.swift:(\d+):", err_msg)
+            return None, None, 0, 0, {
+                "error": f"CompileError:\n{err_msg}",
+                "line": int(m_line.group(1)) if m_line else None,
+            }
+
+        self.bin_cache[cache_key] = (bin_path, src_name, line_offset, user_line_count)
+        return bin_path, src_name, line_offset, user_line_count, None
 
     # -- Rust compilation ---------------------------------------------------
 
@@ -1458,7 +1562,7 @@ class CppDebugDaemon:
     def _run_session_inner(self, req: Dict[str, Any]) -> None:
         global LANGUAGE, PREAMBLE, generate_harness, parse_test_case_lines
         req_lang = (req.get("language") or "").strip().lower()
-        if LANGUAGE != "rust" and req_lang in ("c", "cpp"):
+        if LANGUAGE not in ("rust", "swift") and req_lang in ("c", "cpp"):
             LANGUAGE = req_lang
             if LANGUAGE == "c" and _harness_c is not None:
                 PREAMBLE = _harness_c.PREAMBLE
@@ -1731,6 +1835,8 @@ class CppDebugDaemon:
             frame_func = loc.get("func") or ""
             if LANGUAGE == "rust":
                 user_func = _is_user_func_name_rust(frame_func)
+            elif LANGUAGE == "swift":
+                user_func = bool(frame_func) and ("_lc" not in frame_func) and (not frame_func.startswith("swift_")) and (not frame_func.startswith("$ss"))
             else:
                 user_func = _is_user_func_name(frame_func)
             user_loc = user_func and self._is_user_loc(

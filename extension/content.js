@@ -42,6 +42,7 @@
     if (s === "kotlin") return "kotlin";
     if (s === "dart") return "dart";
     if (s === "swift") return "swift";
+    if (s === "swift") return "swift";
     return s;
   }
 
@@ -108,7 +109,7 @@
   }
 
   // Languages the side panel can select (sidepanel.html lang-select).
-  const KNOWN_LANGS = ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust", "php", "ruby", "csharp", "kotlin", "dart"];
+  const KNOWN_LANGS = ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust", "php", "ruby", "csharp", "kotlin", "dart", "swift"];
 
   function extractLanguageFromDom() {
     const selectors = [

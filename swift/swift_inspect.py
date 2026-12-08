@@ -3,10 +3,10 @@
 
 Mirrors cpp-clang/stl_inspect.py and rust/rust_inspect.py: provides gdb commands
 `lc-locals` and `lc-eval` that emit JSON summaries for Swift 6 DWARF variables:
-  - Scalars (Int, Double, Bool) via Swift struct `_value` unwrapping
+  - Scalars (Int, Double, Bool) via Swift struct `_value` or raw address decoding
   - Swift.String (both 15-byte small inline strings and native heap buffers)
-  - Swift.Array<T> (reads ContiguousArrayStorage count + contiguous elements)
-  - Swift.Optional<T>
+  - Swift.Array<Int>, Swift.Array<Double>, Swift.Array<String>
+  - Swift.Dictionary<Int, Int>, Swift.Dictionary<String, Int>, Swift.Dictionary<Int, String>
   - LeetCode ListNode / TreeNode classes and plain structs
 """
 
@@ -28,10 +28,9 @@ def _read_bytes(addr, n):
     return bytes(inf.read_memory(addr, n))
 
 
-def _decode_swift_string(val):
-    """Decode Swift 6 16-byte String (_guts._object = {word0, word1})."""
+def _decode_swift_string_at(addr):
+    """Decode Swift 6 16-byte String at memory address `addr`."""
     try:
-        addr = int(val.address)
         raw = _read_bytes(addr, 16)
         w0, w1 = struct.unpack("<QQ", raw)
         # Swift 6 small string: bit 61 of w1 (0x2000_0000_0000_0000) is set;
@@ -43,12 +42,21 @@ def _decode_swift_string(val):
         count = w0 & 0x0000FFFFFFFFFFFF
         if count == 0:
             return ""
-        # Bit 62 = immortal / native contiguous UTF-8; payload starts at ptr + 32 for native storage
-        # or ptr directly for immortal C-string literal (bit 63 = 1, bit 62 = 1 -> bridge/immortal).
         ptr = w1 & 0x0000FFFFFFFFFFFF
         if ptr == 0 or count > 4096:
             return f"<String len={count}>"
-        # Try native _StringStorage (header = 32 bytes: isa(8) + refcount(8) + countAndCapacity(16))
+        # Immortal literal string (bit 63 = 1, bit 62 = 1 -> direct pointer - 32 or ptr directly)
+        if (w1 >> 62) == 3:
+            # Swift 6 immortal/static UTF-8 literal: ptr points 32 bytes before bytes or directly
+            for off in (0, 32):
+                try:
+                    data = _read_bytes(ptr + off, min(count, 256))
+                    s = data.decode("utf-8")
+                    if all(c.isprintable() or c in "\n\r\t" for c in s):
+                        return s + ("..." if count > 256 else "")
+                except Exception:
+                    pass
+        # Native _StringStorage (header = 32 bytes: isa(8) + refcount(8) + countAndCapacity(16))
         data = _read_bytes(ptr + 32, min(count, 256))
         try:
             s = data.decode("utf-8")
@@ -57,6 +65,74 @@ def _decode_swift_string(val):
             return f"<String len={count}>"
     except Exception:
         return "<String>"
+
+
+def _decode_swift_string(val):
+    if val.address is None:
+        return "<String>"
+    return _decode_swift_string_at(int(val.address))
+
+
+def _decode_swift_dict(storage, mangled):
+    """Decode Swift 6 _DictionaryStorage:
+      st+16: count (i64)
+      st+32: scale (u8) -> bucketCount = 1 << scale
+      st+48: rawKeys pointer
+      st+56: rawValues pointer
+      st+64: occupied bitmap (array of u64 words; bit b = 1 if bucket b occupied)
+    """
+    count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
+    if count == 0:
+        return {}
+    if count < 0 or count > 4096:
+        return {}
+    scale = _read_bytes(storage + 32, 1)[0]
+    if scale == 0 or scale > 20:
+        return f"<Dictionary count={count}>"
+    bucket_count = 1 << scale
+    raw_keys = _read_u64(storage + 48)
+    raw_vals = _read_u64(storage + 56)
+    if raw_keys < 0x10000 or raw_vals < 0x10000:
+        return f"<Dictionary count={count}>"
+
+    # Determine key/value decoders from mangled name:
+    # $sSDyS2iGD -> [Int: Int]  (S2i = Si, Si)
+    # $sSDySSSiGD -> [String: Int]
+    # $sSDySiSSGD -> [Int: String]
+    # $sSDyS2SGD -> [String: String]
+    k_kind = v_kind = None
+    if mangled == "$sSDyS2iGD" or "<Int, Int>" in mangled:
+        k_kind, v_kind = "int", "int"
+    elif mangled == "$sSDySSSiGD" or "<String, Int>" in mangled:
+        k_kind, v_kind = "str", "int"
+    elif mangled == "$sSDySiSSGD" or "<Int, String>" in mangled:
+        k_kind, v_kind = "int", "str"
+    elif mangled == "$sSDyS2SGD" or "<String, String>" in mangled:
+        k_kind, v_kind = "str", "str"
+    else:
+        return f"<Dictionary count={count}>"
+
+    k_stride = 8 if k_kind == "int" else 16
+    v_stride = 8 if v_kind == "int" else 16
+    n_words = (bucket_count + 63) // 64
+    bitmap = struct.unpack(f"<{n_words}Q", _read_bytes(storage + 64, n_words * 8))
+
+    out = {}
+    found = 0
+    for b in range(bucket_count):
+        if (bitmap[b >> 6] >> (b & 63)) & 1:
+            if found >= MAX_ITEMS:
+                out["..."] = f"({count} items)"
+                break
+            ka = raw_keys + b * k_stride
+            va = raw_vals + b * v_stride
+            k = struct.unpack("<q", _read_bytes(ka, 8))[0] if k_kind == "int" else _decode_swift_string_at(ka)
+            v = struct.unpack("<q", _read_bytes(va, 8))[0] if v_kind == "int" else _decode_swift_string_at(va)
+            out[str(k)] = v
+            found += 1
+            if found >= count:
+                break
+    return out
 
 
 def _summarize(val, depth=0):
@@ -95,17 +171,21 @@ def _summarize(val, depth=0):
             if storage != 0:
                 count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
                 if 0 <= count <= 4096:
+                    n = min(count, MAX_ITEMS)
                     if mangled == "$sSaySiGD" or "<Int>" in mangled or "<Swift.Int>" in mangled:
-                        n = min(count, MAX_ITEMS)
                         raw = _read_bytes(storage + 32, n * 8)
                         arr = list(struct.unpack(f"<{n}q", raw))
                         if count > MAX_ITEMS:
                             arr.append("...")
                         return arr
                     if mangled == "$sSaySdGD" or "<Double>" in mangled:
-                        n = min(count, MAX_ITEMS)
                         raw = _read_bytes(storage + 32, n * 8)
                         arr = list(struct.unpack(f"<{n}d", raw))
+                        if count > MAX_ITEMS:
+                            arr.append("...")
+                        return arr
+                    if mangled == "$sSaySSGD" or "<String>" in mangled:
+                        arr = [_decode_swift_string_at(storage + 32 + i * 16) for i in range(n)]
                         if count > MAX_ITEMS:
                             arr.append("...")
                         return arr
@@ -116,10 +196,10 @@ def _summarize(val, depth=0):
             addr = int(val.address)
             storage = _read_u64(addr)
             if storage != 0:
-                # Swift _DictionaryStorage header: isa(8) + refcount(8) + count(8) + capacity(8)
-                count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
-                if 0 <= count <= 4096:
-                    return f"<Dictionary count={count}>"
+                try:
+                    return _decode_swift_dict(storage, mangled)
+                except Exception:
+                    return "<Dictionary>"
             return {}
 
         if len(fields) == 0 and val.address is not None:
@@ -160,12 +240,25 @@ def _summarize(val, depth=0):
     return str(val)[:120]
 
 
+def _clean_swift_func(raw_name):
+    """Extract clean method name from Swift mangled symbol like $s8sol_test8SolutionC6twoSumySaySiGAE_SitF."""
+    if not raw_name:
+        return ""
+    import re
+    m = re.search(r"8SolutionC(\d+)([A-Za-z_][A-Za-z0-9_]*)", raw_name)
+    if m:
+        ln = int(m.group(1))
+        return m.group(2)[:ln]
+    return raw_name
+
+
 class LcLocalsCmd(gdb.Command):
     def __init__(self):
         super().__init__("lc-locals", gdb.COMMAND_DATA)
 
     def invoke(self, arg, from_tty):
         frame = gdb.selected_frame()
+        sal = frame.find_sal()
         block = frame.block()
         result = {}
         while block is not None and not block.is_global and not block.is_static:
@@ -180,7 +273,13 @@ class LcLocalsCmd(gdb.Command):
                 except Exception:
                     result[name] = "<optimized out>"
             block = block.superblock
-        print(json.dumps(result))
+        payload = {
+            "func": _clean_swift_func(frame.name()),
+            "file": sal.symtab.filename if sal.symtab else None,
+            "line": sal.line,
+            "locals": result,
+        }
+        gdb.write("LC_JSON:" + json.dumps(payload, separators=(",", ":")) + "\n")
 
 
 class LcEvalCmd(gdb.Command):
@@ -190,9 +289,9 @@ class LcEvalCmd(gdb.Command):
     def invoke(self, arg, from_tty):
         try:
             val = gdb.parse_and_eval(arg.strip())
-            print(json.dumps({"value": _summarize(val)}))
+            gdb.write("LC_EVAL:" + json.dumps(_summarize(val), separators=(",", ":")) + "\n")
         except Exception as e:
-            print(json.dumps({"error": str(e)}))
+            gdb.write("LC_EVAL_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
 
 
 LcLocalsCmd()

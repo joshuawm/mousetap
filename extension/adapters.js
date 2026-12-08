@@ -163,6 +163,7 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   csharpDistroUrl: "./vendor/unkernel/lang-csharp.erofs",
   kotlinDistroUrl: "./vendor/unkernel/lang-kotlin.erofs",
   dartDistroUrl: "./vendor/unkernel/lang-dart.erofs",
+  swiftDistroUrl: "./vendor/unkernel/lang-swift.erofs",
   pythonSnapshotUrl: "./vendor/unkernel/snap-python.kwsnap.dr",
   javaSnapshotUrl: "./vendor/unkernel/snap-java.kwsnap.dr",
   cppSnapshotUrl: "./vendor/unkernel/snap-cpp.kwsnap.dr",
@@ -172,6 +173,7 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   csharpSnapshotUrl: "./vendor/unkernel/snap-csharp.kwsnap.dr",
   kotlinSnapshotUrl: "./vendor/unkernel/snap-kotlin.kwsnap.dr",
   dartSnapshotUrl: "./vendor/unkernel/snap-dart.kwsnap.dr",
+  swiftSnapshotUrl: "./vendor/unkernel/snap-swift.kwsnap.dr",
   llvmWasmUrl: "./vendor/unkernel/llvm.wasm.dr",
   rustcWasmUrl: "./vendor/unkernel/rustc.wasm.dr",
   wasiManifestUrl: "./vendor/unkernel/wasi-manifest.json",
@@ -371,7 +373,7 @@ export class UnkernelAdapter extends DebugAdapter {
     const {
       sdkUrl, kernelUrl, distroUrl,
       javaDistroUrl, cppDistroUrl, rustDistroUrl,
-      phpDistroUrl, rubyDistroUrl, csharpDistroUrl, kotlinDistroUrl, dartDistroUrl,
+      phpDistroUrl, rubyDistroUrl, csharpDistroUrl, kotlinDistroUrl, dartDistroUrl, swiftDistroUrl,
       wispUrl, pythonDaemonPath, cppDaemonPath, rustDaemonPath,
     } = this.#config;
     const distroMap = {
@@ -384,6 +386,7 @@ export class UnkernelAdapter extends DebugAdapter {
       csharp: csharpDistroUrl,
       kotlin: kotlinDistroUrl,
       dart: dartDistroUrl,
+      swift: swiftDistroUrl,
     };
     const effectiveDistro = distroMap[this.#language] || distroUrl;
 
@@ -432,6 +435,7 @@ export class UnkernelAdapter extends DebugAdapter {
       csharp: this.#config.csharpSnapshotUrl,
       kotlin: this.#config.kotlinSnapshotUrl,
       dart: this.#config.dartSnapshotUrl,
+      swift: this.#config.swiftSnapshotUrl,
     };
     const snapshotUrl = snapshotMap[this.#language] ?? this.#config.pythonSnapshotUrl;
 
@@ -476,7 +480,7 @@ export class UnkernelAdapter extends DebugAdapter {
           }
         : undefined;
 
-    const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512 };
+    const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512, swift: 512 };
     const guestMemoryMiB = memMap[this.#language] || 256;
     const kernelOpts = {
       distro: preparedDistro,
@@ -588,6 +592,9 @@ export class UnkernelAdapter extends DebugAdapter {
         ["--enable-vm-service=0", "--disable-service-auth-codes", "--no-dds", "/opt/lc-debug/dart/dbg_daemon.dart"],
         { pty: false }
       );
+    } else if (this.#language === "swift") {
+      this.emit({ event: "status", message: "Spawning resident Swift 6 GDB daemon..." });
+      this.#proc = await this.#vm.spawn("python3", ["-u", "/opt/lc-debug/gdb_daemon.py", "--lang", "swift"], { pty: false });
     } else {
       const isCpp = this.#language === "cpp" || this.#language === "c";
       const isRust = this.#language === "rust";

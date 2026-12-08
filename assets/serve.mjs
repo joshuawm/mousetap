@@ -49,6 +49,10 @@ const FILES = {
     path: path.join(ROOT, "lang-dart.erofs"),
     mime: "application/octet-stream",
   },
+  "/lang-swift.erofs": {
+    path: path.join(ROOT, "lang-swift.erofs"),
+    mime: "application/octet-stream",
+  },
   "/snap-python.kwsnap.dr": {
     path: path.join(ROOT, "snap-python.kwsnap.dr"),
     mime: "application/octet-stream",
@@ -83,6 +87,10 @@ const FILES = {
   },
   "/snap-dart.kwsnap.dr": {
     path: path.join(ROOT, "snap-dart.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-swift.kwsnap.dr": {
+    path: path.join(ROOT, "snap-swift.kwsnap.dr"),
     mime: "application/octet-stream",
   },
   "/llvm.wasm.dr": {

@@ -165,6 +165,13 @@ const TARGETS = {
       },
     ],
   },
+  swift: {
+    distro: path.join(ASSETS, "lang-swift.erofs"),
+    memoryMiB: 512,
+    daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang swift",
+    wasi: false,
+    warmup: null,
+  },
 };
 
 async function readUntilJsonEvent(reader, dec, carryRef, eventName) {
