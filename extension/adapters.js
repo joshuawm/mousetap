@@ -568,7 +568,11 @@ export class UnkernelAdapter extends DebugAdapter {
       this.#proc = await this.#vm.spawn("ruby", ["--disable-gems", "/opt/lc-debug/ruby/dbg_daemon.rb"], { pty: false });
     } else if (this.#language === "dart") {
       this.emit({ event: "status", message: "Spawning resident Dart VM Service daemon..." });
-      this.#proc = await this.#vm.spawn("/opt/lc-debug/dart/dbg_daemon", [], { pty: false });
+      this.#proc = await this.#vm.spawn(
+        "/opt/dart/dart-sdk/bin/dartvm",
+        ["--enable-vm-service=0", "--disable-service-auth-codes", "--no-dds", "/opt/lc-debug/dart/dbg_daemon.dart"],
+        { pty: false }
+      );
     } else {
       const isCpp = this.#language === "cpp" || this.#language === "c";
       const isRust = this.#language === "rust";

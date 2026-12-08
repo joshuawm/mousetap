@@ -124,9 +124,33 @@ const TARGETS = {
   dart: {
     distro: path.join(ASSETS, "lang-dart.erofs"),
     memoryMiB: 384,
-    daemonCmd: "/opt/lc-debug/dart/dbg_daemon",
+    daemonCmd: "/opt/dart/dart-sdk/bin/dartvm --enable-vm-service=0 --disable-service-auth-codes --no-dds /opt/lc-debug/dart/dbg_daemon.dart",
     wasi: false,
-    warmup: null,
+    // Pre-warm kernel_service, vm_platform_strong.dill, VM Service WS, and Isolate.spawnUri JIT before snapshot.
+    warmup: [
+      {
+        cmd: "start",
+        metaData: {
+          name: "warmup",
+          params: [{ name: "x", type: "integer" }],
+          return: { type: "integer" },
+        },
+        code: "class Solution {\n  int warmup(int x) {\n    return x + 1;\n  }\n}\n",
+        testCase: "1",
+        breakpoints: [],
+      },
+      {
+        cmd: "start",
+        metaData: {
+          name: "warmup2",
+          params: [{ name: "nums", type: "integer[]" }],
+          return: { type: "integer[]" },
+        },
+        code: "class Solution {\n  List<int> warmup2(List<int> nums) {\n    final m = <int, int>{};\n    m[nums[0]] = 0;\n    return [m[nums[0]]!];\n  }\n}\n",
+        testCase: "[1]",
+        breakpoints: [],
+      },
+    ],
   },
 };
 
@@ -191,10 +215,13 @@ async function buildOne(lang) {
   console.log(`    [${lang}] daemon ready in ${((tReady - t0) / 1000).toFixed(2)} s`);
 
   if (spec.warmup) {
-    await tty.write(JSON.stringify(spec.warmup) + "\n");
-    await readUntilJsonEvent(reader, dec, carry, "exited");
+    const warmups = Array.isArray(spec.warmup) ? spec.warmup : [spec.warmup];
+    for (const w of warmups) {
+      await tty.write(JSON.stringify(w) + "\n");
+      await readUntilJsonEvent(reader, dec, carry, "exited");
+    }
     const tWarm = performance.now();
-    console.log(`    [${lang}] warmup run done in ${((tWarm - tReady) / 1000).toFixed(2)} s`);
+    console.log(`    [${lang}] warmup (${warmups.length} run${warmups.length > 1 ? "s" : ""}) done in ${((tWarm - tReady) / 1000).toFixed(2)} s`);
   }
 
   // Let any trailing I/O settle so no bytes remain in the PTY replay buffer.

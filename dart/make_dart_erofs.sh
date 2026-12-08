@@ -59,11 +59,11 @@ unzip -q /tmp/dartdl/sdk.zip -d /opt/dart \
 rm -rf /tmp/dartdl
 ln -sf /opt/dart/dart-sdk/bin/dart /usr/local/bin/dart
 
-echo "[guest] AOT-compiling dbg_daemon.dart into native aarch64 binary (~30ms startup)..."
-dart compile exe /mnt/lc/dart/dbg_daemon.dart -o /opt/lc-debug/dart/dbg_daemon
-chmod 755 /opt/lc-debug/dart/dbg_daemon
+echo "[guest] Installing resident dartvm dbg_daemon.dart (no AOT binary needed)..."
+cp /mnt/lc/dart/dbg_daemon.dart /opt/lc-debug/dart/dbg_daemon.dart
+chmod 644 /opt/lc-debug/dart/dbg_daemon.dart
 
-echo "[guest] Now trimming AOT compiler tools, sanitizers (ASan/MSan/TSan), unused snapshots, and docs..."
+echo "[guest] Trimming AOT compiler tools, sanitizers (ASan/MSan/TSan), unused snapshots, and docs..."
 rm -rf \
     /opt/dart/dart-sdk/bin/utils \
     /opt/dart/dart-sdk/bin/dartaotruntime* \

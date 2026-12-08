@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Resident Dart debug daemon for LeetCode problems (native Dart VM Service Protocol).
+// Resident Dart debug daemon for LeetCode problems (in-process dartvm + Isolate.spawnUri + native VM Service).
+// Runs inside a single resident `dartvm --enable-vm-service=0 --disable-service-auth-codes --no-dds` process
+// so kernel_service and vm_platform_strong.dill stay warm in RAM across runs (~4s vs ~48s cold subprocess).
 // Protocol: line-delimited JSON over stdin/stdout.
 // Commands: start, continue, stepOver, stepInto, stepOut, eval, quit.
 // Events:   ready, stopped, evalResult, exited, error.
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as dev;
 import 'dart:io';
+import 'dart:isolate';
 
 void emit(Map<String, dynamic> obj) {
   stdout.writeln(jsonEncode(obj));
 }
 
-const int harnessLineOffset = 2;
+const int harnessLineOffset = 4;
 
-String buildHarness(String userCode, Map<String, dynamic> meta, String testCase) {
+String buildHarness(String userCode, Map<String, dynamic> meta, String testCase, String retPath) {
   final fnName = meta['name'] as String? ?? 'solve';
   final params = (meta['params'] as List?)?.cast<Map<String, dynamic>>() ?? [];
   final retType = (meta['return'] as Map?)?['type'] as String? ?? 'void';
@@ -28,10 +32,12 @@ String buildHarness(String userCode, Map<String, dynamic> meta, String testCase)
     argExprs.add('_lcDeser($lit, ${jsonEncode(pType)})');
   }
 
-  // Dart requires import directives at the top of the file (2 lines -> harnessLineOffset = 2).
+  // Dart requires import directives at the top of the file (4 lines -> harnessLineOffset = 4).
   final buf = StringBuffer();
+  buf.writeln("import 'dart:async' as _lc_async;");
   buf.writeln("import 'dart:convert' as _lc_conv;");
   buf.writeln("import 'dart:io' as _lc_io;");
+  buf.writeln("import 'dart:isolate' as _lc_iso;");
   buf.writeln(userCode);
   buf.writeln('''
 // --- LC_HARNESS_BELOW ---
@@ -108,11 +114,17 @@ dynamic _lcSer(dynamic v) {
   return v.toString();
 }
 
-void main() {
-  final sol = Solution();
-  final res = sol.$fnName(${argExprs.join(', ')});
-  final out = ${retType == 'void' ? 'null' : '_lcSer(res)'};
-  _lc_io.File('/tmp/lc_ret.json').writeAsStringSync(_lc_conv.jsonEncode(out));
+void main(List<String> args, _lc_iso.SendPort outPort) {
+  _lc_async.runZoned(() {
+    final sol = Solution();
+    final res = sol.$fnName(${argExprs.join(', ')});
+    final out = ${retType == 'void' ? 'null' : '_lcSer(res)'};
+    _lc_io.File(${jsonEncode(retPath)}).writeAsStringSync(_lc_conv.jsonEncode(out));
+  }, zoneSpecification: _lc_async.ZoneSpecification(
+    print: (self, parent, zone, line) {
+      outPort.send(line);
+    },
+  ));
 }
 ''');
   return buf.toString();
@@ -121,8 +133,11 @@ void main() {
 class VmServiceClient {
   final WebSocket ws;
   int _nextId = 1;
+  bool _closed = false;
   final Map<int, Completer<Map<String, dynamic>>> _pending = {};
   final StreamController<Map<String, dynamic>> _events = StreamController.broadcast();
+
+  bool get isClosed => _closed;
 
   VmServiceClient(this.ws) {
     ws.listen((raw) {
@@ -142,6 +157,7 @@ class VmServiceClient {
         _events.add(params);
       }
     }, onDone: () {
+      _closed = true;
       for (final c in _pending.values) {
         if (!c.isCompleted) c.completeError('WebSocket closed');
       }
@@ -160,7 +176,27 @@ class VmServiceClient {
     return c.future;
   }
 
-  Future<void> close() => ws.close();
+  Future<void> close() {
+    _closed = true;
+    return ws.close();
+  }
+}
+
+VmServiceClient? _sharedClient;
+
+Future<VmServiceClient> getVmServiceClient() async {
+  if (_sharedClient != null && !_sharedClient!.isClosed) return _sharedClient!;
+  final info = await dev.Service.getInfo();
+  final wsUri = info.serverWebSocketUri;
+  if (wsUri == null) {
+    throw StateError('Dart VM service is not enabled (start dartvm with --enable-vm-service=0 --disable-service-auth-codes --no-dds)');
+  }
+  final ws = await WebSocket.connect(wsUri.toString());
+  final client = VmServiceClient(ws);
+  await client.call('streamListen', {'streamId': 'Debug'});
+  await client.call('streamListen', {'streamId': 'Isolate'});
+  _sharedClient = client;
+  return client;
 }
 
 Future<dynamic> summarizeVmValue(VmServiceClient client, String isolateId, Map<String, dynamic>? val, [int depth = 0]) async {
@@ -223,7 +259,11 @@ Future<dynamic> summarizeVmValue(VmServiceClient client, String isolateId, Map<S
   }
 }
 
+int _runSeq = 0;
+
 Future<void> main() async {
+  // Ensure VM Service is up before signalling ready.
+  await dev.Service.getInfo();
   emit({'event': 'ready'});
 
   final cmdQueue = StreamQueue<String>(stdin.transform(utf8.decoder).transform(const LineSplitter()));
@@ -246,6 +286,8 @@ Future<void> main() async {
 
     await handleStart(msg, cmdQueue);
   }
+  try { await _sharedClient?.close(); } catch (_) {}
+  exit(0);
 }
 
 // Simple StreamQueue without package:async so zero external packages are needed!
@@ -274,20 +316,16 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
   final meta = (msg['metaData'] as Map?)?.cast<String, dynamic>() ?? {};
   final bps = ((msg['breakpoints'] as List?) ?? []).map((e) => (e as num).toInt()).toSet();
 
-  final srcPath = '/tmp/lc_main.dart';
-  final retPath = '/tmp/lc_ret.json';
+  final seq = ++_runSeq;
+  final debugName = 'lc_run_$seq';
+  final srcPath = '/tmp/$debugName.dart';
+  final retPath = '/tmp/lc_ret_$seq.json';
+  final srcFile = File(srcPath);
   final retFile = File(retPath);
   if (retFile.existsSync()) retFile.deleteSync();
-  File(srcPath).writeAsStringSync(buildHarness(code, meta, testCase));
-
-  final dartBin = File('/opt/dart/dart-sdk/bin/dartvm').existsSync() ? '/opt/dart/dart-sdk/bin/dartvm' : 'dart';
-  final proc = await Process.start(
-    dartBin,
-    ['--enable-vm-service=0', '--disable-service-auth-codes', '--pause-isolates-on-start', srcPath],
-  );
+  srcFile.writeAsStringSync(buildHarness(code, meta, testCase, retPath));
 
   final outBuf = StringBuffer();
-  final errBuf = StringBuffer();
   var outCursor = 0;
   String drainStdout() {
     final s = outBuf.toString();
@@ -297,52 +335,92 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
     return d.length > 65536 ? d.substring(0, 65536) : d;
   }
 
-  final wsUriCompleter = Completer<String>();
-  proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
-    final m = RegExp(r'The Dart VM service is listening on (http://\S+)').firstMatch(l);
-    if (m != null && !wsUriCompleter.isCompleted) {
-      var u = m.group(1)!;
-      if (u.endsWith('/')) u = u.substring(0, u.length - 1);
-      wsUriCompleter.complete(u.replaceFirst('http://', 'ws://') + '/ws');
-    } else if (!l.startsWith('The Dart DevTools')) {
-      outBuf.writeln(l);
+  final outPort = ReceivePort();
+  final exitPort = ReceivePort();
+  final errPort = ReceivePort();
+  final errors = <String>[];
+
+  outPort.listen((line) {
+    outBuf.writeln(line.toString());
+  });
+  errPort.listen((errMsg) {
+    if (errMsg is List && errMsg.isNotEmpty) {
+      errors.add(errMsg[0].toString());
+    } else {
+      errors.add(errMsg.toString());
     }
   });
-  proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
-    if (l.contains('Failed to start Dart Development Service')) return;
-    errBuf.writeln(l);
+
+  final exitCompleter = Completer<void>();
+  exitPort.listen((_) {
+    if (!exitCompleter.isCompleted) exitCompleter.complete();
   });
 
-  String? wsUri;
+  Isolate iso;
   try {
-    wsUri = await Future.any([
-      wsUriCompleter.future,
-      proc.exitCode.then((_) => null),
-    ]);
-  } catch (_) {}
-
-  if (wsUri == null) {
-    await proc.exitCode;
-    emit({'event': 'exited', 'returnValue': null, 'stdout': drainStdout(), 'error': errBuf.toString().trim()});
-    return;
-  }
-
-  WebSocket ws;
-  try {
-    ws = await WebSocket.connect(wsUri);
+    iso = await Isolate.spawnUri(
+      Uri.file(srcPath),
+      const [],
+      outPort.sendPort,
+      paused: true,
+      errorsAreFatal: true,
+      onExit: exitPort.sendPort,
+      onError: errPort.sendPort,
+      debugName: debugName,
+    );
   } catch (e) {
-    await proc.exitCode;
-    final err = errBuf.toString().trim();
-    emit({'event': 'exited', 'returnValue': null, 'stdout': drainStdout(), 'error': err.isNotEmpty ? err : 'VM service connect failed: $e'});
+    outPort.close();
+    exitPort.close();
+    errPort.close();
+    try { srcFile.deleteSync(); } catch (_) {}
+    emit({
+      'event': 'exited',
+      'returnValue': null,
+      'stdout': '',
+      'error': e.toString().trim(),
+    });
     return;
   }
-  final client = VmServiceClient(ws);
-  await client.call('streamListen', {'streamId': 'Debug'});
-  await client.call('streamListen', {'streamId': 'Isolate'});
 
-  final vmInfo = await client.call('getVM');
-  final isolates = (vmInfo['isolates'] as List?) ?? [];
-  final isolateId = (isolates.first as Map)['id'] as String;
+  VmServiceClient client;
+  try {
+    client = await getVmServiceClient();
+  } catch (e) {
+    iso.kill(priority: Isolate.immediate);
+    outPort.close();
+    exitPort.close();
+    errPort.close();
+    try { srcFile.deleteSync(); } catch (_) {}
+    emit({'event': 'exited', 'returnValue': null, 'stdout': '', 'error': 'VM service connect failed: $e'});
+    return;
+  }
+
+  // Locate the newly spawned isolate by its unique debugName.
+  String? isolateId;
+  for (var attempt = 0; attempt < 20; attempt++) {
+    final vmInfo = await client.call('getVM');
+    final isolates = (vmInfo['isolates'] as List?) ?? [];
+    for (final it in isolates) {
+      final m = (it as Map).cast<String, dynamic>();
+      if (m['name'] == debugName) {
+        isolateId = m['id'] as String?;
+        break;
+      }
+    }
+    if (isolateId != null) break;
+    await Future.delayed(const Duration(milliseconds: 20));
+  }
+
+  if (isolateId == null) {
+    iso.kill(priority: Isolate.immediate);
+    outPort.close();
+    exitPort.close();
+    errPort.close();
+    try { srcFile.deleteSync(); } catch (_) {}
+    emit({'event': 'exited', 'returnValue': null, 'stdout': '', 'error': 'Could not locate spawned Dart isolate'});
+    return;
+  }
+
   final scriptUri = 'file://$srcPath';
   final activeBpIds = <String>[];
 
@@ -365,25 +443,26 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
 
   await syncBreakpoints(bps);
 
-  // Listen for Debug pause events and IsolateExit / process exit
   final pauseQueue = StreamController<Map<String, dynamic>>();
-  proc.exitCode.then((_) {
-    if (!pauseQueue.isClosed) pauseQueue.close();
-  });
-  client.events.listen((ev) {
-    final event = (ev['event'] as Map?)?.cast<String, dynamic>();
-    if (event == null) return;
-    final kind = event['kind'] as String?;
-    if (kind == 'PauseBreakpoint' || kind == 'PauseInterrupted' || kind == 'PauseException') {
-      pauseQueue.add(event);
-    } else if (kind == 'PauseExit' || kind == 'IsolateExit') {
-      if (!pauseQueue.isClosed) pauseQueue.close();
-    }
-  }, onDone: () {
+  exitCompleter.future.then((_) {
     if (!pauseQueue.isClosed) pauseQueue.close();
   });
 
-  await client.call('resume', {'isolateId': isolateId});
+  final sub = client.events.listen((ev) {
+    final event = (ev['event'] as Map?)?.cast<String, dynamic>();
+    if (event == null) return;
+    final evIsoId = (event['isolate'] as Map?)?['id'] as String?;
+    if (evIsoId != isolateId) return;
+    final kind = event['kind'] as String?;
+    if (kind == 'PauseBreakpoint' || kind == 'PauseInterrupted' || kind == 'PauseException') {
+      if (!pauseQueue.isClosed) pauseQueue.add(event);
+    } else if (kind == 'PauseExit' || kind == 'IsolateExit') {
+      if (!pauseQueue.isClosed) pauseQueue.close();
+    }
+  });
+
+  // Resume the paused isolate to begin execution.
+  iso.resume(iso.pauseCapability!);
 
   var aborted = false;
   await for (final ev in pauseQueue.stream) {
@@ -449,26 +528,35 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
         }
       } else if (c == 'quit') {
         aborted = true;
-        proc.kill();
+        iso.kill(priority: Isolate.immediate);
         break;
       }
     }
     if (aborted) break;
   }
 
-  try { await client.close(); } catch (_) {}
-  final exitCode = await proc.exitCode;
-  if (aborted) return;
+  await sub.cancel();
+  await exitCompleter.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+  // Let any final print/error port messages drain.
+  await Future.delayed(const Duration(milliseconds: 10));
+  outPort.close();
+  exitPort.close();
+  errPort.close();
 
   dynamic retVal;
   if (retFile.existsSync()) {
     try { retVal = jsonDecode(retFile.readAsStringSync()); } catch (_) {}
+    try { retFile.deleteSync(); } catch (_) {}
   }
-  final err = errBuf.toString().trim();
+  try { srcFile.deleteSync(); } catch (_) {}
+
+  if (aborted) return;
+
+  final err = errors.join('\n').trim();
   emit({
     'event': 'exited',
     'returnValue': retVal,
     'stdout': drainStdout(),
-    'error': exitCode != 0 ? (err.isNotEmpty ? err : 'Exited with code $exitCode') : (err.isNotEmpty ? err : null),
+    'error': err.isNotEmpty ? err : null,
   });
 }
