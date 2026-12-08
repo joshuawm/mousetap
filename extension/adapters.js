@@ -158,10 +158,20 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   javaDistroUrl: "./vendor/unkernel/lang-java.erofs",
   cppDistroUrl: "./vendor/unkernel/lang-cpp.erofs",
   rustDistroUrl: "./vendor/unkernel/lang-rust.erofs",
+  phpDistroUrl: "./vendor/unkernel/lang-php.erofs",
+  rubyDistroUrl: "./vendor/unkernel/lang-ruby.erofs",
+  csharpDistroUrl: "./vendor/unkernel/lang-csharp.erofs",
+  kotlinDistroUrl: "./vendor/unkernel/lang-kotlin.erofs",
+  dartDistroUrl: "./vendor/unkernel/lang-dart.erofs",
   pythonSnapshotUrl: "./vendor/unkernel/snap-python.kwsnap.dr",
   javaSnapshotUrl: "./vendor/unkernel/snap-java.kwsnap.dr",
   cppSnapshotUrl: "./vendor/unkernel/snap-cpp.kwsnap.dr",
   rustSnapshotUrl: "./vendor/unkernel/snap-rust.kwsnap.dr",
+  phpSnapshotUrl: "./vendor/unkernel/snap-php.kwsnap.dr",
+  rubySnapshotUrl: "./vendor/unkernel/snap-ruby.kwsnap.dr",
+  csharpSnapshotUrl: "./vendor/unkernel/snap-csharp.kwsnap.dr",
+  kotlinSnapshotUrl: "./vendor/unkernel/snap-kotlin.kwsnap.dr",
+  dartSnapshotUrl: "./vendor/unkernel/snap-dart.kwsnap.dr",
   llvmWasmUrl: "./vendor/unkernel/llvm.wasm.dr",
   rustcWasmUrl: "./vendor/unkernel/rustc.wasm.dr",
   wasiManifestUrl: "./vendor/unkernel/wasi-manifest.json",
@@ -358,15 +368,24 @@ export class UnkernelAdapter extends DebugAdapter {
   }
 
   async init() {
-    const { sdkUrl, kernelUrl, distroUrl, javaDistroUrl, cppDistroUrl, rustDistroUrl, wispUrl, pythonDaemonPath, cppDaemonPath, rustDaemonPath } = this.#config;
-    const effectiveDistro =
-      this.#language === "java"
-        ? javaDistroUrl || distroUrl
-        : this.#language === "cpp" || this.#language === "c"
-          ? cppDistroUrl || distroUrl
-          : this.#language === "rust"
-            ? rustDistroUrl || distroUrl
-            : distroUrl;
+    const {
+      sdkUrl, kernelUrl, distroUrl,
+      javaDistroUrl, cppDistroUrl, rustDistroUrl,
+      phpDistroUrl, rubyDistroUrl, csharpDistroUrl, kotlinDistroUrl, dartDistroUrl,
+      wispUrl, pythonDaemonPath, cppDaemonPath, rustDaemonPath,
+    } = this.#config;
+    const distroMap = {
+      java: javaDistroUrl,
+      cpp: cppDistroUrl,
+      c: cppDistroUrl,
+      rust: rustDistroUrl,
+      php: phpDistroUrl,
+      ruby: rubyDistroUrl,
+      csharp: csharpDistroUrl,
+      kotlin: kotlinDistroUrl,
+      dart: dartDistroUrl,
+    };
+    const effectiveDistro = distroMap[this.#language] || distroUrl;
 
     if (!sdkUrl || !effectiveDistro) {
       const msg =
@@ -403,14 +422,18 @@ export class UnkernelAdapter extends DebugAdapter {
     }
 
     this.emit({ event: "status", message: "Checking bundled unkernel assets..." });
-    const snapshotUrl =
-      this.#language === "java"
-        ? this.#config.javaSnapshotUrl
-        : this.#language === "cpp" || this.#language === "c"
-          ? this.#config.cppSnapshotUrl
-          : this.#language === "rust"
-            ? this.#config.rustSnapshotUrl
-            : this.#config.pythonSnapshotUrl;
+    const snapshotMap = {
+      java: this.#config.javaSnapshotUrl,
+      cpp: this.#config.cppSnapshotUrl,
+      c: this.#config.cppSnapshotUrl,
+      rust: this.#config.rustSnapshotUrl,
+      php: this.#config.phpSnapshotUrl,
+      ruby: this.#config.rubySnapshotUrl,
+      csharp: this.#config.csharpSnapshotUrl,
+      kotlin: this.#config.kotlinSnapshotUrl,
+      dart: this.#config.dartSnapshotUrl,
+    };
+    const snapshotUrl = snapshotMap[this.#language] ?? this.#config.pythonSnapshotUrl;
 
     const needsWasi = this.#language === "cpp" || this.#language === "c" || this.#language === "rust";
     const wantsRust = this.#language === "rust";
@@ -453,7 +476,8 @@ export class UnkernelAdapter extends DebugAdapter {
           }
         : undefined;
 
-    const guestMemoryMiB = this.#language === "java" ? 384 : 256;
+    const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512 };
+    const guestMemoryMiB = memMap[this.#language] || 256;
     const kernelOpts = {
       distro: preparedDistro,
       memoryMiB: guestMemoryMiB,
@@ -522,6 +546,29 @@ export class UnkernelAdapter extends DebugAdapter {
         ["-Xmx256m", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/java", "LcJavaDaemon"],
         { pty: false }
       );
+    } else if (this.#language === "kotlin") {
+      this.emit({ event: "status", message: "Spawning resident Kotlin JVM daemon..." });
+      this.#proc = await this.#vm.spawn(
+        "java",
+        ["-Xmx384m", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/kotlin:/opt/lc-debug/kotlin/*", "LcKotlinDaemon"],
+        { pty: false }
+      );
+    } else if (this.#language === "csharp") {
+      this.emit({ event: "status", message: "Spawning resident C# (.NET 10) Roslyn daemon..." });
+      this.#proc = await this.#vm.spawn(
+        "env",
+        ["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1", "DOTNET_NOLOGO=1", "dotnet", "/opt/lc-debug/csharp/LcCSharpDaemon.dll"],
+        { pty: false }
+      );
+    } else if (this.#language === "php") {
+      this.emit({ event: "status", message: "Spawning resident PHP 8.5 daemon..." });
+      this.#proc = await this.#vm.spawn("php", ["/opt/lc-debug/php/dbg_daemon.php"], { pty: false });
+    } else if (this.#language === "ruby") {
+      this.emit({ event: "status", message: "Spawning resident Ruby 3.4 daemon..." });
+      this.#proc = await this.#vm.spawn("ruby", ["--disable-gems", "/opt/lc-debug/ruby/dbg_daemon.rb"], { pty: false });
+    } else if (this.#language === "dart") {
+      this.emit({ event: "status", message: "Spawning resident Dart VM Service daemon..." });
+      this.#proc = await this.#vm.spawn("/opt/lc-debug/dart/dbg_daemon", [], { pty: false });
     } else {
       const isCpp = this.#language === "cpp" || this.#language === "c";
       const isRust = this.#language === "rust";

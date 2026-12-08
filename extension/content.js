@@ -36,6 +36,12 @@
     if (s === "golang" || s === "go") return "go";
     if (s === "java") return "java";
     if (s === "rust" || s.includes("rust")) return "rust";
+    if (s === "php") return "php";
+    if (s === "ruby") return "ruby";
+    if (s === "csharp" || s === "c#" || s.includes("c#")) return "csharp";
+    if (s === "kotlin") return "kotlin";
+    if (s === "dart") return "dart";
+    if (s === "swift") return "swift";
     return s;
   }
 
@@ -102,7 +108,7 @@
   }
 
   // Languages the side panel can select (sidepanel.html lang-select).
-  const KNOWN_LANGS = ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust"];
+  const KNOWN_LANGS = ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust", "php", "ruby", "csharp", "kotlin", "dart"];
 
   function extractLanguageFromDom() {
     const selectors = [
