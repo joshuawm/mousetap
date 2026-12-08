@@ -163,7 +163,7 @@ class VmServiceClient {
   Future<void> close() => ws.close();
 }
 
-dynamic summarizeVmValue(Map<String, dynamic>? val) {
+Future<dynamic> summarizeVmValue(VmServiceClient client, String isolateId, Map<String, dynamic>? val, [int depth = 0]) async {
   if (val == null) return null;
   final kind = val['kind'] as String?;
   final vs = val['valueAsString'] as String?;
@@ -173,6 +173,47 @@ dynamic summarizeVmValue(Map<String, dynamic>? val) {
     case 'Int': return int.tryParse(vs ?? '') ?? vs;
     case 'Double': return double.tryParse(vs ?? '') ?? vs;
     case 'String': return vs ?? '';
+    case 'List':
+      if (depth < 3 && val['id'] is String) {
+        try {
+          final obj = await client.call('getObject', {
+            'isolateId': isolateId,
+            'objectId': val['id'],
+            'offset': 0,
+            'count': 32,
+          });
+          final elems = (obj['elements'] as List?) ?? [];
+          final out = <dynamic>[];
+          for (final e in elems) {
+            out.add(await summarizeVmValue(client, isolateId, (e as Map?)?.cast<String, dynamic>(), depth + 1));
+          }
+          final len = (obj['length'] as num?)?.toInt() ?? out.length;
+          if (len > 32) out.add('...');
+          return out;
+        } catch (_) {}
+      }
+      return '<List length=${val['length'] ?? '?'}>';
+    case 'Map':
+      if (depth < 3 && val['id'] is String) {
+        try {
+          final obj = await client.call('getObject', {
+            'isolateId': isolateId,
+            'objectId': val['id'],
+            'offset': 0,
+            'count': 32,
+          });
+          final assoc = (obj['associations'] as List?) ?? [];
+          final out = <String, dynamic>{};
+          for (final pair in assoc) {
+            final pm = (pair as Map).cast<String, dynamic>();
+            final k = await summarizeVmValue(client, isolateId, (pm['key'] as Map?)?.cast<String, dynamic>(), depth + 1);
+            final v = await summarizeVmValue(client, isolateId, (pm['value'] as Map?)?.cast<String, dynamic>(), depth + 1);
+            out[k.toString()] = v;
+          }
+          return out;
+        } catch (_) {}
+      }
+      return '<Map length=${val['length'] ?? '?'}>';
     default:
       final cls = (val['class'] as Map?)?['name'] as String?;
       if (vs != null) return vs;
@@ -361,8 +402,8 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
       for (final v in vars) {
         final vm = (v as Map).cast<String, dynamic>();
         final name = vm['name'] as String? ?? '';
-        if (name.isEmpty || name.startsWith('_lc')) continue;
-        locals[name] = summarizeVmValue((vm['value'] as Map?)?.cast<String, dynamic>());
+        if (name.isEmpty || name == 'this' || name.startsWith('_lc')) continue;
+        locals[name] = await summarizeVmValue(client, isolateId, (vm['value'] as Map?)?.cast<String, dynamic>());
       }
     }
 
@@ -402,7 +443,7 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
             'frameIndex': 0,
             'expression': expr,
           });
-          emit({'event': 'evalResult', 'value': summarizeVmValue(res)});
+          emit({'event': 'evalResult', 'value': await summarizeVmValue(client, isolateId, res)});
         } catch (e) {
           emit({'event': 'evalResult', 'error': e.toString()});
         }
