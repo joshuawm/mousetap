@@ -130,6 +130,8 @@ export function harnessSource(metaDataJson, testCaseLinesJson, declaredJson) {
     const __ListNode = class ListNode { constructor(val = 0, next = null) { this.val = val; this.next = next; } };
     globalThis.__lcTreeNodeCls = __TreeNode;
     globalThis.__lcListNodeCls = __ListNode;
+    if (typeof globalThis.TreeNode !== "function") globalThis.TreeNode = __TreeNode;
+    if (typeof globalThis.ListNode !== "function") globalThis.ListNode = __ListNode;
     const __buildTreeFromArray = (arr) => {
       if (!Array.isArray(arr) || arr.length === 0 || arr[0] == null) return null;
       const root = new __TreeNode(arr[0]);
@@ -149,11 +151,67 @@ export function harnessSource(metaDataJson, testCaseLinesJson, declaredJson) {
       for (const v of arr) { cur.next = new __ListNode(v); cur = cur.next; }
       return dummy.next;
     };
-    const __deserializeArgByType = (type, raw) => {
-      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const __deserializeValue = (type, value, parseJson = false) => {
+      const parsed = parseJson && typeof value === "string" ? JSON.parse(value) : value;
       if (type === "TreeNode") return __buildTreeFromArray(parsed);
       if (type === "ListNode") return __buildListFromArray(parsed);
+      if (typeof type === "string" && type.endsWith("[]") && Array.isArray(parsed)) {
+        const inner = type.slice(0, -2);
+        return parsed.map((item) => __deserializeValue(inner, item));
+      }
+      if (typeof type === "string" && type.startsWith("list<") && type.endsWith(">") && Array.isArray(parsed)) {
+        const inner = type.slice(5, -1);
+        return parsed.map((item) => __deserializeValue(inner, item));
+      }
       return parsed;
+    };
+    const __serializeTree = (root) => {
+      if (root == null) return [];
+      const out = [], queue = [root], seen = new Set();
+      let head = 0;
+      while (head < queue.length && out.length < 2000) {
+        const node = queue[head++];
+        if (node == null) {
+          out.push(null);
+          continue;
+        }
+        if (seen.has(node)) {
+          out.push("<cycle>");
+          continue;
+        }
+        seen.add(node);
+        out.push(node.val);
+        queue.push(node.left ?? null, node.right ?? null);
+      }
+      while (out.length > 0 && out[out.length - 1] === null) out.pop();
+      return out;
+    };
+    const __serializeList = (head) => {
+      const out = [], seen = new Set();
+      let node = head;
+      while (node != null && out.length < 1000) {
+        if (seen.has(node)) {
+          out.push("<cycle>");
+          break;
+        }
+        seen.add(node);
+        out.push(node.val);
+        node = node.next ?? null;
+      }
+      return out;
+    };
+    const __serializeValue = (type, value) => {
+      if (type === "TreeNode") return __serializeTree(value);
+      if (type === "ListNode") return __serializeList(value);
+      if (typeof type === "string" && type.endsWith("[]") && Array.isArray(value)) {
+        const inner = type.slice(0, -2);
+        return value.map((item) => __serializeValue(inner, item));
+      }
+      if (typeof type === "string" && type.startsWith("list<") && type.endsWith(">") && Array.isArray(value)) {
+        const inner = type.slice(5, -1);
+        return value.map((item) => __serializeValue(inner, item));
+      }
+      return value === undefined ? null : value;
     };
     globalThis.__lcUserFuncs = ${declaredJson === "null" ? "globalThis.__lcUserFuncs || {}" : declaredJson};
     globalThis.__lcRunSolution = async () => {
@@ -162,16 +220,30 @@ export function harnessSource(metaDataJson, testCaseLinesJson, declaredJson) {
       if (params.length === 0) {
         args = testCaseLines.map((l) => JSON.parse(l));
       } else {
-        args = params.map((p, idx) => (testCaseLines[idx] === undefined ? undefined : __deserializeArgByType(p.type, testCaseLines[idx])));
+        args = params.map((p, idx) => (
+          testCaseLines[idx] === undefined
+            ? undefined
+            : __deserializeValue(p.type, testCaseLines[idx], true)
+        ));
       }
-      const serializeReturn = (val) => {
+      const serializeReturn = (val, callArgs = args) => {
         const retType = (metaData.return && metaData.return.type) || "";
-        if (retType === "TreeNode" || retType === "ListNode") {
-          ${SERIALIZER_SOURCE}
-          const shaped = __lcSerialize(val);
-          if (shaped && shaped.$type === "TreeNode") return shaped.tree;
-          if (shaped && shaped.$type === "ListNode") return shaped.list;
-          return [];
+        if (retType === "void") {
+          const output = metaData.output || {};
+          if (Object.prototype.hasOwnProperty.call(output, "paramindex")) {
+            const index = output.paramindex;
+            const paramType = params[index] && params[index].type;
+            return { __isRaw: true, __json: JSON.stringify(__serializeValue(paramType, callArgs[index])) };
+          }
+          return { __isRaw: true, __json: "null" };
+        }
+        if (
+          retType === "TreeNode" ||
+          retType === "ListNode" ||
+          retType.endsWith("[]") ||
+          (retType.startsWith("list<") && retType.endsWith(">"))
+        ) {
+          return { __isRaw: true, __json: JSON.stringify(__serializeValue(retType, val)) };
         }
         // Raw JSON pass-through (twoSum arrays, design results, ...).
         try {
@@ -193,7 +265,7 @@ export function harnessSource(metaDataJson, testCaseLinesJson, declaredJson) {
           const rawArgs = Array.isArray(argLists[i]) ? argLists[i] : [];
           if (name === metaData.classname) {
             const ctorParams = (metaData.constructor && metaData.constructor.params) || [];
-            const cargs = rawArgs.map((a, j) => __deserializeArgByType(ctorParams[j] && ctorParams[j].type, a));
+            const cargs = rawArgs.map((a, j) => __deserializeValue(ctorParams[j] && ctorParams[j].type, a));
             instance = new Cls(...cargs);
             results.push(null);
           } else {
@@ -201,9 +273,10 @@ export function harnessSource(metaDataJson, testCaseLinesJson, declaredJson) {
             if (typeof fn !== "function") throw new TypeError(name + " is not a function");
             const mMeta = methodMeta.get(name);
             const mParams = (mMeta && mMeta.params) || [];
-            const margs = rawArgs.map((a, j) => __deserializeArgByType(mParams[j] && mParams[j].type, a));
+            const margs = rawArgs.map((a, j) => __deserializeValue(mParams[j] && mParams[j].type, a));
             const r = await fn.apply(instance, margs);
-            results.push(r === undefined ? null : r);
+            const methodRetType = (mMeta && mMeta.return && mMeta.return.type) || "";
+            results.push(__serializeValue(methodRetType, r));
           }
         }
         return serializeReturn(results);
