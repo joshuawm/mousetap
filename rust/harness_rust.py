@@ -33,6 +33,7 @@ Rust snake_case (twoSum -> two_sum), as LeetCode itself does.
 """
 
 import json
+import os
 import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -49,6 +50,33 @@ use std::rc::*;
 # without E0252 "defined multiple times".
 assert CRATE_ATTRS_AND_USES.endswith("\n")
 LINE_OFFSET = CRATE_ATTRS_AND_USES.count("\n")
+
+
+RUNTIME_RLIB_STUB = """
+extern crate _lc;
+use _lc::{ListNode, TreeNode};
+
+struct Solution;
+"""
+
+
+def emit_rlib_source() -> str:
+    """Return standalone crate source for precompiling lib_lc.rlib."""
+    idx = RUNTIME.index("mod _lc {")
+    body = RUNTIME[idx + len("mod _lc {") :].rsplit("}", 1)[0]
+    return "#![allow(dead_code, unused_imports, unused_variables, clippy::all)]\n" + body
+
+
+def _find_harness_rlib() -> Optional[str]:
+    env = (os.environ.get("LC_RUST_HARNESS_RLIB") or "").strip()
+    if env == "0":
+        return None
+    if env and os.path.isfile(env):
+        return env
+    for p in ("/opt/lc-debug/rust/lib_lc.rlib", "/tmp/lib_lc.rlib"):
+        if os.path.isfile(p):
+            return p
+    return None
 
 
 RUNTIME = r"""
@@ -1035,7 +1063,8 @@ fn main() {{
 }}
 """
 
-    source = CRATE_ATTRS_AND_USES + code_block + RUNTIME + main_fn
+    runtime_block = RUNTIME_RLIB_STUB if _find_harness_rlib() else RUNTIME
+    source = CRATE_ATTRS_AND_USES + code_block + runtime_block + main_fn
     return {
         "source": source,
         "line_offset": LINE_OFFSET,

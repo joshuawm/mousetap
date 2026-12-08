@@ -49,24 +49,45 @@ work=$(mktemp -d /tmp/rustc-wasi.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 obj=$work/$(basename "$src").o
 
+# Optional precompiled harness rlib (built from harness_rust.py's mod _lc with
+# debuginfo=0 so user edits only compile ~25 lines instead of ~730 lines).
+LC_RLIB="${LC_RUST_HARNESS_RLIB:-}"
+if [ -z "$LC_RLIB" ]; then
+    if [ -f /opt/lc-debug/rust/lib_lc.rlib ]; then
+        LC_RLIB=/opt/lc-debug/rust/lib_lc.rlib
+    elif [ -f /tmp/lib_lc.rlib ]; then
+        LC_RLIB=/tmp/lib_lc.rlib
+    fi
+elif [ "$LC_RLIB" = "0" ] || [ ! -f "$LC_RLIB" ]; then
+    LC_RLIB=""
+fi
+
 # 1) compile to an aarch64 ELF object with debug info (panic=abort: matches the
 #    abort sysroot; the shim provides the OOM handler accordingly).
+#    codegen-units=1 avoids splitting a small file into 16 sequential LLVM
+#    modules on single-threaded WASI (~2.2x faster rustc.wasm); embed-bitcode=no
+#    skips unnecessary LTO bitcode emission.
 # shellcheck disable=SC2086
 rustc.wasm --edition 2021 -C opt-level=0 -g -C panic=abort \
+    -C codegen-units=1 -C embed-bitcode=no \
     --emit=obj --crate-type bin \
     --sysroot "$RUST_SYSROOT" \
     --target aarch64-unknown-linux-musl \
+    ${LC_RLIB:+--extern _lc="$LC_RLIB"} \
     $extra "$src" -o "$obj"
 
 # 2) link with ld.lld (from llvm.wasm multicall) + musl CRT + libgcc.
+#    --gc-sections drops unreferenced std sections (~1.5x faster link and ~47%
+#    smaller ELF for GDB to load).
 GCCLIB=$(ls -d /usr/lib/gcc/aarch64-alpine-linux-musl/* 2>/dev/null | sort | tail -n 1 || true)
-set -- ld.lld -flavor gnu \
+set -- ld.lld -flavor gnu --gc-sections \
     -dynamic-linker /lib/ld-musl-aarch64.so.1 -pie --eh-frame-hdr \
     -L"$SELF" -L"$RLIBDIR"
 [ -n "$GCCLIB" ] && set -- "$@" -L"$GCCLIB"
 set -- "$@" "$SELF/Scrt1.o" "$SELF/crti.o"
 [ -n "$GCCLIB" ] && [ -f "$GCCLIB/crtbeginS.o" ] && set -- "$@" "$GCCLIB/crtbeginS.o"
 set -- "$@" "$obj" "$SHIM"
+[ -n "$LC_RLIB" ] && set -- "$@" "$LC_RLIB"
 # std rlibs: fixed dependency set of the abort-sysroot (hash-suffixed names resolved at image build time)
 for r in "$RLIBDIR"/*.rlib; do set -- "$@" "$r"; done
 set -- "$@" -lc -lunwind

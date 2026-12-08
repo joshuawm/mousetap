@@ -101,6 +101,18 @@ sudo chmod 755 /opt/lc-debug/gdb_daemon.py
 sudo cp /mnt/daemon-rust/harness_rust.py /mnt/daemon-rust/rust_inspect.py /opt/lc-debug/
 sudo chmod 644 /opt/lc-debug/harness_rust.py /opt/lc-debug/rust_inspect.py
 
+echo "=== Precompiling /opt/lc-debug/rust/lib_lc.rlib (debuginfo=0 harness crate) ==="
+python3 -c "import sys; sys.path.insert(0, '/opt/lc-debug'); import harness_rust; open('/tmp/_lc.rs', 'w').write(harness_rust.emit_rlib_source())"
+rustc.wasm --edition 2021 --crate-name _lc --crate-type rlib \
+    -C opt-level=0 -C debuginfo=0 -C panic=abort -C embed-bitcode=no \
+    --sysroot /opt/lc-debug/rust/sysroot \
+    --target aarch64-unknown-linux-musl \
+    /tmp/_lc.rs -o /tmp/lib_lc.rlib
+sudo mv /tmp/lib_lc.rlib /opt/lc-debug/rust/lib_lc.rlib
+sudo chmod 644 /opt/lc-debug/rust/lib_lc.rlib
+rm -f /tmp/_lc.rs
+ls -lh /opt/lc-debug/rust/lib_lc.rlib
+
 echo "=== Smoke test: compile + link + run twosum via rustc-wasi ==="
 cp /mnt/toolchain/twosum.rs /tmp/twosum.rs
 time /opt/lc-debug/rustc-wasi /tmp/twosum.rs -o /tmp/twosum
