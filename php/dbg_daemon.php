@@ -1,0 +1,533 @@
+#!/usr/bin/env php
+<?php
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Resident PHP 8.5 debug daemon for LeetCode problems (stdlib only, token_get_all AST instrumentation).
+// Protocol: line-delimited JSON over stdin/stdout.
+// Commands: start, continue, stepOver, stepInto, stepOut, eval, quit.
+// Events:   ready, stopped, evalResult, exited, error.
+
+class ListNode {
+    public int $val;
+    public ?ListNode $next;
+    public function __construct(int $val = 0, ?ListNode $next = null) {
+        $this->val = $val;
+        $this->next = $next;
+    }
+}
+
+class TreeNode {
+    public int $val;
+    public ?TreeNode $left;
+    public ?TreeNode $right;
+    public function __construct(int $val = 0, ?TreeNode $left = null, ?TreeNode $right = null) {
+        $this->val = $val;
+        $this->left = $left;
+        $this->right = $right;
+    }
+}
+
+class __LcAbortRun extends \Exception {}
+class __LcTimeLimit extends \Exception {}
+
+class __LcDbg {
+    public static $protoOut;
+    public static $protoIn;
+    public static array $breakpoints = [];
+    public static string $mode = 'run';
+    public static int $depth = 0;
+    public static int $targetDepth = -1;
+    public static int $steps = 0;
+    public static float $startTime = 0.0;
+    public static float $timeLimitSec = 15.0;
+    public static bool $daemonQuitting = false;
+    public static string $stdoutBuf = '';
+    public static int $stdoutCursor = 0;
+
+    public static function emit(array $obj): void {
+        fwrite(self::$protoOut, json_encode($obj, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
+        fflush(self::$protoOut);
+    }
+
+    public static function reset(array $bps): void {
+        self::$breakpoints = array_fill_keys(array_map('intval', $bps), true);
+        self::$mode = 'run';
+        self::$depth = 0;
+        self::$targetDepth = -1;
+        self::$steps = 0;
+        self::$startTime = microtime(true);
+        self::$stdoutBuf = '';
+        self::$stdoutCursor = 0;
+    }
+
+    public static function enter(): void { self::$depth++; }
+    public static function exitFn(): void { if (self::$depth > 0) self::$depth--; }
+
+    public static function drainStdout(): string {
+        if (ob_get_level() > 0) {
+            $chunk = ob_get_contents();
+            if ($chunk !== false && $chunk !== '') {
+                self::$stdoutBuf .= $chunk;
+                ob_clean();
+            }
+        }
+        $len = strlen(self::$stdoutBuf);
+        if (self::$stdoutCursor >= $len) return '';
+        $delta = substr(self::$stdoutBuf, self::$stdoutCursor);
+        self::$stdoutCursor = $len;
+        return strlen($delta) > 65536 ? substr($delta, 0, 65536) : $delta;
+    }
+
+    public static function serializeList(?ListNode $head, int $max = 64): array {
+        $out = [];
+        $seen = [];
+        $cur = $head;
+        while ($cur !== null && count($out) < $max) {
+            $id = spl_object_id($cur);
+            if (isset($seen[$id])) { $out[] = '<cycle>'; break; }
+            $seen[$id] = true;
+            $out[] = $cur->val;
+            $cur = $cur->next;
+        }
+        return $out;
+    }
+
+    public static function serializeTree(?TreeNode $root, int $max = 64): array {
+        if ($root === null) return [];
+        $out = [];
+        $q = [$root];
+        $seen = [];
+        $count = 0;
+        while (!empty($q) && $count < $max) {
+            $cur = array_shift($q);
+            if ($cur === null) { $out[] = null; continue; }
+            $id = spl_object_id($cur);
+            if (isset($seen[$id])) { $out[] = '<cycle>'; continue; }
+            $seen[$id] = true;
+            $out[] = $cur->val;
+            $count++;
+            $q[] = $cur->left;
+            $q[] = $cur->right;
+        }
+        while (!empty($out) && end($out) === null) array_pop($out);
+        return $out;
+    }
+
+    public static function summarize($val, int $depth = 0) {
+        if ($val === null || is_bool($val) || is_int($val)) return $val;
+        if (is_float($val)) return is_finite($val) ? $val : (string)$val;
+        if (is_string($val)) return strlen($val) > 256 ? substr($val, 0, 256) . '...' : $val;
+        if ($val instanceof ListNode) {
+            return ['$type' => 'ListNode', 'val' => $val->val, 'list' => self::serializeList($val)];
+        }
+        if ($val instanceof TreeNode) {
+            return ['$type' => 'TreeNode', 'val' => $val->val, 'tree' => self::serializeTree($val)];
+        }
+        if ($depth >= 3) return is_object($val) ? '<' . get_class($val) . '>' : '<array>';
+        if (is_array($val)) {
+            $isList = array_is_list($val);
+            $out = [];
+            $n = 0;
+            foreach ($val as $k => $v) {
+                if ($n++ >= 32) {
+                    if ($isList) $out[] = '...'; else $out['...'] = '(' . count($val) . ' items)';
+                    break;
+                }
+                if ($isList) $out[] = self::summarize($v, $depth + 1);
+                else $out[(string)$k] = self::summarize($v, $depth + 1);
+            }
+            return $out;
+        }
+        if (is_object($val)) return '<' . get_class($val) . '>';
+        return (string)$val;
+    }
+
+    public static function step(int $line, string $func, array $vars): void {
+        self::$steps++;
+        if ((self::$steps & 0x3FF) === 0 && self::$timeLimitSec > 0) {
+            if ((microtime(true) - self::$startTime) > self::$timeLimitSec) {
+                throw new __LcTimeLimit();
+            }
+        }
+
+        $shouldPause = isset(self::$breakpoints[$line])
+            || self::$mode === 'stepInto'
+            || (self::$mode === 'stepOver' && self::$depth <= self::$targetDepth)
+            || (self::$mode === 'stepOut' && self::$depth < self::$targetDepth);
+        if (!$shouldPause) return;
+
+        $locals = [];
+        foreach ($vars as $k => $v) {
+            if ($k === 'this' || str_starts_with($k, '__lc')) continue;
+            $locals['$' . $k] = self::summarize($v, 0);
+        }
+
+        self::emit([
+            'event' => 'stopped',
+            'line' => $line,
+            'function' => $func,
+            'locals' => (object)$locals,
+            'stdout' => self::drainStdout(),
+        ]);
+
+        while (true) {
+            $raw = fgets(self::$protoIn);
+            if ($raw === false) {
+                self::$daemonQuitting = true;
+                throw new __LcAbortRun();
+            }
+            $raw = trim($raw);
+            if ($raw === '') continue;
+            $cmsg = json_decode($raw, true);
+            if (!is_array($cmsg)) {
+                self::emit(['event' => 'error', 'message' => 'Invalid JSON']);
+                continue;
+            }
+            if (isset($cmsg['breakpoints']) && is_array($cmsg['breakpoints'])) {
+                self::$breakpoints = array_fill_keys(array_map('intval', $cmsg['breakpoints']), true);
+            }
+            $cmd = $cmsg['cmd'] ?? '';
+            if ($cmd === 'continue') {
+                self::$mode = 'run'; self::$targetDepth = -1; return;
+            } elseif ($cmd === 'stepInto') {
+                self::$mode = 'stepInto'; self::$targetDepth = self::$depth; return;
+            } elseif ($cmd === 'stepOver') {
+                self::$mode = 'stepOver'; self::$targetDepth = self::$depth; return;
+            } elseif ($cmd === 'stepOut') {
+                self::$mode = 'stepOut'; self::$targetDepth = self::$depth; return;
+            } elseif ($cmd === 'eval') {
+                $expr = trim((string)($cmsg['expr'] ?? ''));
+                $key = ltrim($expr, '$');
+                if (array_key_exists($key, $vars)) {
+                    self::emit(['event' => 'evalResult', 'value' => self::summarize($vars[$key], 0)]);
+                } else {
+                    self::emit(['event' => 'evalResult', 'error' => "Variable not in scope: $expr"]);
+                }
+            } elseif ($cmd === 'quit') {
+                throw new __LcAbortRun();
+            } else {
+                self::emit(['event' => 'error', 'message' => "Unknown command while paused: $cmd"]);
+            }
+        }
+    }
+}
+
+function __lc_instrument(string $userCode, string $classSuffix): string {
+    // Strip leading <?php if present so we can wrap cleanly.
+    $code = preg_replace('/^\s*<\?(php)?\s*/i', '', $userCode);
+    $tokens = token_get_all("<?php\n" . $code);
+    $out = '';
+    $n = count($tokens);
+    $braceDepth = 0;
+    $inFunc = false;
+    $funcName = '<top>';
+    $funcBraceDepth = -1;
+    $pendingFunc = false;
+    $expectStmt = false;
+
+    for ($i = 1; $i < $n; $i++) {
+        $tok = $tokens[$i];
+        $isArr = is_array($tok);
+        $id = $isArr ? $tok[0] : null;
+        $text = $isArr ? $tok[1] : $tok;
+        $line = $isArr ? ($tok[2] - 1) : 0;
+
+        // Rename `class Solution` -> `class Solution_<suffix>` so multiple runs coexist in one PHP process.
+        if ($id === T_CLASS) {
+            $out .= $text;
+            for ($j = $i + 1; $j < $n; $j++) {
+                $t2 = $tokens[$j];
+                if (is_array($t2) && $t2[0] === T_STRING && strcasecmp($t2[1], 'Solution') === 0) {
+                    $tokens[$j][1] = 'Solution_' . $classSuffix;
+                    break;
+                }
+                if (!is_array($t2) || ($t2[0] !== T_WHITESPACE && $t2[0] !== T_COMMENT)) break;
+            }
+            continue;
+        }
+
+        if ($id === T_FUNCTION) {
+            $pendingFunc = true;
+            for ($j = $i + 1; $j < $n; $j++) {
+                $t2 = $tokens[$j];
+                if (is_array($t2) && $t2[0] === T_STRING) { $funcName = $t2[1]; break; }
+                if (!is_array($t2) && $t2 === '(') break;
+            }
+            $out .= $text;
+            continue;
+        }
+
+        if ($text === '{') {
+            $braceDepth++;
+            $out .= $text;
+            if ($pendingFunc) {
+                $pendingFunc = false;
+                $inFunc = true;
+                $funcBraceDepth = $braceDepth;
+                $out .= ' __LcDbg::enter(); try { ';
+                $expectStmt = true;
+            } elseif ($inFunc) {
+                $expectStmt = true;
+            }
+            continue;
+        }
+
+        if ($text === '}') {
+            if ($inFunc && $braceDepth === $funcBraceDepth) {
+                $out .= ' } finally { __LcDbg::exitFn(); } }';
+                $inFunc = false;
+                $funcBraceDepth = -1;
+                $expectStmt = false;
+            } else {
+                $out .= $text;
+                if ($inFunc) $expectStmt = true;
+            }
+            $braceDepth--;
+            continue;
+        }
+
+        if ($inFunc && $expectStmt) {
+            if ($id === T_WHITESPACE || $id === T_COMMENT || $id === T_DOC_COMMENT) {
+                $out .= $text;
+                continue;
+            }
+            if ($id !== T_ELSE && $id !== T_ELSEIF && $id !== T_CATCH && $id !== T_FINALLY && $id !== T_CASE && $id !== T_DEFAULT) {
+                $fnLit = addslashes($funcName);
+                $out .= "__LcDbg::step($line, '$fnLit', get_defined_vars()); ";
+            }
+            $expectStmt = false;
+        }
+
+        $out .= $text;
+        if ($inFunc && $text === ';') {
+            // Look ahead: don't inject inside for(;;) header (heuristic: track parens? Simpler: only inject when parenDepth == 0)
+            $expectStmt = true;
+        }
+    }
+    return $out;
+}
+
+// Refined instrumentor that tracks parenthesis depth so `for ($i = 0; $i < $n; $i++)` is never broken!
+function __lc_instrument_safe(string $userCode, string $classSuffix): string {
+    $code = preg_replace('/^\s*<\?(php)?\s*/i', '', $userCode);
+    $tokens = token_get_all("<?php\n" . $code);
+    $out = '';
+    $n = count($tokens);
+    $braceDepth = 0;
+    $parenDepth = 0;
+    $inFunc = false;
+    $funcName = '<top>';
+    $funcBraceDepth = -1;
+    $pendingFunc = false;
+    $expectStmt = false;
+
+    for ($i = 1; $i < $n; $i++) {
+        $tok = $tokens[$i];
+        $isArr = is_array($tok);
+        $id = $isArr ? $tok[0] : null;
+        $text = $isArr ? $tok[1] : $tok;
+        $line = $isArr ? ($tok[2] - 1) : 0;
+
+        if ($text === '(') $parenDepth++;
+        elseif ($text === ')') $parenDepth--;
+
+        if ($id === T_CLASS) {
+            $out .= $text;
+            for ($j = $i + 1; $j < $n; $j++) {
+                $t2 = $tokens[$j];
+                if (is_array($t2) && $t2[0] === T_STRING && strcasecmp($t2[1], 'Solution') === 0) {
+                    $tokens[$j][1] = 'Solution_' . $classSuffix;
+                    break;
+                }
+                if (!is_array($t2) || ($t2[0] !== T_WHITESPACE && $t2[0] !== T_COMMENT)) break;
+            }
+            continue;
+        }
+
+        if ($id === T_FUNCTION && $parenDepth === 0) {
+            $pendingFunc = true;
+            for ($j = $i + 1; $j < $n; $j++) {
+                $t2 = $tokens[$j];
+                if (is_array($t2) && $t2[0] === T_STRING) { $funcName = $t2[1]; break; }
+                if (!is_array($t2) && $t2 === '(') break;
+            }
+            $out .= $text;
+            continue;
+        }
+
+        if ($text === '{') {
+            $braceDepth++;
+            $out .= $text;
+            if ($pendingFunc) {
+                $pendingFunc = false;
+                $inFunc = true;
+                $funcBraceDepth = $braceDepth;
+                $out .= ' __LcDbg::enter(); try { ';
+                $expectStmt = true;
+            } elseif ($inFunc && $parenDepth === 0) {
+                $expectStmt = true;
+            }
+            continue;
+        }
+
+        if ($text === '}') {
+            if ($inFunc && $braceDepth === $funcBraceDepth) {
+                $out .= ' } finally { __LcDbg::exitFn(); } }';
+                $inFunc = false;
+                $funcBraceDepth = -1;
+                $expectStmt = false;
+            } else {
+                $out .= $text;
+                if ($inFunc && $parenDepth === 0) $expectStmt = true;
+            }
+            $braceDepth--;
+            continue;
+        }
+
+        if ($inFunc && $expectStmt && $parenDepth === 0) {
+            if ($id === T_WHITESPACE || $id === T_COMMENT || $id === T_DOC_COMMENT) {
+                $out .= $text;
+                continue;
+            }
+            if ($id !== T_ELSE && $id !== T_ELSEIF && $id !== T_CATCH && $id !== T_FINALLY && $id !== T_CASE && $id !== T_DEFAULT) {
+                $fnLit = addslashes($funcName);
+                $out .= "__LcDbg::step($line, '$fnLit', get_defined_vars()); ";
+            }
+            $expectStmt = false;
+        }
+
+        $out .= $text;
+        if ($inFunc && $parenDepth === 0 && $text === ';') {
+            $expectStmt = true;
+        }
+    }
+    return $out;
+}
+
+function __lc_deserialize_list($arr): ?ListNode {
+    if (!is_array($arr) || empty($arr)) return null;
+    $dummy = new ListNode(0);
+    $cur = $dummy;
+    foreach ($arr as $v) {
+        $cur->next = new ListNode((int)$v);
+        $cur = $cur->next;
+    }
+    return $dummy->next;
+}
+
+function __lc_deserialize_tree($arr): ?TreeNode {
+    if (!is_array($arr) || empty($arr) || $arr[0] === null) return null;
+    $root = new TreeNode((int)$arr[0]);
+    $q = [$root];
+    $i = 1;
+    $n = count($arr);
+    while (!empty($q) && $i < $n) {
+        $cur = array_shift($q);
+        if ($i < $n && $arr[$i] !== null) {
+            $cur->left = new TreeNode((int)$arr[$i]);
+            $q[] = $cur->left;
+        }
+        $i++;
+        if ($i < $n && $arr[$i] !== null) {
+            $cur->right = new TreeNode((int)$arr[$i]);
+            $q[] = $cur->right;
+        }
+        $i++;
+    }
+    return $root;
+}
+
+function __lc_deserialize_param(string $type, string $raw) {
+    $val = json_decode($raw, true);
+    if ($type === 'ListNode') return __lc_deserialize_list($val);
+    if ($type === 'TreeNode') return __lc_deserialize_tree($val);
+    return $val;
+}
+
+__LcDbg::$protoIn = STDIN;
+__LcDbg::$protoOut = STDOUT;
+__LcDbg::$timeLimitSec = (float)(getenv('LC_TIME_LIMIT') ?: 15);
+__LcDbg::emit(['event' => 'ready']);
+
+$runSeq = 0;
+while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false) {
+    $line = trim($line);
+    if ($line === '') continue;
+    $msg = json_decode($line, true);
+    if (!is_array($msg)) {
+        __LcDbg::emit(['event' => 'error', 'message' => 'Invalid JSON']);
+        continue;
+    }
+    $cmd = $msg['cmd'] ?? '';
+    if ($cmd === 'quit') break;
+    if ($cmd !== 'start') {
+        __LcDbg::emit(['event' => 'error', 'message' => "Unknown command: $cmd"]);
+        continue;
+    }
+
+    $runSeq++;
+    $suffix = (string)$runSeq;
+    $code = (string)($msg['code'] ?? '');
+    $testCase = (string)($msg['testCase'] ?? '');
+    $meta = is_array($msg['metaData'] ?? null) ? $msg['metaData'] : [];
+    $bps = is_array($msg['breakpoints'] ?? null) ? $msg['breakpoints'] : [];
+
+    $instrumented = __lc_instrument_safe($code, $suffix);
+    try {
+        eval($instrumented);
+    } catch (\Throwable $e) {
+        __LcDbg::emit(['event' => 'exited', 'returnValue' => null, 'stdout' => '', 'error' => $e->getMessage()]);
+        continue;
+    }
+
+    $clsName = 'Solution_' . $suffix;
+    $fnName = (string)($meta['name'] ?? '');
+    if (!class_exists($clsName)) {
+        __LcDbg::emit(['event' => 'exited', 'returnValue' => null, 'stdout' => '', 'error' => "Class 'Solution' not found"]);
+        continue;
+    }
+    $sol = new $clsName();
+    if (!method_exists($sol, $fnName)) {
+        __LcDbg::emit(['event' => 'exited', 'returnValue' => null, 'stdout' => '', 'error' => "Method '$fnName' not found on Solution"]);
+        continue;
+    }
+
+    $paramDefs = is_array($meta['params'] ?? null) ? $meta['params'] : [];
+    $rawLines = array_values(array_filter(explode("\n", $testCase), fn($l) => trim($l) !== ''));
+    $args = [];
+    foreach ($paramDefs as $idx => $p) {
+        $args[] = __lc_deserialize_param((string)($p['type'] ?? ''), $rawLines[$idx] ?? 'null');
+    }
+
+    __LcDbg::reset($bps);
+    ob_start();
+    $retVal = null;
+    $errStr = null;
+    $aborted = false;
+
+    try {
+        $rawRes = $sol->$fnName(...$args);
+        $retType = (string)($meta['return']['type'] ?? 'void');
+        if ($retType !== 'void' && $rawRes !== null) {
+            if ($rawRes instanceof ListNode) $retVal = __LcDbg::serializeList($rawRes);
+            elseif ($rawRes instanceof TreeNode) $retVal = __LcDbg::serializeTree($rawRes);
+            else $retVal = __LcDbg::summarize($rawRes, 0);
+        }
+    } catch (__LcAbortRun $e) {
+        $aborted = true;
+    } catch (__LcTimeLimit $e) {
+        $errStr = 'Time limit exceeded';
+    } catch (\Throwable $e) {
+        $errStr = get_class($e) . ': ' . $e->getMessage();
+    } finally {
+        $tailOut = __LcDbg::drainStdout();
+        if (ob_get_level() > 0) ob_end_clean();
+    }
+
+    if ($aborted) continue;
+    __LcDbg::emit([
+        'event' => 'exited',
+        'returnValue' => $retVal,
+        'stdout' => $tailOut,
+        'error' => $errStr,
+    ]);
+}
