@@ -71,6 +71,20 @@ const TARGETS = {
     wasi: true,
     warmup: null,
   },
+  php: {
+    distro: path.join(ASSETS, "lang-php.erofs"),
+    memoryMiB: 256,
+    daemonCmd: "php /opt/lc-debug/php/dbg_daemon.php",
+    wasi: false,
+    warmup: null,
+  },
+  ruby: {
+    distro: path.join(ASSETS, "lang-ruby.erofs"),
+    memoryMiB: 256,
+    daemonCmd: "ruby --disable-gems /opt/lc-debug/ruby/dbg_daemon.rb",
+    wasi: false,
+    warmup: null,
+  },
 };
 
 async function readUntilJsonEvent(reader, dec, carryRef, eventName) {
