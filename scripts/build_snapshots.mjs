@@ -121,6 +121,13 @@ const TARGETS = {
       breakpoints: [],
     },
   },
+  dart: {
+    distro: path.join(ASSETS, "lang-dart.erofs"),
+    memoryMiB: 384,
+    daemonCmd: "/opt/lc-debug/dart/dbg_daemon",
+    wasi: false,
+    warmup: null,
+  },
 };
 
 async function readUntilJsonEvent(reader, dec, carryRef, eventName) {
