@@ -85,6 +85,24 @@ const TARGETS = {
     wasi: false,
     warmup: null,
   },
+  csharp: {
+    distro: path.join(ASSETS, "lang-csharp.erofs"),
+    memoryMiB: 384,
+    daemonCmd: "env DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_NOLOGO=1 dotnet /opt/lc-debug/csharp/LcCSharpDaemon.dll",
+    wasi: false,
+    // Pre-warm Roslyn + AST rewriter in RAM before snapshot so user runs compile in ~0.85 s instead of ~25 s.
+    warmup: {
+      cmd: "start",
+      metaData: {
+        name: "Warmup",
+        params: [{ name: "x", type: "integer" }],
+        return: { type: "integer" },
+      },
+      code: "public class Solution {\n  public int Warmup(int x) {\n    return x + 1;\n  }\n}\n",
+      testCase: "1",
+      breakpoints: [],
+    },
+  },
 };
 
 async function readUntilJsonEvent(reader, dec, carryRef, eventName) {
