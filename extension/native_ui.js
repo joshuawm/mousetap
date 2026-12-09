@@ -17,7 +17,8 @@
   const L = {
     debugBtn: "Debug",
     tabTitle: isZh ? "调试" : "Debug",
-    noVars: isZh ? "当前未暂停" : "Not paused.",
+    varsIdle: isZh ? "未在调试，断点暂停后在此显示变量" : "Not debugging. Variables appear here when paused.",
+    varsRunning: isZh ? "运行中，等待断点暂停..." : "Running, waiting for breakpoint...",
     noLocalsInFrame: isZh ? "当前栈帧暂无局部变量" : "No local variables in current frame.",
     idleHint: isZh
       ? "点击行号左侧打断点，按顶部 Debug 开始调试"
@@ -475,7 +476,7 @@
     b.style.display = "block";
   }
 
-  function clearVariables(msg = L.noVars) {
+  function clearVariables(msg = L.varsIdle) {
     if (!dom) return;
     dom.varList.innerHTML = `<div class="empty-state">${msg}</div>`;
   }
@@ -484,7 +485,7 @@
     state.sessionState = "idle";
     resetEvalQueue();
     setMonacoActiveLine(null);
-    clearVariables(L.noVars);
+    clearVariables(L.varsIdle);
     clearWatchValues();
     updateControls();
     setStatus(statusCls, statusMsg);
@@ -750,7 +751,7 @@
         state.sessionState = "idle";
         resetEvalQueue();
         setMonacoActiveLine(null);
-        clearVariables(L.noVars);
+        clearVariables(L.varsIdle);
         clearWatchValues();
         if (ev.stdout) {
           state.stdout += ev.stdout;
@@ -844,6 +845,7 @@
     if (state.sessionState !== "paused") return;
     resetEvalQueue();
     state.sessionState = "running";
+    if (cmd === "continue") clearVariables(L.varsRunning);
     updateControls();
     setStatus("running", `Executing ${cmd}...`);
     sendPortCmd(cmd);
@@ -1182,6 +1184,7 @@
       .body {
         display: grid;
         grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
         flex: 1;
         min-height: 0;
         overflow: hidden;
@@ -1229,7 +1232,9 @@
       .sec-action:hover { background: var(--fill-3); color: var(--text); }
       .scroll {
         flex: 1;
+        min-height: 0;
         overflow: auto;
+        overscroll-behavior: contain;
         padding: 0 16px 12px;
         display: flex;
         flex-direction: column;
@@ -1361,12 +1366,12 @@
         white-space: pre-wrap;
         word-break: break-word;
         color: var(--text);
-        max-height: 220px;
-        overflow: auto;
+        overflow-x: auto;
       }
-      #p-eval-history { display: flex; flex-direction: column; gap: 6px; }
+      #p-eval-history { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
       #p-eval-history:empty { display: none; }
       .eval-item {
+        flex-shrink: 0;
         font-family: var(--mono);
         font-size: 13px;
         line-height: 20px;
@@ -1391,7 +1396,7 @@
     root.appendChild(style);
 
     const wrap = document.createElement("div");
-    wrap.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;";
+    wrap.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;";
     wrap.innerHTML = `
       <div class="infobar">
         <span id="p-headline" class="headline">
@@ -1409,7 +1414,7 @@
         <div class="col">
           <div class="pane-section vars-sec">
             <div class="sec-head"><span>${L.varsTitle}</span></div>
-            <div id="p-vars" class="scroll"><div class="empty-state">${L.noVars}</div></div>
+            <div id="p-vars" class="scroll"><div class="empty-state">${L.varsIdle}</div></div>
           </div>
           <div class="pane-section watch-sec">
             <div class="sec-head">
@@ -1560,6 +1565,10 @@
       }
       #lc-debug-tab-divider[data-theme="light"] { background: rgba(0, 0, 0, 0.08); }
       #lc-debug-tab-btn {
+        position: relative;
+        z-index: 2;
+        flex-shrink: 0;
+        pointer-events: auto;
         display: inline-flex;
         align-items: center;
         gap: 4px;
@@ -1592,6 +1601,8 @@
       #lc-debug-panel-host.lc-dbg-panel-inline {
         position: absolute;
         inset: 0;
+        min-height: 0;
+        overflow: hidden;
         z-index: 30;
         display: none;
       }
@@ -1699,6 +1710,37 @@
     return btn;
   }
 
+  function bindTabButtonEvents(tab) {
+    if (!tab || tab.dataset.lcTabBound === "1") return;
+    tab.dataset.lcTabBound = "1";
+    tab.tabIndex = 0;
+    tab.setAttribute("aria-selected", state.panelOpen ? "true" : "false");
+    const activateTab = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      openDebugPanel();
+    };
+    const stopPropagationOnly = (e) => {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    };
+    // flexlayout-react initiates tab drag/capture on pointerdown/mousedown and swallows click
+    tab.addEventListener("pointerdown", activateTab);
+    tab.addEventListener("mousedown", activateTab);
+    tab.addEventListener("touchstart", activateTab, { passive: false });
+    tab.addEventListener("click", activateTab);
+    tab.addEventListener("pointerup", stopPropagationOnly);
+    tab.addEventListener("mouseup", stopPropagationOnly);
+    tab.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        openDebugPanel();
+      }
+    });
+  }
+
   function createTabButton() {
     const tab = document.createElement("div");
     tab.id = "lc-debug-tab-btn";
@@ -1714,11 +1756,7 @@
       <span>${L.tabTitle}</span>
       <span class="lc-dbg-tab-dot"></span>
     `;
-    tab.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openDebugPanel();
-    });
+    bindTabButtonEvents(tab);
     return tab;
   }
 
@@ -1732,16 +1770,27 @@
   }
 
   function openDebugPanel() {
-    ensureMounted();
     state.panelOpen = true;
-    if (panelHostEl) panelHostEl.style.display = "flex";
-    if (tabBtnEl) tabBtnEl.classList.add("lc-dbg-tab-active");
+    ensureMounted();
+    if (panelHostEl) {
+      panelHostEl.style.display = "flex";
+      if (!state.usingFallbackDrawer && panelHostEl.parentElement) {
+        panelHostEl.parentElement.scrollTop = 0;
+      }
+    }
+    if (tabBtnEl) {
+      tabBtnEl.classList.add("lc-dbg-tab-active");
+      tabBtnEl.setAttribute("aria-selected", "true");
+    }
   }
 
   function closeDebugPanel() {
     state.panelOpen = false;
     if (panelHostEl) panelHostEl.style.display = "none";
-    if (tabBtnEl) tabBtnEl.classList.remove("lc-dbg-tab-active");
+    if (tabBtnEl) {
+      tabBtnEl.classList.remove("lc-dbg-tab-active");
+      tabBtnEl.setAttribute("aria-selected", "false");
+    }
   }
 
   function ensureMounted() {
@@ -1768,6 +1817,7 @@
 
       if (!tabBtnEl || !document.contains(tabBtnEl)) {
         tabBtnEl = document.getElementById("lc-debug-tab-btn") || createTabButton();
+        bindTabButtonEvents(tabBtnEl);
         const divider = document.getElementById("lc-debug-tab-divider") || document.createElement("div");
         divider.id = "lc-debug-tab-divider";
         bottomAnchor.tabbar.appendChild(divider);
@@ -1776,14 +1826,15 @@
 
       if (observedTabbar !== bottomAnchor.tabbar) {
         observedTabbar = bottomAnchor.tabbar;
-        bottomAnchor.tabbar.addEventListener(
-          "click",
-          (e) => {
-            if (tabBtnEl && (e.target === tabBtnEl || tabBtnEl.contains(e.target))) return;
-            closeDebugPanel();
-          },
-          true
-        );
+        const isDebugTabTarget = (target) =>
+          Boolean(target && target.closest && target.closest("#lc-debug-tab-btn, #lc-debug-tab-divider"));
+        const onTabbarInteract = (e) => {
+          if (isDebugTabTarget(e.target)) return;
+          closeDebugPanel();
+        };
+        bottomAnchor.tabbar.addEventListener("pointerdown", onTabbarInteract, true);
+        bottomAnchor.tabbar.addEventListener("mousedown", onTabbarInteract, true);
+        bottomAnchor.tabbar.addEventListener("click", onTabbarInteract, true);
       }
 
       const containerStyle = getComputedStyle(bottomAnchor.contentContainer);
