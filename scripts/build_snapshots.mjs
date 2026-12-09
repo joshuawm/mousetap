@@ -172,6 +172,87 @@ const TARGETS = {
     wasi: true,
     warmup: null,
   },
+  erlang: {
+    distro: path.join(ASSETS, "lang-beam.erofs"),
+    memoryMiB: 256,
+    daemonCmd: "erl -noshell -pa /opt/lc-debug/erlang -s lc_dbg_daemon main",
+    wasi: false,
+    warmup: {
+      cmd: "start",
+      metaData: {
+        name: "warmup",
+        params: [{ name: "x", type: "integer" }],
+        return: { type: "integer" },
+      },
+      code: "warmup(X) ->\n    X + 1.\n",
+      testCase: "1",
+      breakpoints: [],
+    },
+  },
+  elixir: {
+    distro: path.join(ASSETS, "lang-beam.erofs"),
+    memoryMiB: 256,
+    daemonCmd: "elixir /opt/lc-debug/elixir/dbg_daemon.exs",
+    wasi: false,
+    warmup: {
+      cmd: "start",
+      metaData: {
+        name: "warmup",
+        params: [{ name: "x", type: "integer" }],
+        return: { type: "integer" },
+      },
+      code: "defmodule Solution do\n  def warmup(x) do\n    x + 1\n  end\nend\n",
+      testCase: "1",
+      breakpoints: [],
+    },
+  },
+  racket: {
+    distro: path.join(ASSETS, "lang-racket.erofs"),
+    memoryMiB: 256,
+    daemonCmd: "/opt/racket/bin/racket /opt/lc-debug/racket/dbg_daemon.rkt",
+    wasi: false,
+    warmup: {
+      cmd: "start",
+      metaData: {
+        name: "warmup",
+        params: [{ name: "x", type: "integer" }],
+        return: { type: "integer" },
+      },
+      code: "(define (warmup x)\n  (+ x 1))\n",
+      testCase: "1",
+      breakpoints: [],
+    },
+  },
+  scala: {
+    distro: path.join(ASSETS, "lang-scala.erofs"),
+    memoryMiB: 512,
+    daemonCmd: "java -Xmx384m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/scala/classes:/opt/lc-debug/scala/* LcScalaDaemon",
+    wasi: false,
+    warmup: [
+      {
+        cmd: "start",
+        metaData: {
+          name: "warmup",
+          params: [{ name: "x", type: "integer" }],
+          return: { type: "integer" },
+        },
+        code: "object Solution {\n  def warmup(x: Int): Int = {\n    x + 1\n  }\n}\n",
+        testCase: "1",
+        breakpoints: [],
+      },
+      {
+        cmd: "start",
+        metaData: {
+          name: "warmup2",
+          params: [{ name: "nums", type: "integer[]" }],
+          return: { type: "integer[]" },
+        },
+        code: "object Solution {\n  def warmup2(nums: Array[Int]): Array[Int] = {\n    val m = scala.collection.mutable.HashMap[Int, Int]()\n    m(nums(0)) = 0\n    Array(m(nums(0)))\n  }\n}\n",
+        testCase: "[1]",
+        breakpoints: [],
+      },
+    ],
+  },
 };
 
 async function readUntilJsonEvent(reader, dec, carryRef, eventName) {

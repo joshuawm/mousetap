@@ -164,6 +164,9 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   kotlinDistroUrl: "./vendor/unkernel/lang-kotlin.erofs",
   dartDistroUrl: "./vendor/unkernel/lang-dart.erofs",
   swiftDistroUrl: "./vendor/unkernel/lang-swift.erofs",
+  beamDistroUrl: "./vendor/unkernel/lang-beam.erofs",
+  racketDistroUrl: "./vendor/unkernel/lang-racket.erofs",
+  scalaDistroUrl: "./vendor/unkernel/lang-scala.erofs",
   pythonSnapshotUrl: "./vendor/unkernel/snap-python.kwsnap.dr",
   javaSnapshotUrl: "./vendor/unkernel/snap-java.kwsnap.dr",
   cppSnapshotUrl: "./vendor/unkernel/snap-cpp.kwsnap.dr",
@@ -174,6 +177,10 @@ export const DEFAULT_UNKERNEL_CONFIG = {
   kotlinSnapshotUrl: "./vendor/unkernel/snap-kotlin.kwsnap.dr",
   dartSnapshotUrl: "./vendor/unkernel/snap-dart.kwsnap.dr",
   swiftSnapshotUrl: "./vendor/unkernel/snap-swift.kwsnap.dr",
+  erlangSnapshotUrl: "./vendor/unkernel/snap-erlang.kwsnap.dr",
+  elixirSnapshotUrl: "./vendor/unkernel/snap-elixir.kwsnap.dr",
+  racketSnapshotUrl: "./vendor/unkernel/snap-racket.kwsnap.dr",
+  scalaSnapshotUrl: "./vendor/unkernel/snap-scala.kwsnap.dr",
   llvmWasmUrl: "./vendor/unkernel/llvm.wasm.dr",
   rustcWasmUrl: "./vendor/unkernel/rustc.wasm.dr",
   swiftFrontendWasmUrl: "./vendor/unkernel/swift-frontend.wasm.dr",
@@ -375,6 +382,7 @@ export class UnkernelAdapter extends DebugAdapter {
       sdkUrl, kernelUrl, distroUrl,
       javaDistroUrl, cppDistroUrl, rustDistroUrl,
       phpDistroUrl, rubyDistroUrl, csharpDistroUrl, kotlinDistroUrl, dartDistroUrl, swiftDistroUrl,
+      beamDistroUrl, racketDistroUrl, scalaDistroUrl,
       wispUrl, pythonDaemonPath, cppDaemonPath, rustDaemonPath,
     } = this.#config;
     const distroMap = {
@@ -388,6 +396,10 @@ export class UnkernelAdapter extends DebugAdapter {
       kotlin: kotlinDistroUrl,
       dart: dartDistroUrl,
       swift: swiftDistroUrl,
+      erlang: beamDistroUrl,
+      elixir: beamDistroUrl,
+      racket: racketDistroUrl,
+      scala: scalaDistroUrl,
     };
     const effectiveDistro = distroMap[this.#language] || distroUrl;
 
@@ -437,6 +449,10 @@ export class UnkernelAdapter extends DebugAdapter {
       kotlin: this.#config.kotlinSnapshotUrl,
       dart: this.#config.dartSnapshotUrl,
       swift: this.#config.swiftSnapshotUrl,
+      erlang: this.#config.erlangSnapshotUrl,
+      elixir: this.#config.elixirSnapshotUrl,
+      racket: this.#config.racketSnapshotUrl,
+      scala: this.#config.scalaSnapshotUrl,
     };
     const snapshotUrl = snapshotMap[this.#language] ?? this.#config.pythonSnapshotUrl;
 
@@ -491,7 +507,7 @@ export class UnkernelAdapter extends DebugAdapter {
           }
         : undefined;
 
-    const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512, swift: 256 };
+    const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512, swift: 256, erlang: 256, elixir: 256, racket: 256, scala: 512 };
     const guestMemoryMiB = memMap[this.#language] || 256;
     const kernelOpts = {
       distro: preparedDistro,
@@ -620,6 +636,22 @@ export class UnkernelAdapter extends DebugAdapter {
     } else if (this.#language === "swift") {
       this.emit({ event: "status", message: "Spawning resident Swift 6 GDB daemon..." });
       this.#proc = await this.#vm.spawn("python3", ["-u", "/opt/lc-debug/gdb_daemon.py", "--lang", "swift"], { pty: false });
+    } else if (this.#language === "erlang") {
+      this.emit({ event: "status", message: "Spawning resident Erlang/OTP BEAM daemon..." });
+      this.#proc = await this.#vm.spawn("erl", ["-noshell", "-pa", "/opt/lc-debug/erlang", "-s", "lc_dbg_daemon", "main"], { pty: false });
+    } else if (this.#language === "elixir") {
+      this.emit({ event: "status", message: "Spawning resident Elixir BEAM daemon..." });
+      this.#proc = await this.#vm.spawn("elixir", ["/opt/lc-debug/elixir/dbg_daemon.exs"], { pty: false });
+    } else if (this.#language === "racket") {
+      this.emit({ event: "status", message: "Spawning resident Racket 9.3 daemon..." });
+      this.#proc = await this.#vm.spawn("/opt/racket/bin/racket", ["/opt/lc-debug/racket/dbg_daemon.rkt"], { pty: false });
+    } else if (this.#language === "scala") {
+      this.emit({ event: "status", message: "Spawning resident Scala 2.13 JVM daemon..." });
+      this.#proc = await this.#vm.spawn(
+        "java",
+        ["-Xmx384m", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/scala/classes:/opt/lc-debug/scala/*", "LcScalaDaemon"],
+        { pty: false }
+      );
     } else {
       const isCpp = this.#language === "cpp" || this.#language === "c";
       const isRust = this.#language === "rust";

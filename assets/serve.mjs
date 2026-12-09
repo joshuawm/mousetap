@@ -53,6 +53,18 @@ const FILES = {
     path: path.join(ROOT, "lang-swift.erofs"),
     mime: "application/octet-stream",
   },
+  "/lang-beam.erofs": {
+    path: path.join(ROOT, "lang-beam.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-racket.erofs": {
+    path: path.join(ROOT, "lang-racket.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-scala.erofs": {
+    path: path.join(ROOT, "lang-scala.erofs"),
+    mime: "application/octet-stream",
+  },
   "/snap-python.kwsnap.dr": {
     path: path.join(ROOT, "snap-python.kwsnap.dr"),
     mime: "application/octet-stream",
@@ -91,6 +103,22 @@ const FILES = {
   },
   "/snap-swift.kwsnap.dr": {
     path: path.join(ROOT, "snap-swift.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-erlang.kwsnap.dr": {
+    path: path.join(ROOT, "snap-erlang.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-elixir.kwsnap.dr": {
+    path: path.join(ROOT, "snap-elixir.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-racket.kwsnap.dr": {
+    path: path.join(ROOT, "snap-racket.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-scala.kwsnap.dr": {
+    path: path.join(ROOT, "snap-scala.kwsnap.dr"),
     mime: "application/octet-stream",
   },
   "/llvm.wasm.dr": {

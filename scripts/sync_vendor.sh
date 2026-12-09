@@ -109,7 +109,7 @@ else
   echo "warning: unkernel.wasm not found under $UNKERNEL_DIR; Python/Java/C/C++/Rust debugging will be unavailable" >&2
 fi
 
-for image in base-thin.erofs lang-java.erofs lang-cpp.erofs lang-rust.erofs lang-php.erofs lang-ruby.erofs lang-csharp.erofs lang-kotlin.erofs lang-dart.erofs lang-swift.erofs; do
+for image in base-thin.erofs lang-java.erofs lang-cpp.erofs lang-rust.erofs lang-php.erofs lang-ruby.erofs lang-csharp.erofs lang-kotlin.erofs lang-dart.erofs lang-swift.erofs lang-beam.erofs lang-racket.erofs lang-scala.erofs; do
   if [[ -f "$ROOT/assets/$image" ]]; then
     echo "==> Copying $image into the extension"
     cp "$ROOT/assets/$image" "$VENDOR/unkernel/$image"
@@ -119,7 +119,7 @@ for image in base-thin.erofs lang-java.erofs lang-cpp.erofs lang-rust.erofs lang
 done
 
 rm -f "$VENDOR/unkernel"/snap-*.kwsnap.gz "$VENDOR/unkernel"/snap-*.kwsnap.dr
-for snap in snap-python.kwsnap.dr snap-java.kwsnap.dr snap-cpp.kwsnap.dr snap-rust.kwsnap.dr snap-php.kwsnap.dr snap-ruby.kwsnap.dr snap-csharp.kwsnap.dr snap-kotlin.kwsnap.dr snap-dart.kwsnap.dr snap-swift.kwsnap.dr llvm.wasm.dr rustc.wasm.dr swift-frontend.wasm.dr wasi-manifest.json; do
+for snap in snap-python.kwsnap.dr snap-java.kwsnap.dr snap-cpp.kwsnap.dr snap-rust.kwsnap.dr snap-php.kwsnap.dr snap-ruby.kwsnap.dr snap-csharp.kwsnap.dr snap-kotlin.kwsnap.dr snap-dart.kwsnap.dr snap-swift.kwsnap.dr snap-erlang.kwsnap.dr snap-elixir.kwsnap.dr snap-racket.kwsnap.dr snap-scala.kwsnap.dr llvm.wasm.dr rustc.wasm.dr swift-frontend.wasm.dr wasi-manifest.json; do
   if [[ -f "$ROOT/assets/$snap" ]]; then
     echo "==> Copying $snap into the extension"
     cp "$ROOT/assets/$snap" "$VENDOR/unkernel/$snap"
