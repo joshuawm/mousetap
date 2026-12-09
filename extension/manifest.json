@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "LeetCode Local Debugger (unkernel)",
+  "default_locale": "en",
+  "name": "__MSG_extName__",
   "version": "0.1.1",
-  "description": "Native in-page step-by-step debugger for LeetCode (Monaco breakpoints + bottom Debug panel + Side Panel fallback).",
+  "description": "__MSG_extDescription__",
   "permissions": [
     "sidePanel",
     "offscreen",
@@ -21,7 +22,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Open LeetCode Local Debugger",
+    "default_title": "__MSG_actionTitle__",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

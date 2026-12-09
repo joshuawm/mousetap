@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "猫步"
+  },
+  "extDescription": {
+    "message": "力扣网页内本地单步调试器（Monaco 断点、变量观察与树/链表可视化）。"
+  },
+  "actionTitle": {
+    "message": "打开猫步"
+  }
+}
