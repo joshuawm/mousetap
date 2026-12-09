@@ -24,6 +24,8 @@ import gdb_daemon  # noqa: E402
 from gdb_daemon import (  # noqa: E402
     _escape_mi_arg,
     _extract_stopped,
+    _format_signal_error,
+    _parse_user_crash_frame,
     _remap_compile_diagnostics,
     _unescape_mi_cstring,
 )
@@ -385,11 +387,121 @@ def test_plan_line_numbers():
     check("pch source #line 1", pch[pch.index("class Solution {") - 1] == "#line 1", "")
 
 
+def test_crash_diagnostics():
+    print("\n== crash diagnostics ==")
+    src = "sol_abcdef0123456789.cpp"
+    frames_pch = (
+        '^done,stack=['
+        'frame={level="0",addr="0x1",func="__restore_sigs",file="./arch/aarch64/syscall_arch.h",line="48"},'
+        'frame={level="1",addr="0x2",func="raise",file="src/signal/raise.c",line="11"},'
+        'frame={level="2",addr="0x3",func="abort",file="src/exit/abort.c",line="11"},'
+        'frame={level="3",addr="0x4",func="std::__glibcxx_assert_fail"},'
+        'frame={level="4",addr="0x5",func="std::vector<int, std::allocator<int> >::operator[]",file="/usr/include/c++/15.2.0/bits/stl_vector.h",line="1282"},'
+        f'frame={{level="5",addr="0x6",func="Solution::solve(std::vector<int, std::allocator<int> > const&, int)",file="/tmp/d/{src}",line="10"}},'
+        f'frame={{level="6",addr="0x7",func="Solution::canPartition(std::vector<int>&)",file="/tmp/d/{src}",line="20"}},'
+        f'frame={{level="7",addr="0x8",func="main",file="/tmp/d/{src}",line="34"}}'
+        ']'
+    )
+    ul, fn = _parse_user_crash_frame(frames_pch, src, 0, 22)
+    check("PCH crash frame line", ul == 10, str(ul))
+    check("PCH crash frame func", fn == "Solution::solve", repr(fn))
+
+    frames_full = (
+        '^done,stack=['
+        'frame={level="0",addr="0x1",func="abort"},'
+        'frame={level="1",addr="0x2",func="std::vector<int>::at",file="/usr/include/c++/15.2.0/bits/stl_vector.h",line="1194"},'
+        f'frame={{level="2",addr="0x3",func="Solution::solve(int)",fullname="/tmp/d/{src}",line="{LINE_OFFSET + 10}"}},'
+        f'frame={{level="3",addr="0x4",func="main",file="/tmp/d/{src}",line="{LINE_OFFSET + 40}"}}'
+        ']'
+    )
+    ul2, fn2 = _parse_user_crash_frame(frames_full, src, LINE_OFFSET, 22)
+    check("non-PCH crash frame line", ul2 == 10, str(ul2))
+    check("non-PCH crash frame func", fn2 == "Solution::solve", repr(fn2))
+
+    # Skipping main when only main is present
+    frames_main_only = f'^done,stack=[frame={{level="0",func="main",file="{src}",line="5"}}]'
+    ul3, fn3 = _parse_user_crash_frame(frames_main_only, src, 0, 22)
+    check("main skipped", ul3 is None and fn3 == "", repr((ul3, fn3)))
+
+    # Formatting cases
+    assert_stderr = (
+        "/usr/include/c++/15.2.0/bits/stl_vector.h:1282: "
+        "const_reference std::vector<int>::operator[](size_type) const "
+        "[_Tp = int, _Alloc = std::allocator<int>]: "
+        "Assertion '__n < this->size()' failed.\n"
+    )
+    msg_assert = _format_signal_error("SIGABRT", "signal-received", 10, "Solution::solve", assert_stderr)
+    check(
+        "libstdc++ assertion formatted",
+        "Signal SIGABRT at line 10 (Solution::solve)" in msg_assert
+        and "Assertion '__n < this->size()' failed." in msg_assert
+        and "/usr/include/c++" not in msg_assert,
+        repr(msg_assert),
+    )
+
+    exc_stderr = (
+        "terminate called after throwing an instance of 'std::out_of_range'\n"
+        "  what():  vector::_M_range_check: __n (which is 100) >= this->size() (which is 4)\n"
+    )
+    msg_exc = _format_signal_error("SIGABRT", "signal-received", 4, "Solution::canPartition", exc_stderr)
+    check(
+        "uncaught exception formatted",
+        msg_exc.startswith("Signal SIGABRT at line 4 (Solution::canPartition)\n")
+        and "std::out_of_range" in msg_exc
+        and "what():" in msg_exc,
+        repr(msg_exc),
+    )
+
+    msg_line_only = _format_signal_error("SIGSEGV", "signal-received", 7, "Solution::f", "")
+    check("empty stderr + user line", msg_line_only == "Signal SIGSEGV at line 7 (Solution::f)", repr(msg_line_only))
+
+    msg_plain = _format_signal_error("SIGABRT", "signal-received", None, "", "")
+    check("empty stderr + no user line", msg_plain == "Signal SIGABRT", repr(msg_plain))
+
+    if GXX is not None:
+        meta = {"name": "f", "params": [{"name": "x", "type": "integer"}], "return": {"type": "integer"}}
+        code = (
+            "class Solution {\npublic:\n    int f(int x) {\n"
+            '        cout << "out:" << x << endl;\n'
+            '        cerr << "err:" << x << endl;\n'
+            "        return x + 1;\n    }\n};\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tc_p = os.path.join(tmp, "tc.txt")
+            with open(tc_p, "w", encoding="utf-8") as f:
+                f.write("41\n")
+            for label, plan in [("legacy", None), ("plan", build_plan(meta, "41"))]:
+                gen = generate_plan_harness(plan, code) if plan else generate_harness(meta, code, "41")
+                src_p = os.path.join(tmp, f"{label}.cpp")
+                bin_p = os.path.join(tmp, f"{label}.bin")
+                out_p = os.path.join(tmp, f"{label}.out")
+                err_p = os.path.join(tmp, f"{label}.err")
+                with open(src_p, "w", encoding="utf-8") as f:
+                    f.write(gen["source"])
+                cr = subprocess.run([GXX, "-std=c++17", "-g", "-O0", src_p, "-o", bin_p], capture_output=True, text=True)
+                check(f"{label} LC_STDERR_FILE compiles", cr.returncode == 0, cr.stderr)
+                if cr.returncode == 0:
+                    env = dict(
+                        os.environ,
+                        LC_STDOUT_FILE=out_p,
+                        LC_STDERR_FILE=err_p,
+                        LC_RET_FILE=os.path.join(tmp, f"{label}.ret"),
+                        LC_TESTCASE_FILE=tc_p,
+                    )
+                    rr = subprocess.run([bin_p], capture_output=True, text=True, env=env, timeout=15)
+                    check(f"{label} exits 0", rr.returncode == 0, str(rr.returncode))
+                    out_txt = open(out_p, encoding="utf-8").read() if os.path.isfile(out_p) else ""
+                    err_txt = open(err_p, encoding="utf-8").read() if os.path.isfile(err_p) else ""
+                    check(f"{label} stdout isolated", out_txt == "out:41\n", repr(out_txt))
+                    check(f"{label} stderr captured", err_txt == "err:41\n", repr(err_txt))
+
+
 def main():
     global USE_PLAN
     test_diagnostic_remap()
     test_mi_helpers()
     test_line_offsets()
+    test_crash_diagnostics()
     test_harness_types()
     # Same function-problem cases through the call-plan generator.
     USE_PLAN = True

@@ -206,6 +206,9 @@ def generate_harness(meta_data: Any, user_code: str, test_case: Any) -> Dict[str
         '    const char *_stdout_path = getenv("LC_STDOUT_FILE");\n'
         '    if (_stdout_path && *_stdout_path) freopen(_stdout_path, "w", stdout);\n'
         "    setvbuf(stdout, NULL, _IONBF, 0);\n"
+        '    const char *_stderr_path = getenv("LC_STDERR_FILE");\n'
+        '    if (_stderr_path && *_stderr_path) freopen(_stderr_path, "w", stderr);\n'
+        "    setvbuf(stderr, NULL, _IONBF, 0);\n"
         + "\n".join(declarations)
         + ("\n" if declarations else "")
         + call_block

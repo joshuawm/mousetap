@@ -479,6 +479,86 @@ def _parse_stop_reason(stop_line: str) -> Tuple[str, str]:
     return reason, sig
 
 
+_MI_FRAME_RE = re.compile(r'frame=\{((?:[^"\\}]|"[^"\\]*(?:\\.[^"\\]*)*")*)\}')
+_LIBSTDCXX_PREFIX_RE = re.compile(r"^/usr/include/c\+\+/[^:]+:\d+:\s*")
+
+
+def _short_crash_func(func: str) -> str:
+    s = func.strip()
+    paren = s.find("(")
+    if paren > 0 and not s[:paren].endswith("operator"):
+        s = s[:paren].strip()
+    return s
+
+
+def _parse_user_crash_frame(
+    frames_mi: str, src_name: str, line_offset: int, user_line_count: int
+) -> Tuple[Optional[int], str]:
+    """Return (user_line, short_func) for the innermost user frame in -stack-list-frames."""
+    for fm in _MI_FRAME_RE.finditer(frames_mi):
+        body = fm.group(1)
+        m_func = re.search(r'\bfunc="((?:[^"\\]|\\.)*)"', body)
+        func = _unescape_mi_cstring(m_func.group(1)) if m_func else ""
+        if not _is_user_func_name(func):
+            continue
+        if func == "main" or func.startswith("main("):
+            continue
+        m_file = re.search(r'\bfile="((?:[^"\\]|\\.)*)"', body)
+        if not m_file:
+            m_file = re.search(r'\bfullname="((?:[^"\\]|\\.)*)"', body)
+        if not m_file:
+            continue
+        frame_file = _unescape_mi_cstring(m_file.group(1))
+        if os.path.basename(frame_file) != src_name:
+            continue
+        m_line = re.search(r'\bline="(\d+)"', body)
+        if not m_line:
+            continue
+        raw_line = int(m_line.group(1))
+        if line_offset < raw_line <= (line_offset + user_line_count):
+            return raw_line - line_offset, _short_crash_func(func)
+    return None, ""
+
+
+def _clean_crash_stderr(stderr_text: str, max_lines: int = 4, max_chars: int = 400) -> str:
+    """Summarize inferior stderr (assertions, uncaught exceptions) for crash banners."""
+    lines: List[str] = []
+    for raw in stderr_text.splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        s = _LIBSTDCXX_PREFIX_RE.sub("", s)
+        s = re.sub(r"\s*\[[^\[\]]*\](?=:\s*Assertion\b)", "", s)
+        lines.append(s)
+        if len(lines) >= max_lines:
+            break
+    if not lines:
+        return ""
+    out = "\n".join(lines)
+    if len(out) > max_chars:
+        out = out[: max_chars - 3].rstrip() + "..."
+    return out
+
+
+def _format_signal_error(
+    sig: str,
+    reason: str,
+    user_line: Optional[int],
+    user_func: str,
+    stderr_text: str,
+) -> str:
+    base = f"Signal {sig or reason}"
+    if user_line is not None:
+        loc = f"line {user_line} ({user_func})" if user_func else f"line {user_line}"
+        header = f"{base} at {loc}"
+    else:
+        header = base
+    detail = _clean_crash_stderr(stderr_text)
+    if detail:
+        return f"{header}\n{detail}" if "\n" in detail else f"{header}: {detail}"
+    return header
+
+
 def _extract_stopped(lines: List[str]) -> Optional[str]:
     """Return the first *stopped record from a command's auxiliary output
     (present when MI async mode is off and an -exec-* command blocked until
@@ -889,6 +969,7 @@ class CppDebugDaemon:
         self.gdb = GdbMiSession(init_script)
         self.work_dir = tempfile.mkdtemp(prefix="lc_cpp_dbg_")
         self.stdout_file = os.path.join(self.work_dir, "stdout.txt")
+        self.stderr_file = os.path.join(self.work_dir, "stderr.txt")
         self.ret_file = os.path.join(self.work_dir, "ret.json")
         self.tc_file = os.path.join(self.work_dir, "testcase.txt")
         self.panic_file = os.path.join(self.work_dir, "panic.txt")
@@ -961,6 +1042,38 @@ class CppDebugDaemon:
                 return f.read()
         except FileNotFoundError:
             return ""
+
+    def _read_stderr(self, max_chars: int = 4096) -> str:
+        try:
+            with open(self.stderr_file, "r", encoding="utf-8", errors="replace") as f:
+                return f.read(max_chars)
+        except OSError:
+            return ""
+
+    def _collect_crash_info(
+        self, src_name: str, line_offset: int, user_line_count: int, reason: str
+    ) -> Tuple[Optional[int], str, str]:
+        stderr_text = self._read_stderr()
+        user_line: Optional[int] = None
+        user_func = ""
+        if reason == "signal-received":
+            self.gdb._limit_check = None
+            try:
+                res, _ = self.gdb.cmd("-stack-list-frames 0 32", timeout=10.0)
+                if res.startswith("^done"):
+                    user_line, user_func = _parse_user_crash_frame(
+                        res, src_name, line_offset, user_line_count
+                    )
+                if user_line is None:
+                    self.gdb.cmd('-interpreter-exec console "sharedlibrary"', timeout=15.0)
+                    res, _ = self.gdb.cmd("-stack-list-frames 0 32", timeout=10.0)
+                    if res.startswith("^done"):
+                        user_line, user_func = _parse_user_crash_frame(
+                            res, src_name, line_offset, user_line_count
+                        )
+            except Exception:
+                pass
+        return user_line, user_func, stderr_text
 
     def _read_return_value(self) -> Tuple[Any, Optional[str]]:
         """Returns (value, error).  Parse failures surface as errors, not None."""
@@ -1699,7 +1812,7 @@ class CppDebugDaemon:
                 return
 
         # Reset per-run temp files
-        for p in (self.stdout_file, self.ret_file, self.panic_file):
+        for p in (self.stdout_file, self.stderr_file, self.ret_file, self.panic_file):
             try:
                 os.remove(p)
             except FileNotFoundError:
@@ -1717,6 +1830,7 @@ class CppDebugDaemon:
             self.gdb.cmd('-interpreter-exec console "unset environment LC_TESTCASE_FILE"')
 
         self.gdb.cmd(f"-gdb-set environment LC_STDOUT_FILE {self.stdout_file}")
+        self.gdb.cmd(f"-gdb-set environment LC_STDERR_FILE {self.stderr_file}")
         self.gdb.cmd(f"-gdb-set environment LC_RET_FILE {self.ret_file}")
         if LANGUAGE == "rust":
             self.gdb.cmd(f"-gdb-set environment LC_PANIC_FILE {self.panic_file}")
@@ -1881,15 +1995,25 @@ class CppDebugDaemon:
                         }
                     )
                     return
-                self.gdb.kill_inferior()
-                self.emit(
-                    {
-                        "event": "exited",
-                        "returnValue": None,
-                        "stdout": self._read_stdout(),
-                        "error": f"Signal {sig or reason}",
-                    }
+                user_line, user_func, stderr_text = self._collect_crash_info(
+                    src_name, line_offset, user_line_count, reason
                 )
+                err_msg = _format_signal_error(sig, reason, user_line, user_func, stderr_text)
+                self.gdb._limit_check = None
+                try:
+                    self.gdb.kill_inferior(skip_interrupt=True)
+                except Exception:
+                    pass
+                self._mark_stopped()
+                ev: Dict[str, Any] = {
+                    "event": "exited",
+                    "returnValue": None,
+                    "stdout": self._read_stdout(),
+                    "error": err_msg,
+                }
+                if user_line is not None:
+                    ev["line"] = user_line
+                self.emit(ev)
                 return
 
             # Route on a cheap MI frame-location probe first: lc-locals (gdb

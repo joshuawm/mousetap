@@ -650,6 +650,11 @@ def generate_harness(
         "    }\n"
         "    std::setvbuf(stdout, nullptr, _IONBF, 0);\n"
         "    std::cout.setf(std::ios::unitbuf);\n"
+        '    if (const char *_err = std::getenv("LC_STDERR_FILE"); _err && *_err) {\n'
+        '        std::freopen(_err, "w", stderr);\n'
+        "    }\n"
+        "    std::setvbuf(stderr, nullptr, _IONBF, 0);\n"
+        "    std::cerr.setf(std::ios::unitbuf);\n"
         f"    std::vector<std::string> _defaults = {{{defaults_init}}};\n"
         "    auto _lines = _lc::load_lines(_defaults);\n"
         + "\n".join(arg_decls)
@@ -982,6 +987,11 @@ def generate_plan_harness(plan: Dict[str, Any], user_code: str) -> Dict[str, Any
         "    }\n"
         "    std::setvbuf(stdout, nullptr, _IONBF, 0);\n"
         "    std::cout.setf(std::ios::unitbuf);\n"
+        '    if (const char *_err = std::getenv("LC_STDERR_FILE"); _err && *_err) {\n'
+        '        std::freopen(_err, "w", stderr);\n'
+        "    }\n"
+        "    std::setvbuf(stderr, nullptr, _IONBF, 0);\n"
+        "    std::cerr.setf(std::ios::unitbuf);\n"
         "    auto _lines = _lc::load_lines({});\n"
         + "\n".join(body)
         + "\n    return 0;\n}\n"
