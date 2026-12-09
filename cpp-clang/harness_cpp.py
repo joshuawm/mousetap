@@ -4,7 +4,7 @@
 
 import json
 import sys
-from typing import Any, Dict, List
+from typing import Optional, Any, Dict, List
 
 
 PREAMBLE = """\
@@ -663,6 +663,339 @@ def generate_harness(
     return {
         "source": source,
         "source_with_pch": code_block + main_fn,
+        "line_offset": LINE_OFFSET,
+        "user_line_count": user_line_count,
+        "entry_name": entry_name,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Call-plan path (extension/problem_spec.js). Code depends only on the plan's
+# test-case independent parts (kind, signatures, nodeShape, output); values
+# still arrive at run time through LC_TESTCASE_FILE (plan.inputLines).
+# ---------------------------------------------------------------------------
+
+# LeetCode's C++ definitions of the custom `Node` (users only see them in a
+# comment, so the harness must supply them).
+NODE_DEFS = {
+    "nary": (
+        "class Node { public: int val; vector<Node*> children; Node() {} "
+        "Node(int _val) { val = _val; } "
+        "Node(int _val, vector<Node*> _children) { val = _val; children = _children; } };"
+    ),
+    "graph": (
+        "class Node { public: int val; vector<Node*> neighbors; "
+        "Node() { val = 0; neighbors = vector<Node*>(); } "
+        "Node(int _val) { val = _val; neighbors = vector<Node*>(); } "
+        "Node(int _val, vector<Node*> _neighbors) { val = _val; neighbors = _neighbors; } };"
+    ),
+    "random_list": (
+        "class Node { public: int val; Node* next; Node* random; "
+        "Node(int _val) { val = _val; next = NULL; random = NULL; } };"
+    ),
+    "tree_next": (
+        "class Node { public: int val; Node* left; Node* right; Node* next; "
+        "Node() : val(0), left(NULL), right(NULL), next(NULL) {} "
+        "Node(int _val) : val(_val), left(NULL), right(NULL), next(NULL) {} "
+        "Node(int _val, Node* _left, Node* _right, Node* _next) "
+        ": val(_val), left(_left), right(_right), next(_next) {} };"
+    ),
+}
+
+# Deser<Node*> is an explicit specialization in _lc.
+NODE_CODECS = {
+    "nary": r"""
+namespace _lc { template <> struct Deser<Node *> { static Node *from(const Json &j) {
+    if (j.kind != Json::Array || j.arr.empty() || j.arr[0].kind == Json::Null) return nullptr;
+    Node *root = new Node((int)j.arr[0].i, {});
+    std::deque<Node *> q{root};
+    size_t i = 2;
+    while (!q.empty() && i < j.arr.size()) {
+        Node *p = q.front(); q.pop_front();
+        while (i < j.arr.size() && j.arr[i].kind != Json::Null) {
+            Node *c = new Node((int)j.arr[i].i, {}); p->children.push_back(c); q.push_back(c); ++i;
+        }
+        ++i;
+    }
+    return root;
+} }; }
+std::string ser(Node *root) {
+    if (!root) return "[]";
+    std::vector<std::string> out{std::to_string(root->val), "null"};
+    std::deque<Node *> q{root};
+    std::unordered_set<Node *> seen{root};
+    while (!q.empty() && out.size() < 100000) {
+        Node *n = q.front(); q.pop_front();
+        for (Node *c : n->children) {
+            if (!c || seen.count(c)) continue;
+            seen.insert(c); out.push_back(std::to_string(c->val)); q.push_back(c);
+        }
+        out.push_back("null");
+    }
+    while (!out.empty() && out.back() == "null") out.pop_back();
+    std::string s = "[";
+    for (size_t k = 0; k < out.size(); ++k) { if (k) s += ","; s += out[k]; }
+    return s + "]";
+}
+""",
+    "graph": r"""
+namespace _lc { template <> struct Deser<Node *> { static Node *from(const Json &j) {
+    if (j.kind != Json::Array || j.arr.empty()) return nullptr;
+    std::vector<Node *> nodes;
+    for (size_t k = 0; k < j.arr.size(); ++k) nodes.push_back(new Node((int)k + 1));
+    for (size_t k = 0; k < j.arr.size(); ++k)
+        for (const auto &v : j.arr[k].arr)
+            if (v.i >= 1 && (size_t)v.i <= nodes.size()) nodes[k]->neighbors.push_back(nodes[v.i - 1]);
+    return nodes[0];
+} }; }
+std::string ser(Node *start) {
+    if (!start) return "[]";
+    std::map<int, Node *> byVal;
+    std::deque<Node *> q{start};
+    std::unordered_set<Node *> seen{start};
+    while (!q.empty() && seen.size() <= 100000) {
+        Node *n = q.front(); q.pop_front();
+        byVal[n->val] = n;
+        for (Node *nb : n->neighbors)
+            if (nb && !seen.count(nb)) { seen.insert(nb); q.push_back(nb); }
+    }
+    int maxVal = byVal.empty() ? 0 : byVal.rbegin()->first;
+    std::string s = "[";
+    for (int v = 1; v <= maxVal; ++v) {
+        if (v > 1) s += ",";
+        s += "[";
+        auto it = byVal.find(v);
+        if (it != byVal.end()) {
+            bool first = true;
+            for (Node *nb : it->second->neighbors) {
+                if (!nb) continue;
+                if (!first) s += ",";
+                first = false;
+                s += std::to_string(nb->val);
+            }
+        }
+        s += "]";
+    }
+    return s + "]";
+}
+""",
+    "random_list": r"""
+namespace _lc { template <> struct Deser<Node *> { static Node *from(const Json &j) {
+    if (j.kind != Json::Array || j.arr.empty()) return nullptr;
+    std::vector<Node *> nodes;
+    for (const auto &pr : j.arr) nodes.push_back(new Node((int)(pr.kind == Json::Array ? pr.arr.at(0).i : pr.i)));
+    for (size_t k = 0; k < nodes.size(); ++k) {
+        nodes[k]->next = k + 1 < nodes.size() ? nodes[k + 1] : nullptr;
+        const Json &pr = j.arr[k];
+        if (pr.kind == Json::Array && pr.arr.size() > 1 && pr.arr[1].kind == Json::Int
+            && pr.arr[1].i >= 0 && (size_t)pr.arr[1].i < nodes.size())
+            nodes[k]->random = nodes[pr.arr[1].i];
+    }
+    return nodes[0];
+} }; }
+std::string ser(Node *head) {
+    std::vector<Node *> nodes;
+    std::unordered_map<Node *, int> index;
+    for (Node *n = head; n && !index.count(n) && nodes.size() < 100000; n = n->next) {
+        index[n] = (int)nodes.size(); nodes.push_back(n);
+    }
+    std::string s = "[";
+    for (size_t k = 0; k < nodes.size(); ++k) {
+        if (k) s += ",";
+        s += "[" + std::to_string(nodes[k]->val) + ",";
+        auto it = nodes[k]->random ? index.find(nodes[k]->random) : index.end();
+        s += it == index.end() ? "null" : std::to_string(it->second);
+        s += "]";
+    }
+    return s + "]";
+}
+""",
+    "tree_next": r"""
+namespace _lc { template <> struct Deser<Node *> { static Node *from(const Json &j) {
+    if (j.kind != Json::Array || j.arr.empty() || j.arr[0].kind == Json::Null) return nullptr;
+    Node *root = new Node((int)j.arr[0].i);
+    std::deque<Node *> q{root};
+    size_t i = 1;
+    while (!q.empty() && i < j.arr.size()) {
+        Node *n = q.front(); q.pop_front();
+        if (i < j.arr.size() && j.arr[i].kind != Json::Null) { n->left = new Node((int)j.arr[i].i); q.push_back(n->left); }
+        ++i;
+        if (i < j.arr.size() && j.arr[i].kind != Json::Null) { n->right = new Node((int)j.arr[i].i); q.push_back(n->right); }
+        ++i;
+    }
+    return root;
+} }; }
+std::string ser(Node *root) {
+    if (!root) return "[]";
+    std::string s = "[";
+    bool first = true;
+    auto put = [&](const std::string &x) { if (!first) s += ","; first = false; s += x; };
+    std::vector<Node *> level{root};
+    std::unordered_set<Node *> seen;
+    size_t count = 0;
+    while (!level.empty() && count < 100000) {
+        std::unordered_set<Node *> visited;
+        for (Node *cur = level[0]; cur && !visited.count(cur) && count < 100000; cur = cur->next) {
+            visited.insert(cur); put(std::to_string(cur->val)); ++count;
+        }
+        put("\"#\"");
+        std::vector<Node *> nxt;
+        for (Node *n : level) {
+            if (seen.count(n)) continue;
+            seen.insert(n);
+            if (n->left) nxt.push_back(n->left);
+            if (n->right) nxt.push_back(n->right);
+        }
+        level = nxt;
+    }
+    return s + "]";
+}
+""",
+}
+
+# ser(Node*) is defined in _lc (for the generated `_lc::ser(...)` calls) and
+# forwarded globally so `_lc::ser(std::vector<Node*>)` finds it through ADL.
+for _shape, _src in list(NODE_CODECS.items()):
+    _head = "\nstd::string ser(Node *"
+    assert _src.count(_head) == 1, _shape
+    NODE_CODECS[_shape] = (
+        _src.replace(_head, "\nnamespace _lc {\nstd::string ser(Node *")
+        + "} // namespace _lc\ninline std::string ser(Node *n) { return _lc::ser(n); }\n"
+    )
+
+_PLAN_SCALARS = {
+    "integer": "int",
+    "long": "long long",
+    "double": "double",
+    "boolean": "bool",
+    "string": "std::string",
+    "character": "char",
+}
+
+
+def plan_type_to_cpp(t: Optional[Dict[str, Any]]) -> str:
+    kind = (t or {}).get("kind")
+    if kind == "scalar":
+        name = t.get("name")
+        if name in _PLAN_SCALARS:
+            return _PLAN_SCALARS[name]
+    elif kind == "array":
+        return f"std::vector<{plan_type_to_cpp(t.get('of'))}>"
+    elif kind in ("ListNode", "TreeNode"):
+        return f"{kind} *"
+    elif kind == "node":
+        return "Node *"
+    elif kind == "void":
+        return "void"
+    raise ValueError(f"Unsupported LeetCode C++ type: {json.dumps(t)}")
+
+
+def plan_cache_key(plan: Dict[str, Any]) -> str:
+    """The plan fields generated code depends on (not the test-case values)."""
+    keep = {k: plan.get(k) for k in ("version", "kind", "className", "nodeShape", "output", "signatures")}
+    return json.dumps(keep, sort_keys=True)
+
+
+def _call_args(params: List[Dict[str, Any]], src: str) -> str:
+    return ", ".join(
+        f"_lc::Deser<{plan_type_to_cpp(t)}>::from({src}.arr.at({k}))" for k, t in enumerate(params)
+    )
+
+
+def generate_plan_harness(plan: Dict[str, Any], user_code: str) -> Dict[str, Any]:
+    """Generate the C++ driver for a call plan. Same return shape as generate_harness."""
+    normalized_code = user_code.replace("\r\n", "\n").replace("\r", "\n")
+    user_lines = normalized_code.split("\n")
+    if normalized_code.endswith("\n"):
+        user_line_count = len(user_lines) - 1
+        code_block = normalized_code
+    else:
+        user_line_count = len(user_lines)
+        code_block = normalized_code + "\n"
+
+    sig = plan.get("signatures") or {}
+    methods = sig.get("methods") or []
+    shape = plan.get("nodeShape")
+    if shape and shape not in NODE_DEFS:
+        raise ValueError(f"Unsupported Node shape for C++: {shape}")
+
+    body: List[str] = []
+    if plan.get("kind") == "design":
+        cls = plan.get("className")
+        ctor = (sig.get("ctor") or {}).get("params") or []
+        body.append("    _lc::Json _names = _lc::parse_json(_lines.at(0));")
+        body.append("    _lc::Json _argv = _lc::parse_json(_lines.at(1));")
+        body.append('    std::string _out = "[null";')
+        body.append(f"    {cls} *_obj = new {cls}({_call_args(ctor, '_argv.arr.at(0)')});")
+        body.append("    for (size_t _i = 1; _i < _names.arr.size(); ++_i) {")
+        body.append("        const std::string &_m = _names.arr[_i].s;")
+        body.append("        const _lc::Json &_a = _argv.arr.at(_i);")
+        body.append('        _out += ",";')
+        first = True
+        for m in methods:
+            name = m.get("name")
+            call = f"_obj->{name}({_call_args(m.get('params') or [], '_a')})"
+            kw = "if" if first else "} else if"
+            first = False
+            body.append(f'        {kw} (_m == "{name}") {{')
+            if (m.get("returns") or {}).get("kind") == "void":
+                body.append(f'            {call}; _out += "null";')
+            else:
+                body.append(f"            _out += _lc::ser({call});")
+        if methods:
+            body.append("        } else {")
+            body.append('            throw std::runtime_error("unknown method: " + _m);')
+            body.append("        }")
+        body.append("    }")
+        body.append('    _out += "]";')
+        body.append("    _lc::emit_return(_out);")
+        entry_name = cls
+    else:
+        m = methods[0] if methods else {}
+        entry_name = plan.get("entry") or m.get("name")
+        if not entry_name:
+            raise ValueError("C++ needs a named entry method")
+        params = m.get("params") or []
+        names = []
+        for k, t in enumerate(params):
+            cty = plan_type_to_cpp(t)
+            body.append(f"    {cty} _arg_{k} = _lc::Deser<{cty}>::from(_lc::parse_json(_lines.at({k})));")
+            names.append(f"_arg_{k}")
+        body.append("    Solution _sol;")
+        call = f"_sol.{entry_name}({', '.join(names)})"
+        output = plan.get("output")
+        if output:
+            body.append(f"    {call};")
+            body.append(f"    _lc::emit_return(_lc::ser(_arg_{int(output['paramIndex'])}));")
+        elif (m.get("returns") or {}).get("kind") == "void":
+            body.append(f"    {call};")
+            body.append('    _lc::emit_return("null");')
+        else:
+            body.append(f"    auto _res = {call};")
+            body.append("    _lc::emit_return(_lc::ser(_res));")
+
+    main_fn = (
+        "\n" + (NODE_CODECS[shape] if shape else "")
+        + "\nint main() {\n"
+        '    if (const char *_out = std::getenv("LC_STDOUT_FILE"); _out && *_out) {\n'
+        '        std::freopen(_out, "w", stdout);\n'
+        "    }\n"
+        "    std::setvbuf(stdout, nullptr, _IONBF, 0);\n"
+        "    std::cout.setf(std::ios::unitbuf);\n"
+        "    auto _lines = _lc::load_lines({});\n"
+        + "\n".join(body)
+        + "\n    return 0;\n}\n"
+    )
+
+    # The Node definition goes before the user code; #line keeps user line
+    # numbers (and so breakpoints and diagnostics) unchanged.
+    def node_prefix(first_user_line: int) -> str:
+        return f"{NODE_DEFS[shape]}\n#line {first_user_line}\n" if shape else ""
+
+    source = PREAMBLE + node_prefix(LINE_OFFSET + 1) + code_block + EPILOGUE_RUNTIME + main_fn
+    return {
+        "source": source,
+        "source_with_pch": node_prefix(1) + code_block + main_fn,
         "line_offset": LINE_OFFSET,
         "user_line_count": user_line_count,
         "entry_name": entry_name,

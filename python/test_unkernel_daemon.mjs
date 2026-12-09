@@ -5,11 +5,16 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs";
 import { createKernel, nodeFs } from "../../unkernel/js/node.ts";
+import { buildCallPlan } from "../extension/problem_spec.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EROFS = path.resolve(__dirname, "../assets/base-thin.erofs");
 const WASM = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
+const SHARED_CASES = JSON.parse(
+	fs.readFileSync(path.resolve(__dirname, "../compat/plan_cases.json"), "utf8"),
+).cases;
 
 class JsonLineClient {
 	#writer;
@@ -145,6 +150,20 @@ async function main() {
 		assert.equal(ex.event, "exited");
 		assert.deepEqual(ex.returnValue, [0, 1]);
 		assert.equal(ex.stdout, "checking 0:2\nchecking 1:7\n");
+
+		// Call-plan path (lc_runtime.py must be in the image): design problem.
+		{
+			const c = SHARED_CASES.find((x) => x.name === "design_min_stack");
+			await client.send({
+				cmd: "start", metaData: c.metaData, code: c.code.python, testCase: c.testCase,
+				breakpoints: [], plan: buildCallPlan(c.metaData, c.testCase),
+			});
+			const exPlan = await client.recv();
+			assert.equal(exPlan.event, "exited", JSON.stringify(exPlan));
+			assert.equal(exPlan.error, null, exPlan.error);
+			assert.deepEqual(exPlan.returnValue, c.expect.value);
+			console.log("[ok] call-plan design problem (MinStack)");
+		}
 		console.log("[twoSum] exited with full stdout");
 
 		// sys.exit must not kill the daemon

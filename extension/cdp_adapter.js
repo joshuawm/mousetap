@@ -23,6 +23,8 @@
 // arrays, Maps -> object, Sets -> array, cycle markers, depth/size caps.
 
 import { stripTypeScriptTypes } from "./ts_strip.js";
+import { buildCallPlan } from "./problem_spec.js";
+import { createLcRuntime } from "./lc_runtime.js";
 
 const SOLUTION_URL = "lc-solution.js";
 const HARNESS_URL = "lc-harness.js";
@@ -119,183 +121,85 @@ function __lcSerialize(val) {
 }
 `;
 
-// Harness script: parses testCase per metaData and calls the entry. Mirrors
-// js_stepper.js's deserializeLeetCodeArgs / buildTreeFromArray /
-// buildListFromArray / #runSystemDesign semantics.
-export function harnessSource(metaDataJson, testCaseLinesJson, declaredJson) {
+// Harness script: installs the shared plan runtime (lc_runtime.js) in the page
+// and defines __lcRunSolution, which executes the call plan built by
+// problem_spec.js. All type parsing lives in the plan; this only binds hooks.
+export function harnessSource(planJson, declaredJson) {
   return `{
-    const metaData = ${metaDataJson};
-    const testCaseLines = ${testCaseLinesJson};
+    const plan = ${planJson};
     const __TreeNode = class TreeNode { constructor(val = 0, left = null, right = null) { this.val = val; this.left = left; this.right = right; } };
     const __ListNode = class ListNode { constructor(val = 0, next = null) { this.val = val; this.next = next; } };
     globalThis.__lcTreeNodeCls = __TreeNode;
     globalThis.__lcListNodeCls = __ListNode;
     if (typeof globalThis.TreeNode !== "function") globalThis.TreeNode = __TreeNode;
     if (typeof globalThis.ListNode !== "function") globalThis.ListNode = __ListNode;
-    const __buildTreeFromArray = (arr) => {
-      if (!Array.isArray(arr) || arr.length === 0 || arr[0] == null) return null;
-      const root = new __TreeNode(arr[0]);
-      const q = [root];
-      let idx = 1;
-      while (q.length > 0 && idx < arr.length) {
-        const node = q.shift();
-        if (idx < arr.length) { const lv = arr[idx++]; if (lv != null) { node.left = new __TreeNode(lv); q.push(node.left); } }
-        if (idx < arr.length) { const rv = arr[idx++]; if (rv != null) { node.right = new __TreeNode(rv); q.push(node.right); } }
-      }
-      return root;
-    };
-    const __buildListFromArray = (arr) => {
-      if (!Array.isArray(arr) || arr.length === 0) return null;
-      const dummy = new __ListNode(0);
-      let cur = dummy;
-      for (const v of arr) { cur.next = new __ListNode(v); cur = cur.next; }
-      return dummy.next;
-    };
-    const __deserializeValue = (type, value, parseJson = false) => {
-      const parsed = parseJson && typeof value === "string" ? JSON.parse(value) : value;
-      if (type === "TreeNode") return __buildTreeFromArray(parsed);
-      if (type === "ListNode") return __buildListFromArray(parsed);
-      if (typeof type === "string" && type.endsWith("[]") && Array.isArray(parsed)) {
-        const inner = type.slice(0, -2);
-        return parsed.map((item) => __deserializeValue(inner, item));
-      }
-      if (typeof type === "string" && type.startsWith("list<") && type.endsWith(">") && Array.isArray(parsed)) {
-        const inner = type.slice(5, -1);
-        return parsed.map((item) => __deserializeValue(inner, item));
-      }
-      return parsed;
-    };
-    const __serializeTree = (root) => {
-      if (root == null) return [];
-      const out = [], queue = [root], seen = new Set();
-      let head = 0;
-      while (head < queue.length && out.length < 2000) {
-        const node = queue[head++];
-        if (node == null) {
-          out.push(null);
-          continue;
-        }
-        if (seen.has(node)) {
-          out.push("<cycle>");
-          continue;
-        }
-        seen.add(node);
-        out.push(node.val);
-        queue.push(node.left ?? null, node.right ?? null);
-      }
-      while (out.length > 0 && out[out.length - 1] === null) out.pop();
-      return out;
-    };
-    const __serializeList = (head) => {
-      const out = [], seen = new Set();
-      let node = head;
-      while (node != null && out.length < 1000) {
-        if (seen.has(node)) {
-          out.push("<cycle>");
-          break;
-        }
-        seen.add(node);
-        out.push(node.val);
-        node = node.next ?? null;
-      }
-      return out;
-    };
-    const __serializeValue = (type, value) => {
-      if (type === "TreeNode") return __serializeTree(value);
-      if (type === "ListNode") return __serializeList(value);
-      if (typeof type === "string" && type.endsWith("[]") && Array.isArray(value)) {
-        const inner = type.slice(0, -2);
-        return value.map((item) => __serializeValue(inner, item));
-      }
-      if (typeof type === "string" && type.startsWith("list<") && type.endsWith(">") && Array.isArray(value)) {
-        const inner = type.slice(5, -1);
-        return value.map((item) => __serializeValue(inner, item));
-      }
-      return value === undefined ? null : value;
-    };
+    const __rt = (${createLcRuntime.toString()})({ TreeNode: globalThis.TreeNode, ListNode: globalThis.ListNode });
+    // LeetCode's JS/TS templates name the custom node _Node; older templates
+    // use Node, which shadows the page's DOM Node (restored for other problems).
+    if (!("__lcOrigNode" in globalThis)) globalThis.__lcOrigNode = globalThis.Node;
+    if (plan.nodeShape) {
+      globalThis._Node = __rt.nodeClass(plan.nodeShape);
+      globalThis.Node = globalThis._Node;
+    } else {
+      globalThis.Node = globalThis.__lcOrigNode;
+    }
     globalThis.__lcUserFuncs = ${declaredJson === "null" ? "globalThis.__lcUserFuncs || {}" : declaredJson};
+    const __lookup = (name) => {
+      const funcs = globalThis.__lcUserFuncs || {};
+      if (name && typeof funcs[name] === "function") return funcs[name];
+      if (name && typeof globalThis[name] === "function") return globalThis[name];
+      return null;
+    };
     globalThis.__lcRunSolution = async () => {
-      const params = Array.isArray(metaData.params) ? metaData.params : [];
-      let args;
-      if (params.length === 0) {
-        args = testCaseLines.map((l) => JSON.parse(l));
-      } else {
-        args = params.map((p, idx) => (
-          testCaseLines[idx] === undefined
-            ? undefined
-            : __deserializeValue(p.type, testCaseLines[idx], true)
-        ));
-      }
-      const serializeReturn = (val, callArgs = args) => {
-        const retType = (metaData.return && metaData.return.type) || "";
-        if (retType === "void") {
-          const output = metaData.output || {};
-          if (Object.prototype.hasOwnProperty.call(output, "paramindex")) {
-            const index = output.paramindex;
-            const paramType = params[index] && params[index].type;
-            return { __isRaw: true, __json: JSON.stringify(__serializeValue(paramType, callArgs[index])) };
+      const result = await __rt.runPlan(plan, {
+        callEntry: (name, args) => {
+          let fn = __lookup(name);
+          if (!fn) {
+            const funcs = globalThis.__lcUserFuncs || {};
+            for (const k of Object.keys(funcs)) {
+              if (typeof funcs[k] === "function") { fn = funcs[k]; break; }
+            }
           }
-          return { __isRaw: true, __json: "null" };
-        }
-        if (
-          retType === "TreeNode" ||
-          retType === "ListNode" ||
-          retType.endsWith("[]") ||
-          (retType.startsWith("list<") && retType.endsWith(">"))
-        ) {
-          return { __isRaw: true, __json: JSON.stringify(__serializeValue(retType, val)) };
-        }
-        // Raw JSON pass-through (twoSum arrays, design results, ...).
-        try {
-          return { __isRaw: true, __json: JSON.stringify(val === undefined ? null : val) };
-        } catch {
-          return { __isRaw: true, __json: JSON.stringify(String(val)) };
-        }
-      };
-      if (metaData.systemdesign && metaData.classname) {
-        const Cls = (globalThis.__lcUserFuncs && globalThis.__lcUserFuncs[metaData.classname]) || globalThis[metaData.classname];
-        if (typeof Cls !== "function") throw new Error("Class '" + metaData.classname + "' not found in code.");
-        const calls = JSON.parse(testCaseLines[0] || "[]");
-        const argLists = JSON.parse(testCaseLines[1] || "[]");
-        const methodMeta = new Map((metaData.methods || []).map((m) => [m.name, m]));
-        const results = [];
-        let instance;
-        for (let i = 0; i < calls.length; i++) {
-          const name = calls[i];
-          const rawArgs = Array.isArray(argLists[i]) ? argLists[i] : [];
-          if (name === metaData.classname) {
-            const ctorParams = (metaData.constructor && metaData.constructor.params) || [];
-            const cargs = rawArgs.map((a, j) => __deserializeValue(ctorParams[j] && ctorParams[j].type, a));
-            instance = new Cls(...cargs);
-            results.push(null);
-          } else {
-            const fn = instance && instance[name];
-            if (typeof fn !== "function") throw new TypeError(name + " is not a function");
-            const mMeta = methodMeta.get(name);
-            const mParams = (mMeta && mMeta.params) || [];
-            const margs = rawArgs.map((a, j) => __deserializeValue(mParams[j] && mParams[j].type, a));
-            const r = await fn.apply(instance, margs);
-            const methodRetType = (mMeta && mMeta.return && mMeta.return.type) || "";
-            results.push(__serializeValue(methodRetType, r));
+          if (typeof fn !== "function") {
+            throw new Error(name ? "Function '" + name + "' not found in code." : "No user function found to execute.");
           }
-        }
-        return serializeReturn(results);
+          return fn(...args);
+        },
+        construct: (className, args) => {
+          const Cls = __lookup(className);
+          if (typeof Cls !== "function") throw new Error("Class '" + className + "' not found in code.");
+          return new Cls(...args);
+        },
+        callMethod: (inst, name, args) => {
+          const fn = inst && inst[name];
+          if (typeof fn !== "function") throw new TypeError(name + " is not a function");
+          return fn.apply(inst, args);
+        },
+      });
+      try {
+        return { __isRaw: true, __json: JSON.stringify(result === undefined ? null : result) };
+      } catch {
+        return { __isRaw: true, __json: JSON.stringify(String(result)) };
       }
-      let fnName = metaData.name;
-      let targetFn = fnName && typeof globalThis[fnName] === "function" ? globalThis[fnName] : null;
-      if (!targetFn) {
-        const funcs = globalThis.__lcUserFuncs || {};
-        for (const k of Object.keys(funcs)) {
-          if (typeof funcs[k] === "function") { fnName = k; targetFn = funcs[k]; break; }
-        }
-      }
-      if (typeof targetFn !== "function") {
-        throw new Error(fnName ? "Function '" + fnName + "' not found in code." : "No user function found to execute.");
-      }
-      return serializeReturn(await targetFn(...args));
     };
   }
 `;
+}
+
+// Epilogue appended after user code: captures top-level declarations into
+// globalThis.__lcUserFuncs (class declarations do not attach to globalThis).
+export function captureEpilogue(src) {
+  const names = new Set();
+  const res = [
+    /(?:^|\n)\s*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g,
+    /(?:^|\n)\s*class\s+([A-Za-z_$][\w$]*)/g,
+    /(?:^|\n)\s*(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\()/g,
+  ];
+  for (const re of res) for (const m of src.matchAll(re)) names.add(m[1]);
+  const declared = Array.from(names);
+  return declared.length
+    ? `\n;globalThis.__lcUserFuncs = { ${declared.map((n) => `${n}: (typeof ${n} !== "undefined" ? ${n} : undefined)`).join(", ")} };\n`
+    : "\n;globalThis.__lcUserFuncs = {};\n";
 }
 
 // Runner: calls __lcRunSolution, handles sync + async + exceptions with
@@ -593,23 +497,24 @@ export class CdpJsAdapter {
     userSrc = userSrc.replace(/\r\n?/g, "\n");
     if (!userSrc.endsWith("\n")) userSrc += "\n";
 
-    const metaData = cmdObj.metaData || {};
-    const testCaseLines = String(cmdObj.testCase || "")
-      .split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+    let plan;
+    try {
+      plan = cmdObj.plan || buildCallPlan(cmdObj.metaData || {}, cmdObj.testCase || "");
+    } catch (err) {
+      this.#finishWithError(err?.message || String(err));
+      return;
+    }
 
     // Clean previous-run globals (tab reuse).
     await this.cdpSend("Runtime.evaluate", {
-      expression: "delete globalThis.__lcRunSolution; delete globalThis.__lcUserFuncs; delete globalThis.__lcTreeNodeCls; delete globalThis.__lcListNodeCls; 'ok'",
+      expression: "delete globalThis.__lcRunSolution; delete globalThis.__lcUserFuncs; delete globalThis.__lcTreeNodeCls; delete globalThis.__lcListNodeCls; delete globalThis._Node; 'ok'",
       returnByValue: true,
     }).catch(() => {});
 
     // Compile user script first so breakpoints resolve eagerly. A small
     // epilogue AFTER the user code captures top-level declarations (classes
     // don't attach to globalThis) without shifting user line numbers.
-    const declared = this.#findDeclarations(userSrc);
-    const capture = declared.length
-      ? `\n;globalThis.__lcUserFuncs = { ${declared.map((n) => `${n}: (typeof ${n} !== "undefined" ? ${n} : undefined)`).join(", ")} };\n`
-      : "\n;globalThis.__lcUserFuncs = {};\n";
+    const capture = captureEpilogue(userSrc);
     const comp = await this.cdpSend("Runtime.compileScript", {
       expression: userSrc + capture + `//# sourceURL=${SOLUTION_URL}\n`,
       sourceURL: SOLUTION_URL,
@@ -626,8 +531,7 @@ export class CdpJsAdapter {
     }
 
     const harness = harnessSource(
-      JSON.stringify(metaData),
-      JSON.stringify(testCaseLines),
+      JSON.stringify(plan),
       "null" // __lcUserFuncs now set by the capture epilogue in lc-solution.js
     );
     const hcomp = await this.cdpSend("Runtime.compileScript", {
@@ -647,17 +551,6 @@ export class CdpJsAdapter {
     if (gen !== this.runGeneration || this.disposed) return;
 
     this.#runRunner(gen);
-  }
-
-  #findDeclarations(src) {
-    const names = new Set();
-    const res = [
-      /(?:^|\n)\s*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g,
-      /(?:^|\n)\s*class\s+([A-Za-z_$][\w$]*)/g,
-      /(?:^|\n)\s*(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\()/g,
-    ];
-    for (const re of res) for (const m of src.matchAll(re)) names.add(m[1]);
-    return Array.from(names);
   }
 
   async #runRunner(gen) {

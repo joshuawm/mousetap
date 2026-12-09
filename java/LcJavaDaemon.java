@@ -483,6 +483,18 @@ public class LcJavaDaemon {
         }
         long t1 = System.nanoTime();
 
+        Map<String, Object> plan = req.get("plan") instanceof Map
+            ? (Map<String, Object>) req.get("plan")
+            : null;
+        if (plan != null) {
+            // LeetCode's Java `Node` (users only see it in a comment). Appended
+            // after the instrumented user code so user line numbers are unchanged.
+            String nodeSrc = PlanRunner.nodeSource(asString(plan.get("nodeShape")));
+            if (nodeSrc != null && !PlanRunner.declaresNode(normalized)) {
+                instrumented = instrumented + "\n" + nodeSrc + "\n";
+            }
+        }
+
         // 2. Compile instrumented source in-memory
         diagBuf.setLength(0);
         Map<String, byte[]> compiledClasses = compileInMemory("Solution", instrumented, diagBuf);
@@ -502,7 +514,16 @@ public class LcJavaDaemon {
         try {
             solutionClass = loader.loadClass("Solution");
         } catch (ClassNotFoundException e) {
+            solutionClass = null;
+        }
+        if (solutionClass == null && !(req.get("plan") instanceof Map
+                && "design".equals(((Map<?, ?>) req.get("plan")).get("kind")))) {
             emitExited(null, "", "ClassNotFoundException: Solution");
+            return;
+        }
+
+        if (plan != null) {
+            runPlanSession(plan, loader, solutionClass, userLineCount, breakpoints);
             return;
         }
 
@@ -598,6 +619,583 @@ public class LcJavaDaemon {
             stdoutFull = capText(stdoutFull, STDOUT_SNIPPET_LIMIT);
         }
         emitExited(capReturnValue(returnVal), capText(stdoutFull, STDOUT_SNIPPET_LIMIT), errorStr);
+    }
+
+    /** Call-plan execution (extension/problem_spec.js): same stdout/limit/abort handling as the metaData path. */
+    private void runPlanSession(Map<String, Object> plan, ClassLoader loader, Class<?> solutionClass,
+                                int userLineCount, List<?> breakpoints) {
+        PlanRunner runner;
+        try {
+            runner = new PlanRunner(plan, loader, solutionClass);
+            runner.prepare();
+        } catch (Exception e) {
+            emitExited(null, "", "TestCaseError: " + e.getMessage());
+            return;
+        }
+
+        Dbg.reset(userLineCount, breakpoints);
+        Dbg.maxSteps = STEP_LIMIT;
+        Dbg.deadlineMillis = TIME_LIMIT_SECONDS > 0
+            ? System.currentTimeMillis() + TIME_LIMIT_SECONDS * 1000L
+            : 0;
+        stdoutCapture = new ByteArrayOutputStream(STDOUT_TOTAL_LIMIT + 4096);
+        stdoutSent = 0;
+        PrintStream capturePs = new PrintStream(stdoutCapture, true, StandardCharsets.UTF_8);
+        PrintStream oldOut = System.out;
+        PrintStream oldErr = System.err;
+        System.setOut(capturePs);
+        System.setErr(capturePs);
+
+        Object returnVal = null;
+        String errorStr = null;
+        boolean aborted = false;
+        boolean timedOut = false;
+        try {
+            returnVal = runner.run();
+        } catch (InvocationTargetException ite) {
+            Throwable cause = ite.getCause();
+            if (cause instanceof AbortError) {
+                aborted = true;
+            } else if (cause instanceof UserExitError) {
+                errorStr = "System.exit(" + ((UserExitError) cause).exitCode + ") called";
+            } else if (cause instanceof TimeLimitError) {
+                timedOut = true;
+            } else {
+                errorStr = formatThrowable(cause != null ? cause : ite);
+            }
+        } catch (AbortError e) {
+            aborted = true;
+        } catch (UserExitError e) {
+            errorStr = "System.exit(" + e.exitCode + ") called";
+        } catch (TimeLimitError e) {
+            timedOut = true;
+        } catch (Throwable t) {
+            errorStr = formatThrowable(t);
+        } finally {
+            capturePs.flush();
+            System.setOut(oldOut);
+            System.setErr(oldErr);
+            System.out.flush();
+            System.err.flush();
+        }
+
+        if (aborted && (abortReason != null || pendingStart != null)) {
+            return;
+        }
+        if (timedOut) {
+            emitExited(null, stdoutFullCapped(), "Time limit exceeded");
+            return;
+        }
+        String stdoutFull = stdoutCapture.toString(StandardCharsets.UTF_8);
+        if (stdoutFull.length() > STDOUT_TOTAL_LIMIT) {
+            stdoutFull = capText(stdoutFull, STDOUT_SNIPPET_LIMIT);
+        }
+        emitExited(capReturnValue(returnVal), capText(stdoutFull, STDOUT_SNIPPET_LIMIT), errorStr);
+    }
+
+    /**
+     * Runs a call plan: decodes values by type tree into whatever Java types
+     * the user's method declares (int[] / Integer[] / List<Integer> ...),
+     * calls the function or design-class methods, encodes results by type tree.
+     */
+    @SuppressWarnings("unchecked")
+    static final class PlanRunner {
+        private static final int MAX_NODES = 100000;
+        private final Map<String, Object> plan;
+        private final ClassLoader loader;
+        private final Class<?> solutionClass;
+        private Class<?> nodeClass;
+        private List<Map<String, Object>> calls;
+        private List<List<Object>> values;
+
+        PlanRunner(Map<String, Object> plan, ClassLoader loader, Class<?> solutionClass) {
+            this.plan = plan;
+            this.loader = loader;
+            this.solutionClass = solutionClass;
+        }
+
+        static String nodeSource(String shape) {
+            if (shape == null) return null;
+            switch (shape) {
+                case "nary":
+                    return "class Node { public int val; public List<Node> children; public Node() {} "
+                        + "public Node(int _val) { val = _val; } "
+                        + "public Node(int _val, List<Node> _children) { val = _val; children = _children; } }";
+                case "graph":
+                    return "class Node { public int val; public List<Node> neighbors; "
+                        + "public Node() { val = 0; neighbors = new ArrayList<Node>(); } "
+                        + "public Node(int _val) { val = _val; neighbors = new ArrayList<Node>(); } "
+                        + "public Node(int _val, ArrayList<Node> _neighbors) { val = _val; neighbors = _neighbors; } }";
+                case "random_list":
+                    return "class Node { int val; Node next; Node random; "
+                        + "public Node(int val) { this.val = val; this.next = null; this.random = null; } }";
+                case "tree_next":
+                    return "class Node { public int val; public Node left; public Node right; public Node next; "
+                        + "public Node() {} public Node(int _val) { val = _val; } "
+                        + "public Node(int _val, Node _left, Node _right, Node _next) "
+                        + "{ val = _val; left = _left; right = _right; next = _next; } }";
+                default:
+                    return null;
+            }
+        }
+
+        static boolean declaresNode(String userCode) {
+            // Strip comments: LeetCode templates show the definition commented out.
+            String noComments = userCode.replaceAll("(?s)/\\*.*?\\*/", "").replaceAll("//[^\n]*", "");
+            return java.util.regex.Pattern.compile("\\bclass\\s+Node\\b").matcher(noComments).find();
+        }
+
+        /** Parse values from plan.inputLines (exact 64-bit integers); decode-independent. */
+        void prepare() throws Exception {
+            calls = (List<Map<String, Object>>) plan.get("calls");
+            if (calls == null || calls.isEmpty()) throw new IllegalArgumentException("call plan has no calls");
+            if (plan.get("nodeShape") != null) {
+                try {
+                    nodeClass = loader.loadClass("Node");
+                } catch (ClassNotFoundException e) {
+                    throw new IllegalArgumentException("class Node not found");
+                }
+            }
+            values = new ArrayList<>();
+            List<Object> lines = plan.get("inputLines") instanceof List ? (List<Object>) plan.get("inputLines") : null;
+            List<List<Object>> fromLines = null;
+            if (lines != null) {
+                fromLines = new ArrayList<>();
+                if ("design".equals(plan.get("kind"))) {
+                    Object argLists = lines.size() > 1 ? Json.parse(String.valueOf(lines.get(1))) : null;
+                    if (argLists instanceof List) {
+                        for (Object a : (List<Object>) argLists) {
+                            fromLines.add(a instanceof List ? (List<Object>) a : new ArrayList<>());
+                        }
+                    }
+                } else {
+                    List<Object> one = new ArrayList<>();
+                    for (Object l : lines) one.add(Json.parse(String.valueOf(l)));
+                    fromLines.add(one);
+                }
+                if (fromLines.size() != calls.size()) fromLines = null;
+            }
+            for (int i = 0; i < calls.size(); i++) {
+                List<Map<String, Object>> args = argsOf(calls.get(i));
+                List<Object> vals = new ArrayList<>();
+                for (int k = 0; k < args.size(); k++) {
+                    List<Object> src = fromLines != null ? fromLines.get(i) : null;
+                    vals.add(src != null && k < src.size() ? src.get(k) : args.get(k).get("value"));
+                }
+                values.add(vals);
+            }
+        }
+
+        private static List<Map<String, Object>> argsOf(Map<String, Object> call) {
+            Object a = call.get("args");
+            return a instanceof List ? (List<Map<String, Object>>) a : Collections.emptyList();
+        }
+
+        Object run() throws Exception {
+            if ("design".equals(plan.get("kind"))) return runDesign();
+            Map<String, Object> call = calls.get(0);
+            String entry = asString(plan.get("entry"));
+            if (entry == null) entry = asString(call.get("method"));
+            List<Map<String, Object>> args = argsOf(call);
+            Method m = findByName(solutionClass, entry, args.size());
+            if (m == null) throw new NoSuchMethodException("Method not found: Solution." + entry);
+            Constructor<?> ctor = solutionClass.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            Object instance = ctor.newInstance();
+            Object[] argv = decodeArgs(args, values.get(0), m.getParameterTypes(), m.getGenericParameterTypes());
+            Object res = m.invoke(instance, argv);
+            Map<String, Object> output = plan.get("output") instanceof Map ? (Map<String, Object>) plan.get("output") : null;
+            if (output != null) {
+                int idx = ((Number) output.get("paramIndex")).intValue();
+                return encode((Map<String, Object>) args.get(idx).get("type"), argv[idx]);
+            }
+            return encode((Map<String, Object>) call.get("returns"), res);
+        }
+
+        private Object runDesign() throws Exception {
+            String className = asString(plan.get("className"));
+            Class<?> cls;
+            try {
+                cls = loader.loadClass(className);
+            } catch (ClassNotFoundException e) {
+                throw new ClassNotFoundException("Class '" + className + "' not found in code.");
+            }
+            List<Object> results = new ArrayList<>();
+            Object instance = null;
+            for (int i = 0; i < calls.size(); i++) {
+                Map<String, Object> call = calls.get(i);
+                List<Map<String, Object>> args = argsOf(call);
+                if (Boolean.TRUE.equals(call.get("ctor"))) {
+                    Constructor<?> ctor = null;
+                    for (Constructor<?> c : cls.getDeclaredConstructors()) {
+                        if (c.getParameterCount() == args.size()) { ctor = c; break; }
+                    }
+                    if (ctor == null) throw new NoSuchMethodException(className + " has no " + args.size() + "-arg constructor");
+                    ctor.setAccessible(true);
+                    instance = ctor.newInstance(decodeArgs(args, values.get(i), ctor.getParameterTypes(), ctor.getGenericParameterTypes()));
+                    results.add(null);
+                } else {
+                    String name = asString(call.get("method"));
+                    Method m = findByName(cls, name, args.size());
+                    if (m == null) throw new NoSuchMethodException("Method '" + name + "' not found on " + className + ".");
+                    Object res = m.invoke(instance, decodeArgs(args, values.get(i), m.getParameterTypes(), m.getGenericParameterTypes()));
+                    results.add(encode((Map<String, Object>) call.get("returns"), res));
+                }
+            }
+            return results;
+        }
+
+        private static Method findByName(Class<?> cls, String name, int arity) {
+            for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getName().equals(name) && m.getParameterCount() == arity && !m.isSynthetic()) {
+                        m.setAccessible(true);
+                        return m;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private Object[] decodeArgs(List<Map<String, Object>> args, List<Object> vals, Class<?>[] pts, java.lang.reflect.Type[] gts) {
+            Object[] out = new Object[args.size()];
+            for (int k = 0; k < out.length; k++) {
+                out[k] = decode((Map<String, Object>) args.get(k).get("type"), vals.get(k), pts[k], gts[k]);
+            }
+            return out;
+        }
+
+        private static Class<?> rawClass(java.lang.reflect.Type t) {
+            if (t instanceof Class) return (Class<?>) t;
+            if (t instanceof java.lang.reflect.ParameterizedType) return rawClass(((java.lang.reflect.ParameterizedType) t).getRawType());
+            if (t instanceof java.lang.reflect.WildcardType) {
+                java.lang.reflect.Type[] ub = ((java.lang.reflect.WildcardType) t).getUpperBounds();
+                return ub.length > 0 ? rawClass(ub[0]) : Object.class;
+            }
+            return Object.class;
+        }
+
+        private static java.lang.reflect.Type elementType(java.lang.reflect.Type t) {
+            if (t instanceof java.lang.reflect.ParameterizedType) {
+                java.lang.reflect.Type[] a = ((java.lang.reflect.ParameterizedType) t).getActualTypeArguments();
+                if (a.length == 1) return a[0];
+            }
+            return Object.class;
+        }
+
+        /** Decode JSON `v` by plan type `t` into Java type `target` (generic `gt`). */
+        Object decode(Map<String, Object> t, Object v, Class<?> target, java.lang.reflect.Type gt) {
+            String kind = t == null ? "any" : asString(t.get("kind"));
+            if (v == null) {
+                return target.isPrimitive() ? (target == boolean.class ? (Object) false : (Object) 0) : null;
+            }
+            switch (kind) {
+                case "scalar":
+                    return decodeScalar(asString(t.get("name")), v, target);
+                case "array": {
+                    Map<String, Object> of = (Map<String, Object>) t.get("of");
+                    List<Object> list = (List<Object>) v;
+                    if (target.isArray()) {
+                        Class<?> comp = target.getComponentType();
+                        Object arr = Array.newInstance(comp, list.size());
+                        for (int i = 0; i < list.size(); i++) Array.set(arr, i, decode(of, list.get(i), comp, comp));
+                        return arr;
+                    }
+                    java.lang.reflect.Type et = elementType(gt);
+                    Class<?> ec = rawClass(et);
+                    if (ec == Object.class) ec = defaultClass(of);
+                    Collection<Object> coll = target.isAssignableFrom(ArrayList.class) || target == Object.class
+                        ? new ArrayList<>(list.size())
+                        : target.isAssignableFrom(LinkedList.class) ? new LinkedList<>() : new ArrayList<>(list.size());
+                    for (Object x : list) coll.add(decode(of, x, ec, et));
+                    return coll;
+                }
+                case "ListNode":
+                    return Harness.buildList((List<?>) v);
+                case "TreeNode":
+                    return Harness.buildTree((List<?>) v);
+                case "node":
+                    return decodeNode(asString(t.get("shape")), (List<Object>) v);
+                default:
+                    return v;
+            }
+        }
+
+        private Class<?> defaultClass(Map<String, Object> t) {
+            String kind = t == null ? "any" : asString(t.get("kind"));
+            switch (kind) {
+                case "scalar":
+                    switch (asString(t.get("name"))) {
+                        case "integer": return Integer.class;
+                        case "long": return Long.class;
+                        case "double": return Double.class;
+                        case "boolean": return Boolean.class;
+                        case "character": return Character.class;
+                        case "string": return String.class;
+                        default: return Object.class;
+                    }
+                case "array": return List.class;
+                case "ListNode": return ListNode.class;
+                case "TreeNode": return TreeNode.class;
+                case "node": return nodeClass != null ? nodeClass : Object.class;
+                default: return Object.class;
+            }
+        }
+
+        private static Object decodeScalar(String name, Object v, Class<?> target) {
+            if (target == String.class || "string".equals(name) && (target == Object.class || target == CharSequence.class)) {
+                return String.valueOf(v);
+            }
+            if (target == char.class || target == Character.class || "character".equals(name) && target == Object.class) {
+                String s = String.valueOf(v);
+                return s.isEmpty() ? '\0' : s.charAt(0);
+            }
+            if (v instanceof Number) {
+                Number n = (Number) v;
+                if (target == int.class || target == Integer.class) return n.intValue();
+                if (target == long.class || target == Long.class) return n.longValue();
+                if (target == double.class || target == Double.class) return n.doubleValue();
+                if (target == float.class || target == Float.class) return n.floatValue();
+                if (target == short.class || target == Short.class) return n.shortValue();
+                if (target == byte.class || target == Byte.class) return n.byteValue();
+                if (target == Object.class || target == Number.class) {
+                    if ("long".equals(name)) return n.longValue();
+                    if ("double".equals(name)) return n.doubleValue();
+                    if ("integer".equals(name)) return n.intValue();
+                }
+            }
+            return v;
+        }
+
+        // --- Node codecs (reflective: Node is compiled with the user code) ---
+        private Object newNode(int val) {
+            try {
+                Constructor<?> c = nodeClass.getDeclaredConstructor(int.class);
+                c.setAccessible(true);
+                return c.newInstance(val);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("cannot construct Node(int): " + e);
+            }
+        }
+
+        private static java.lang.reflect.Field field(Class<?> c, String name) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException e) {
+                throw new IllegalStateException("Node has no field '" + name + "'");
+            }
+        }
+
+        private static Object get(Object o, String name) {
+            if (o == null) return null;
+            try {
+                return field(o.getClass(), name).get(o);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        private static void set(Object o, String name, Object v) {
+            try {
+                field(o.getClass(), name).set(o, v);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        private static int intOf(Object o) {
+            return ((Number) o).intValue();
+        }
+
+        private Object decodeNode(String shape, List<Object> arr) {
+            if (arr.isEmpty()) return null;
+            switch (shape) {
+                case "nary": {
+                    if (arr.get(0) == null) return null;
+                    Object root = newNode(intOf(arr.get(0)));
+                    set(root, "children", new ArrayList<>());
+                    ArrayDeque<Object> q = new ArrayDeque<>();
+                    q.add(root);
+                    int i = 2;
+                    while (!q.isEmpty() && i < arr.size()) {
+                        Object p = q.poll();
+                        List<Object> kids = (List<Object>) get(p, "children");
+                        while (i < arr.size() && arr.get(i) != null) {
+                            Object c = newNode(intOf(arr.get(i++)));
+                            set(c, "children", new ArrayList<>());
+                            kids.add(c);
+                            q.add(c);
+                        }
+                        i++;
+                    }
+                    return root;
+                }
+                case "graph": {
+                    List<Object> nodes = new ArrayList<>();
+                    for (int k = 0; k < arr.size(); k++) nodes.add(newNode(k + 1));
+                    for (int k = 0; k < arr.size(); k++) {
+                        List<Object> nb = (List<Object>) get(nodes.get(k), "neighbors");
+                        if (nb == null) { nb = new ArrayList<>(); set(nodes.get(k), "neighbors", nb); }
+                        for (Object j : (List<Object>) arr.get(k)) {
+                            int idx = intOf(j);
+                            if (idx >= 1 && idx <= nodes.size()) nb.add(nodes.get(idx - 1));
+                        }
+                    }
+                    return nodes.get(0);
+                }
+                case "random_list": {
+                    List<Object> nodes = new ArrayList<>();
+                    for (Object pr : arr) nodes.add(newNode(intOf(pr instanceof List ? ((List<Object>) pr).get(0) : pr)));
+                    for (int k = 0; k < nodes.size(); k++) {
+                        set(nodes.get(k), "next", k + 1 < nodes.size() ? nodes.get(k + 1) : null);
+                        Object pr = arr.get(k);
+                        Object r = pr instanceof List && ((List<Object>) pr).size() > 1 ? ((List<Object>) pr).get(1) : null;
+                        if (r instanceof Number && intOf(r) >= 0 && intOf(r) < nodes.size()) set(nodes.get(k), "random", nodes.get(intOf(r)));
+                    }
+                    return nodes.get(0);
+                }
+                case "tree_next": {
+                    if (arr.get(0) == null) return null;
+                    Object root = newNode(intOf(arr.get(0)));
+                    ArrayDeque<Object> q = new ArrayDeque<>();
+                    q.add(root);
+                    int i = 1;
+                    while (!q.isEmpty() && i < arr.size()) {
+                        Object n = q.poll();
+                        if (i < arr.size() && arr.get(i) != null) { Object c = newNode(intOf(arr.get(i))); set(n, "left", c); q.add(c); }
+                        i++;
+                        if (i < arr.size() && arr.get(i) != null) { Object c = newNode(intOf(arr.get(i))); set(n, "right", c); q.add(c); }
+                        i++;
+                    }
+                    return root;
+                }
+                default:
+                    throw new IllegalArgumentException("Unknown Node shape: " + shape);
+            }
+        }
+
+        private Object encodeNode(String shape, Object root) {
+            List<Object> out = new ArrayList<>();
+            if (root == null) return out;
+            switch (shape) {
+                case "nary": {
+                    out.add(get(root, "val"));
+                    out.add(null);
+                    ArrayDeque<Object> q = new ArrayDeque<>();
+                    Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                    q.add(root);
+                    seen.add(root);
+                    while (!q.isEmpty() && out.size() < MAX_NODES) {
+                        Object n = q.poll();
+                        Object kids = get(n, "children");
+                        if (kids instanceof Collection) {
+                            for (Object c : (Collection<Object>) kids) {
+                                if (c == null || !seen.add(c)) continue;
+                                out.add(get(c, "val"));
+                                q.add(c);
+                            }
+                        }
+                        out.add(null);
+                    }
+                    while (!out.isEmpty() && out.get(out.size() - 1) == null) out.remove(out.size() - 1);
+                    return out;
+                }
+                case "graph": {
+                    TreeMap<Integer, Object> byVal = new TreeMap<>();
+                    ArrayDeque<Object> q = new ArrayDeque<>();
+                    Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                    q.add(root);
+                    seen.add(root);
+                    while (!q.isEmpty() && seen.size() <= MAX_NODES) {
+                        Object n = q.poll();
+                        byVal.put(intOf(get(n, "val")), n);
+                        Object nb = get(n, "neighbors");
+                        if (nb instanceof Collection) {
+                            for (Object x : (Collection<Object>) nb) if (x != null && seen.add(x)) q.add(x);
+                        }
+                    }
+                    int max = byVal.isEmpty() ? 0 : byVal.lastKey();
+                    for (int v = 1; v <= max; v++) {
+                        List<Object> row = new ArrayList<>();
+                        Object n = byVal.get(v);
+                        Object nb = n == null ? null : get(n, "neighbors");
+                        if (nb instanceof Collection) for (Object x : (Collection<Object>) nb) if (x != null) row.add(get(x, "val"));
+                        out.add(row);
+                    }
+                    return out;
+                }
+                case "random_list": {
+                    List<Object> nodes = new ArrayList<>();
+                    IdentityHashMap<Object, Integer> index = new IdentityHashMap<>();
+                    for (Object n = root; n != null && !index.containsKey(n) && nodes.size() < MAX_NODES; n = get(n, "next")) {
+                        index.put(n, nodes.size());
+                        nodes.add(n);
+                    }
+                    for (Object n : nodes) {
+                        Object r = get(n, "random");
+                        out.add(new ArrayList<>(Arrays.asList(get(n, "val"), r == null ? null : index.get(r))));
+                    }
+                    return out;
+                }
+                case "tree_next": {
+                    List<Object> level = new ArrayList<>(Collections.singletonList(root));
+                    Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                    while (!level.isEmpty() && out.size() < MAX_NODES) {
+                        Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+                        for (Object cur = level.get(0); cur != null && visited.add(cur) && out.size() < MAX_NODES; cur = get(cur, "next")) {
+                            out.add(get(cur, "val"));
+                        }
+                        out.add("#");
+                        List<Object> nxt = new ArrayList<>();
+                        for (Object n : level) {
+                            if (!seen.add(n)) continue;
+                            if (get(n, "left") != null) nxt.add(get(n, "left"));
+                            if (get(n, "right") != null) nxt.add(get(n, "right"));
+                        }
+                        level = nxt;
+                    }
+                    return out;
+                }
+                default:
+                    throw new IllegalArgumentException("Unknown Node shape: " + shape);
+            }
+        }
+
+        /** Encode a Java value by plan type into JSON-friendly objects. */
+        Object encode(Map<String, Object> t, Object v) {
+            String kind = t == null ? "any" : asString(t.get("kind"));
+            if ("void".equals(kind)) return null;
+            if (v == null) return null;
+            switch (kind) {
+                case "array": {
+                    Map<String, Object> of = (Map<String, Object>) t.get("of");
+                    List<Object> out = new ArrayList<>();
+                    if (v.getClass().isArray()) {
+                        for (int i = 0; i < Array.getLength(v); i++) out.add(encode(of, Array.get(v, i)));
+                        return out;
+                    }
+                    if (v instanceof Iterable) {
+                        for (Object x : (Iterable<Object>) v) out.add(encode(of, x));
+                        return out;
+                    }
+                    return Harness.toJsonFriendly(v);
+                }
+                case "ListNode":
+                    return Summarizer.serializeList((ListNode) v, MAX_NODES);
+                case "TreeNode":
+                    return Summarizer.serializeTree((TreeNode) v, MAX_NODES);
+                case "node":
+                    return encodeNode(asString(t.get("shape")), v);
+                case "scalar":
+                    if (v instanceof Character) return String.valueOf(v);
+                    if ("double".equals(asString(t.get("name"))) && v instanceof Number) return ((Number) v).doubleValue();
+                    return Harness.toJsonFriendly(v);
+                default:
+                    return Harness.toJsonFriendly(v);
+            }
+        }
     }
 
     /** Cap a returnValue's serialized form so one event line stays bounded. */
@@ -1590,7 +2188,7 @@ public class LcJavaDaemon {
             return toJsonFriendly(rawRes);
         }
 
-        private static Object toJsonFriendly(Object v) {
+        static Object toJsonFriendly(Object v) {
             if (v == null || v instanceof Boolean || v instanceof Number || v instanceof String) return v;
             if (v instanceof Character) return String.valueOf(v);
             if (v instanceof TreeNode) return Summarizer.serializeTree((TreeNode) v, 1024);

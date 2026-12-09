@@ -15,6 +15,9 @@
 //    finally-block override semantics, labeled statements and generators are
 //    implemented per spec (see test suite).
 
+import { buildCallPlan } from "./problem_spec.js";
+import { createLcRuntime } from "./lc_runtime.js";
+
 export class TreeNode {
   constructor(val = 0, left = null, right = null) {
     this.val = val;
@@ -1704,51 +1707,15 @@ export function buildListFromArray(arr) {
   return dummy.next;
 }
 
-export function deserializeLeetCodeArgs(metaData, testCase) {
-  const lines = String(testCase || "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-  const params = Array.isArray(metaData?.params) ? metaData.params : [];
-  if (params.length === 0) {
-    return lines.map((l) => JSON.parse(l));
-  }
-  return params.map((p, idx) => {
-    const raw = lines[idx];
-    if (raw === undefined) return undefined;
-    const parsed = JSON.parse(raw);
-    if (p.type === "TreeNode") return buildTreeFromArray(parsed);
-    if (p.type === "ListNode") return buildListFromArray(parsed);
-    return parsed;
-  });
-}
-
-function deserializeArgByType(type, raw) {
-  const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-  if (type === "TreeNode") return buildTreeFromArray(parsed);
-  if (type === "ListNode") return buildListFromArray(parsed);
-  return parsed;
-}
-
-export function serializeLeetCodeReturn(metaData, val) {
-  const retType = metaData?.return?.type || "";
-  if (retType === "TreeNode" || val instanceof TreeNode) {
-    return val ? serializeTreeSummary(val) : [];
-  }
-  if (retType === "ListNode" || val instanceof ListNode) {
-    return val ? serializeListSummary(val) : [];
-  }
-  return summarizeValue(val);
-}
-
 // ============================================================================
 // Async Stepping Interpreter
 // ============================================================================
 
 export class JsSteppingSession {
-  constructor({ code, metaData, testCase, breakpoints = [], onEvent, maxSteps }) {
+  constructor({ code, metaData, testCase, plan = null, breakpoints = [], onEvent, maxSteps }) {
     this.code = code;
     this.metaData = metaData || {};
+    this.plan = plan;
     this.testCase = testCase || "";
     this.breakpoints = new Set(breakpoints.map(Number));
     this.onEvent = onEvent;
@@ -1765,6 +1732,7 @@ export class JsSteppingSession {
 
     this.pausedEnv = null;
     this.resumeResolver = null;
+    this.runtime = createLcRuntime({ TreeNode, ListNode, encodeAny: (v) => summarizeValue(v) });
     this.globalEnv = this.#createGlobalEnv();
   }
 
@@ -1833,6 +1801,15 @@ export class JsSteppingSession {
     let returnValue = null;
     let error = null;
     try {
+      // Normalize metaData + test case first so unsupported problems fail
+      // before any user code runs.
+      const plan = this.plan || buildCallPlan(this.metaData, this.testCase);
+      const NodeCls = plan.nodeShape ? this.runtime.nodeClass(plan.nodeShape) : null;
+      if (NodeCls) {
+        this.globalEnv.define("_Node", NodeCls);
+        this.globalEnv.define("Node", NodeCls);
+      }
+
       const tokens = tokenize(this.code);
       const ast = new Parser(tokens).parseProgram();
       annotateSimple(ast);
@@ -1843,39 +1820,11 @@ export class JsSteppingSession {
       await this.#execBlockBody(ast.body, this.globalEnv, true);
       this.mode = prevMode;
 
-      if (this.metaData?.systemdesign && this.metaData?.classname) {
-        returnValue = await this.#runSystemDesign(this.metaData);
-      } else {
-        // Locate target LeetCode entry function.
-        let fnName = this.metaData?.name;
-        let targetFn = fnName && this.globalEnv.has(fnName) ? this.globalEnv.get(fnName) : null;
-        if (typeof targetFn !== "function" && !(targetFn && targetFn.__lcClass)) {
-          // Fallback: first user-defined function in globalEnv.
-          for (const [k, v] of this.globalEnv.vars.entries()) {
-            if (isUserCallable(v) || (v && v.__lcClass)) {
-              fnName = k;
-              targetFn = v;
-              break;
-            }
-          }
-        }
-        if (targetFn && targetFn.__lcClass) {
-          // Entry "function" is a class: construct it (design-style single run).
-          const args = deserializeLeetCodeArgs(this.metaData, this.testCase);
-          const inst = await this.#construct(targetFn, args);
-          returnValue = serializeLeetCodeReturn(this.metaData, inst);
-        } else if (typeof targetFn === "function") {
-          const args = deserializeLeetCodeArgs(this.metaData, this.testCase);
-          const rawReturn = await this.#invokeUserFn(targetFn, args, undefined);
-          returnValue = serializeLeetCodeReturn(this.metaData, rawReturn);
-        } else {
-          throw new Error(
-            fnName
-              ? `Function '${fnName}' not found in code.`
-              : "No user function found to execute."
-          );
-        }
-      }
+      returnValue = await this.runtime.runPlan(plan, {
+        callEntry: (name, args) => this.#callEntry(name, args),
+        construct: (clsName, args) => this.#constructDesign(clsName, args),
+        callMethod: (inst, name, args) => this.#callMethod(plan.className, inst, name, args),
+      });
     } catch (err) {
       if (err?.isAbort) {
         error = "Stopped by user";
@@ -1907,9 +1856,33 @@ export class JsSteppingSession {
     }
   }
 
-  // LeetCode design problems: two-line testCase ["Cls","m1",...], [[...],[...]]
-  async #runSystemDesign(metaData) {
-    const clsName = metaData.classname;
+  // Plan hooks -------------------------------------------------------------
+
+  #findFirstUserCallable() {
+    for (const [k, v] of this.globalEnv.vars.entries()) {
+      if (isUserCallable(v) || (v && v.__lcClass)) return [k, v];
+    }
+    return [null, null];
+  }
+
+  async #callEntry(name, args) {
+    let fnName = name;
+    let targetFn = fnName && this.globalEnv.has(fnName) ? this.globalEnv.get(fnName) : null;
+    if (typeof targetFn !== "function" && !(targetFn && targetFn.__lcClass)) {
+      // Fallback: first user-defined function in globalEnv.
+      [fnName, targetFn] = this.#findFirstUserCallable();
+    }
+    if (targetFn && targetFn.__lcClass) {
+      // Entry "function" is a class: construct it (design-style single run).
+      return await this.#construct(targetFn, args);
+    }
+    if (typeof targetFn === "function") {
+      return await this.#invokeUserFn(targetFn, args, undefined);
+    }
+    throw new Error(name ? `Function '${name}' not found in code.` : "No user function found to execute.");
+  }
+
+  async #constructDesign(clsName, args) {
     let cls = this.globalEnv.has(clsName) ? this.globalEnv.get(clsName) : null;
     if (!cls) {
       // Fallback: first user-defined class in globalEnv.
@@ -1918,47 +1891,16 @@ export class JsSteppingSession {
       }
     }
     if (!cls) throw new Error(`Class '${clsName}' not found in code.`);
+    return await this.#construct(cls, args);
+  }
 
-    const lines = String(this.testCase || "")
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0);
-    const calls = JSON.parse(lines[0] || "[]");
-    const argLists = JSON.parse(lines[1] || "[]");
-    const methodMeta = new Map();
-    for (const m of metaData.methods || []) methodMeta.set(m.name, m);
-
-    const results = [];
-    let instance;
-    for (let i = 0; i < calls.length; i++) {
-      const name = calls[i];
-      const rawArgs = Array.isArray(argLists[i]) ? argLists[i] : [];
-      if (name === clsName) {
-        const ctorMeta = metaData.constructor;
-        const params = Array.isArray(ctorMeta?.params) ? ctorMeta.params : [];
-        const args = rawArgs.map((a, j) => deserializeArgByType(params[j]?.type, a));
-        instance = await this.#construct(cls, args);
-        results.push(null);
-      } else {
-        const fn = instance?.[name];
-        if (typeof fn !== "function") {
-          throw new Error(`Method '${name}' not found on ${clsName}.`);
-        }
-        const mMeta = methodMeta.get(name);
-        const params = Array.isArray(mMeta?.params) ? mMeta.params : [];
-        const args = rawArgs.map((a, j) => deserializeArgByType(params[j]?.type, a));
-        let r;
-        if (isUserCallable(fn)) {
-          r = await this.#invokeUserFn(fn, args, instance);
-        } else if (typeof fn === "function") {
-          r = fn.apply(instance, args);
-        } else {
-          throw new TypeError(`${name} is not a function`);
-        }
-        results.push(r === undefined ? null : summarizeValue(r));
-      }
+  async #callMethod(clsName, instance, name, args) {
+    const fn = instance?.[name];
+    if (typeof fn !== "function") {
+      throw new Error(`Method '${name}' not found on ${clsName}.`);
     }
-    return results;
+    if (isUserCallable(fn)) return await this.#invokeUserFn(fn, args, instance);
+    return fn.apply(instance, args);
   }
 
   sendCommand(cmdObj) {

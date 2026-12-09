@@ -14,6 +14,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DAEMON = ROOT / "python" / "dbg_daemon.py"
+PLAN_CLI = ROOT / "compat" / "plan_cli.mjs"
+PLAN_CASES = ROOT / "compat" / "plan_cases.json"
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,38 @@ class Case:
     test_case: str
     expected: Any
     known_gap: str | None = None
+    expect_unsupported: bool = False
+
+
+def load_plan_cases() -> list[Case]:
+    """Shared cases (compat/plan_cases.json) that have Python code or expect rejection."""
+    data = json.loads(PLAN_CASES.read_text(encoding="utf-8"))
+    out = []
+    for c in data["cases"]:
+        expect = c.get("expect") or {}
+        if not expect.get("unsupported") and "python" not in (c.get("code") or {}):
+            continue
+        out.append(
+            Case(
+                c["name"],
+                c["category"],
+                c["metaData"],
+                (c.get("code") or {}).get("python", ""),
+                c["testCase"],
+                expect.get("value"),
+                expect_unsupported=bool(expect.get("unsupported")),
+            )
+        )
+    return out
+
+
+def build_plans(cases: list[Case]) -> list[dict[str, Any]]:
+    """Build call plans with the production planner (extension/problem_spec.js)."""
+    payload = json.dumps([{"metaData": c.meta, "testCase": c.test_case} for c in cases])
+    res = subprocess.run(
+        ["node", str(PLAN_CLI)], input=payload, capture_output=True, text=True, check=True
+    )
+    return json.loads(res.stdout)
 
 
 def meta(name: str, params: list[tuple[str, str]], ret: str, **extra: Any) -> dict[str, Any]:
@@ -461,20 +495,6 @@ CASES = [
         "null",
         True,
     ),
-    Case(
-        "nary_tree_node",
-        "custom Node",
-        meta("maxDepth", [("root", "Node")], "integer"),
-        """class Solution:
-    def maxDepth(self, root) -> int:
-        if root is None:
-            return 0
-        return 1 + max((self.maxDepth(child) for child in root.children), default=0)
-""",
-        "[1,null,3,2,4,null,5,6]",
-        3,
-        "The harness has no deserializer for LeetCode's N-ary Node type.",
-    ),
 ]
 
 
@@ -505,13 +525,14 @@ class DaemonClient:
             raise RuntimeError(f"daemon exited unexpectedly: {stderr}")
         return json.loads(line)
 
-    def run(self, case: Case) -> dict[str, Any]:
+    def run(self, case: Case, plan: dict[str, Any]) -> dict[str, Any]:
         self.send(
             {
                 "cmd": "start",
                 "metaData": case.meta,
                 "code": case.code,
                 "testCase": case.test_case,
+                "plan": plan,
                 "breakpoints": [],
             }
         )
@@ -540,13 +561,23 @@ def main() -> int:
     started = time.perf_counter()
     client = DaemonClient()
     results: list[dict[str, Any]] = []
+    cases = CASES + load_plan_cases()
+    plans = build_plans(cases)
     try:
-        for case in CASES:
+        for case, built in zip(cases, plans):
             case_started = time.perf_counter()
-            event = client.run(case)
-            actual = event.get("returnValue")
-            error = event.get("error") or (event.get("message") if event.get("event") == "error" else None)
-            passed = error is None and actual == case.expected
+            if "plan" not in built:
+                # Planner rejected it before any runtime would start.
+                actual = None
+                error = built["error"]
+                passed = case.expect_unsupported and built.get("unsupported", False)
+            elif case.expect_unsupported:
+                actual, error, passed = None, "planner accepted an unsupported problem", False
+            else:
+                event = client.run(case, built["plan"])
+                actual = event.get("returnValue")
+                error = event.get("error") or (event.get("message") if event.get("event") == "error" else None)
+                passed = error is None and actual == case.expected
             status = "PASS" if passed else ("KNOWN_GAP" if case.known_gap else "FAIL")
             elapsed_ms = (time.perf_counter() - case_started) * 1000
             results.append(

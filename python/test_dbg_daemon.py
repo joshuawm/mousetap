@@ -9,6 +9,7 @@ ready/stopped/evalResult/exited events across many scenarios.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -672,6 +673,177 @@ class TestLargeOutput(DaemonFixture):
         # exited stdout is capped at 64 KB (with a truncation marker)
         self.assertLessEqual(len(ev["stdout"]), 64 * 1024 + 100)
         self.assertIn("truncated", ev["stdout"])
+
+
+
+# -- call-plan path (extension/problem_spec.js -> dbg_daemon run_plan) -------
+PLAN_CLI = os.path.join(os.path.dirname(HERE), "compat", "plan_cli.mjs")
+
+
+def build_plan(meta, test_case):
+    """Build a plan with the production planner, as the extension does."""
+    res = subprocess.run(
+        ["node", PLAN_CLI],
+        input=json.dumps([{"metaData": meta, "testCase": test_case}]),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = json.loads(res.stdout)[0]
+    if "plan" not in out:
+        raise AssertionError(f"planner rejected case: {out}")
+    return out["plan"]
+
+
+MIN_STACK_META = {
+    "classname": "MinStack",
+    "constructor": {"params": []},
+    "methods": [
+        {"name": "push", "params": [{"name": "value", "type": "integer"}], "return": {"type": "void"}},
+        {"name": "pop", "params": [], "return": {"type": "void"}},
+        {"name": "top", "params": [], "return": {"type": "integer"}},
+        {"name": "getMin", "params": [], "return": {"type": "integer"}},
+    ],
+    "return": {"type": "boolean"},
+    "systemdesign": True,
+}
+MIN_STACK_CODE = '''class MinStack:
+    def __init__(self):
+        self.s = []
+        self.m = []
+
+    def push(self, value: int) -> None:
+        self.s.append(value)
+        self.m.append(min(value, self.m[-1]) if self.m else value)
+
+    def pop(self) -> None:
+        self.s.pop()
+        self.m.pop()
+
+    def top(self) -> int:
+        return self.s[-1]
+
+    def getMin(self) -> int:
+        return self.m[-1]
+'''
+MIN_STACK_TC = '["MinStack","push","push","getMin","pop","top"]\n[[],[5],[2],[],[],[]]'
+
+def _shared_case(name):
+    path = os.path.join(os.path.dirname(HERE), "compat", "plan_cases.json")
+    with open(path, encoding="utf-8") as f:
+        return next(c for c in json.load(f)["cases"] if c["name"] == name)
+
+
+# Real LeetCode metaData: the Node shape is only visible in typescriptCustomType.
+NARY_META = _shared_case("nary_max_depth")["metaData"]
+NARY_CODE = '''class Solution:
+    def maxDepth(self, root: 'Node') -> int:
+        if not root:
+            return 0
+        return 1 + max([self.maxDepth(c) for c in root.children] or [0])
+'''
+
+
+@unittest.skipUnless(shutil.which("node"), "node is required to build call plans")
+class TestCallPlan(DaemonFixture):
+    def start_plan(self, code, meta, test_case, breakpoints=None):
+        self.send(
+            {
+                "cmd": "start",
+                "metaData": meta,
+                "code": code,
+                "testCase": test_case,
+                "breakpoints": breakpoints or [],
+                "plan": build_plan(meta, test_case),
+            }
+        )
+
+    def test_design_no_breakpoints(self):
+        self.start_plan(MIN_STACK_CODE, MIN_STACK_META, MIN_STACK_TC)
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertIsNone(ev["error"])
+        self.assertEqual(ev["returnValue"], [None, None, None, 2, None, 5])
+
+    def test_design_breakpoint_hits_every_method_call(self):
+        # Line 7 is in push(): two push calls -> two stops, with the call's args.
+        self.start_plan(MIN_STACK_CODE, MIN_STACK_META, MIN_STACK_TC, breakpoints=[7])
+        s1 = self.recv()
+        self.assertEqual(s1["event"], "stopped")
+        self.assertEqual((s1["line"], s1["function"]), (7, "push"))
+        self.assertEqual(s1["locals"]["value"], 5)
+        self.send({"cmd": "continue"})
+        s2 = self.recv()
+        self.assertEqual(s2["event"], "stopped")
+        self.assertEqual(s2["locals"]["value"], 2)
+        self.send({"cmd": "continue"})
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertEqual(ev["returnValue"], [None, None, None, 2, None, 5])
+
+    def test_design_step_off_end_enters_next_call(self):
+        # Stepping past the last line of push() lands in the next user call.
+        self.start_plan(MIN_STACK_CODE, MIN_STACK_META, MIN_STACK_TC, breakpoints=[8])
+        s1 = self.recv()
+        self.assertEqual((s1["line"], s1["locals"]["value"]), (8, 5))
+        seen = []
+        for _ in range(10):
+            self.send({"cmd": "stepOver"})
+            ev = self.recv()
+            if ev["event"] != "stopped":
+                break
+            seen.append((ev["function"], ev["line"]))
+            if ev["function"] == "push" and ev["locals"].get("value") == 2:
+                break
+        self.assertIn(("push", 7), seen, f"never reached the second push: {seen}")
+        ev = self.run_to_exit()
+        self.assertEqual(ev["returnValue"], [None, None, None, 2, None, 5])
+
+    def test_nary_node_breakpoint_and_result(self):
+        tc = "[1,null,3,2,4,null,5,6]"
+        self.start_plan(NARY_CODE, NARY_META, tc, breakpoints=[5])
+        s1 = self.recv()
+        self.assertEqual(s1["event"], "stopped")
+        self.assertEqual(s1["line"], 5)
+        ev = self.run_to_exit()
+        self.assertIsNone(ev["error"])
+        self.assertEqual(ev["returnValue"], 3)
+
+    def test_function_plan_output_paramindex(self):
+        meta = {
+            "name": "rotate",
+            "params": [{"name": "nums", "type": "integer[]"}, {"name": "k", "type": "integer"}],
+            "return": {"type": "void"},
+            "output": {"paramindex": 0},
+        }
+        code = '''class Solution:
+    def rotate(self, nums: List[int], k: int) -> None:
+        k %= len(nums)
+        nums[:] = nums[-k:] + nums[:-k]
+'''
+        self.start_plan(code, meta, "[1,2,3,4,5]\n2")
+        ev = self.recv()
+        self.assertIsNone(ev["error"])
+        self.assertEqual(ev["returnValue"], [4, 5, 1, 2, 3])
+
+    def test_design_missing_class_reports_error(self):
+        self.start_plan("class Other:\n    pass\n", MIN_STACK_META, MIN_STACK_TC)
+        ev = self.recv()
+        self.assertEqual(ev["event"], "exited")
+        self.assertIn("MinStack", ev["error"] or "")
+
+    def test_design_infinite_loop_aborted_by_new_start(self):
+        code = MIN_STACK_CODE.replace(
+            "        self.s.append(value)", "        while True:\n            pass"
+        )
+        self.start_plan(code, MIN_STACK_META, MIN_STACK_TC)
+        time.sleep(0.5)
+        self.start_plan(MIN_STACK_CODE, MIN_STACK_META, MIN_STACK_TC)
+        while True:
+            ev = self.recv()
+            if ev["event"] == "exited" and ev.get("error") is None:
+                break
+        self.assertEqual(ev["returnValue"], [None, None, None, 2, None, 5])
 
 
 if __name__ == "__main__":

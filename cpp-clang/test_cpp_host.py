@@ -27,7 +27,23 @@ from gdb_daemon import (  # noqa: E402
     _remap_compile_diagnostics,
     _unescape_mi_cstring,
 )
-from harness_cpp import generate_harness, LINE_OFFSET, PREAMBLE  # noqa: E402
+from harness_cpp import generate_harness, generate_plan_harness, LINE_OFFSET, PREAMBLE  # noqa: E402
+
+ROOT = os.path.dirname(SCRIPT_DIR)
+PLAN_CLI = os.path.join(ROOT, "compat", "plan_cli.mjs")
+PLAN_CASES = os.path.join(ROOT, "compat", "plan_cases.json")
+# When set, run_harness builds a call plan (extension/problem_spec.js) and
+# uses generate_plan_harness instead of the legacy metaData generator.
+USE_PLAN = False
+
+
+def build_plan(meta, test_case):
+    r = subprocess.run(["node", PLAN_CLI], input=json.dumps([{"metaData": meta, "testCase": test_case}]),
+                       capture_output=True, text=True, check=True)
+    out = json.loads(r.stdout)[0]
+    if "plan" not in out:
+        raise AssertionError(f"planner rejected: {out}")
+    return out["plan"]
 
 GXX = next((c for c in ("/data/.memoh/deps/bin/g++", "/usr/bin/g++", "g++")
             if os.path.isfile(c) or c == "g++"), None)
@@ -136,8 +152,11 @@ def test_mi_helpers():
 # 3. Harness: host compile + run per type
 # ---------------------------------------------------------------------------
 
-def run_harness(meta, code, test_case, tmp):
-    gen = generate_harness(meta, code, test_case)
+def run_harness(meta, code, test_case, tmp, plan=None):
+    if plan is None and USE_PLAN:
+        plan = build_plan(meta, test_case)
+    gen = generate_plan_harness(plan, code) if plan else generate_harness(meta, code, test_case)
+    lines = plan["inputLines"] if plan else gdb_daemon.parse_test_case_lines(test_case)
     src = os.path.join(tmp, "h.cpp")
     with open(src, "w") as f:
         f.write(gen["source"])
@@ -153,7 +172,7 @@ def run_harness(meta, code, test_case, tmp):
     env["LC_STDOUT_FILE"] = out_file
     tc = os.path.join(tmp, "tc.txt")
     with open(tc, "w") as f:
-        f.write("\n".join(gdb_daemon.parse_test_case_lines(test_case)) + "\n")
+        f.write("\n".join(lines) + "\n")
     env["LC_TESTCASE_FILE"] = tc
     p = subprocess.run([binp], capture_output=True, text=True, env=env, timeout=30)
     ret = None
@@ -336,11 +355,49 @@ def test_line_offsets():
           src_lines[LINE_OFFSET] in gen2["source"], "")
 
 
+def test_shared_plan_cases():
+    """compat/plan_cases.json cases with C++ code (design problems, Node shapes)."""
+    if GXX is None:
+        print("\n== shared plan cases == SKIPPED (no g++)")
+        return
+    print("\n== shared plan cases (call plan, g++ compile + run) ==")
+    with open(PLAN_CASES, encoding="utf-8") as f:
+        cases = [c for c in json.load(f)["cases"] if (c.get("code") or {}).get("cpp")]
+    with tempfile.TemporaryDirectory() as tmp:
+        for c in cases:
+            plan = build_plan(c["metaData"], c["testCase"])
+            rc, err = run_harness(c["metaData"], c["code"]["cpp"], c["testCase"], tmp, plan=plan)
+            check(f"{c['name']} compiles", rc is not None, str(err)[:400])
+            if rc:
+                check(f"{c['name']} result", rc[0] == 0 and rc[1] == c["expect"]["value"], str(rc))
+
+
+def test_plan_line_numbers():
+    """A Node definition inserted before user code must not shift user lines."""
+    print("\n== plan line numbers ==")
+    with open(PLAN_CASES, encoding="utf-8") as f:
+        c = next(x for x in json.load(f)["cases"] if x["name"] == "nary_max_depth")
+    gen = generate_plan_harness(build_plan(c["metaData"], c["testCase"]), c["code"]["cpp"])
+    lines = gen["source"].split("\n")
+    idx = lines.index("class Solution {")
+    check("#line directive precedes user code", lines[idx - 1] == f"#line {LINE_OFFSET + 1}", lines[idx - 1])
+    pch = gen["source_with_pch"].split("\n")
+    check("pch source #line 1", pch[pch.index("class Solution {") - 1] == "#line 1", "")
+
+
 def main():
+    global USE_PLAN
     test_diagnostic_remap()
     test_mi_helpers()
     test_line_offsets()
     test_harness_types()
+    # Same function-problem cases through the call-plan generator.
+    USE_PLAN = True
+    print("\n(call-plan generator)", end="")
+    test_harness_types()
+    USE_PLAN = False
+    test_plan_line_numbers()
+    test_shared_plan_cases()
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILURES")

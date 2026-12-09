@@ -504,7 +504,15 @@ def _is_user_func_name(func: str) -> bool:
     if "Solution::" in func:
         return True
     # Harness main (strip lambdas/blocks: 'main' but not 'operator::main'-like).
-    return func == "main" or func.startswith("main(")
+    if func == "main" or func.startswith("main("):
+        return True
+    # Anything else that is not library/harness code: design-problem classes
+    # (MinStack::push), user helper structs and free functions.  Callers also
+    # require the location to be inside the user's line range.
+    return not func.startswith(_CPP_LIB_PREFIXES)
+
+
+_CPP_LIB_PREFIXES = ("std::", "__gnu_cxx::", "__cxxabiv1::", "__cxx", "_lc::", "__", "operator new", "operator delete")
 
 
 _RUST_SKIP_FUNC_RE = re.compile(
@@ -885,6 +893,7 @@ class CppDebugDaemon:
         self.tc_file = os.path.join(self.work_dir, "testcase.txt")
         self.panic_file = os.path.join(self.work_dir, "panic.txt")
         self.bin_cache: Dict[str, Tuple[str, str, int, int]] = {}
+        self._cur_plan: Optional[Dict[str, Any]] = None
         self.daemon_quitting = False
         self.pending_start: Optional[Dict[str, Any]] = None
         self.emit_lock = threading.Lock()
@@ -1325,13 +1334,22 @@ class CppDebugDaemon:
     def _compile_source_cpp(
         self, meta: Dict[str, Any], code: str, test_case: Any
     ) -> Tuple[Optional[str], Optional[str], int, int, Optional[str]]:
-        gen = generate_harness(meta, code, test_case)
+        plan = self._cur_plan
+        if plan is not None:
+            try:
+                gen = _harness_cpp.generate_plan_harness(plan, code)
+            except ValueError as e:
+                return None, None, 0, 0, str(e)
+            key_src = "plan\0" + _harness_cpp.plan_cache_key(plan)
+        else:
+            gen = generate_harness(meta, code, test_case)
+            key_src = json.dumps(meta, sort_keys=True)
         source = gen["source"]
         line_offset = gen["line_offset"]
         user_line_count = gen["user_line_count"]
 
         cache_key = hashlib.sha256(
-            (json.dumps(meta, sort_keys=True) + "\0" + code).encode("utf-8")
+            (key_src + "\0" + code).encode("utf-8")
         ).hexdigest()[:16]
         if cache_key in self.bin_cache:
             bin_path, src_name, lo, ulc = self.bin_cache[cache_key]
@@ -1624,6 +1642,14 @@ class CppDebugDaemon:
         code = req.get("code", "")
         test_case = req.get("testCase", "")
         breakpoints = req.get("breakpoints") or []
+        # Call plan (extension/problem_spec.js); only the C++ generator consumes it so far.
+        plan = req.get("plan")
+        self._cur_plan = (
+            plan
+            if isinstance(plan, dict) and LANGUAGE == "cpp" and _harness_cpp is not None
+            and hasattr(_harness_cpp, "generate_plan_harness")
+            else None
+        )
 
         # Fast path: allow precompiled binary + sourceFile + lineOffset
         pre_bin = req.get("binary")
@@ -1679,7 +1705,10 @@ class CppDebugDaemon:
             except FileNotFoundError:
                 pass
 
-        raw_tc_lines = parse_test_case_lines(test_case) if test_case else []
+        if self._cur_plan is not None:
+            raw_tc_lines = list(self._cur_plan.get("inputLines") or [])
+        else:
+            raw_tc_lines = parse_test_case_lines(test_case) if test_case else []
         if raw_tc_lines:
             with open(self.tc_file, "w", encoding="utf-8") as f:
                 f.write("\n".join(raw_tc_lines) + "\n")

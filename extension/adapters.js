@@ -7,6 +7,10 @@
 
 import { JsSteppingSession } from "./js_stepper.js";
 import { stripTypeScriptTypes } from "./ts_strip.js";
+import { buildCallPlan } from "./problem_spec.js";
+
+// unkernel languages whose daemon consumes problem_spec.js call plans.
+const PLAN_LANGUAGES = new Set(["python", "cpp", "java"]);
 
 // The Go adapter lives in extension/vendor/ (gitignored; populated by
 // scripts/sync_vendor.sh), so it is imported lazily: a fresh clone without
@@ -783,10 +787,20 @@ export class UnkernelAdapter extends DebugAdapter {
     if (cmdObj && cmdObj.cmd === "start") {
       this.#dropReplayedUntilStart = false;
     }
-    const payload =
+    let payload =
       cmdObj && cmdObj.cmd === "start" && (this.#language === "c" || this.#language === "cpp")
         ? { ...cmdObj, language: this.#language }
         : cmdObj;
+    if (cmdObj && cmdObj.cmd === "start" && PLAN_LANGUAGES.has(this.#language)) {
+      // Runtimes migrated to call plans get the normalized problem; older
+      // daemon images ignore the extra field and use metaData as before.
+      try {
+        payload = { ...payload, plan: buildCallPlan(cmdObj.metaData || {}, cmdObj.testCase || "") };
+      } catch (err) {
+        this.emit({ event: "exited", returnValue: null, stdout: "", error: err?.message || String(err) });
+        return;
+      }
+    }
     const line = JSON.stringify(payload) + "\n";
     if (this.#tty) {
       await this.#tty.write(line);

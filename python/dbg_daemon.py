@@ -16,6 +16,7 @@ import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
 from harness import deserialize_args, get_base_globals, serialize_return
+from lc_runtime import make_node_class, run_plan
 
 VIRTUAL_FILENAME = "<leetcode_solution>"
 
@@ -503,6 +504,25 @@ class LeetCodeDebugger(bdb.Bdb):
         self._check_run_limits()
         return super().dispatch_line(frame)
 
+    def _traced_call(self, fn: Any, args: List[Any]) -> Any:
+        """Run one user call under the debugger (call-plan path).
+
+        Each design-problem method call is traced separately; a step that runs
+        off the end of one call stops on the first user line of the next.
+        """
+        stepping = self._stepping or self._stepping_out
+        if stepping:
+            self._stepping = True
+            self._stepping_out = False
+            self._set_stopinfo(None, None)
+        else:
+            self._set_stopinfo(self.botframe, None, -1)
+        sys.settrace(self.trace_dispatch if (self.breaks or stepping) else self._run_tracer)
+        try:
+            return fn(*args)
+        finally:
+            sys.settrace(None)
+
     # ------------------------------------------------------------------
     # Session lifecycle
     # ------------------------------------------------------------------
@@ -567,6 +587,9 @@ class LeetCodeDebugger(bdb.Bdb):
 
         exec_globals = get_base_globals()
         exec_globals["__name__"] = "__main__"
+        plan = req.get("plan")
+        if isinstance(plan, dict) and plan.get("nodeShape"):
+            exec_globals["Node"] = make_node_class(plan["nodeShape"])
         self.tree_cls = exec_globals.get("TreeNode")
         self.list_cls = exec_globals.get("ListNode")
 
@@ -582,20 +605,28 @@ class LeetCodeDebugger(bdb.Bdb):
         try:
             # Define Solution and deserialize test inputs without trace overhead.
             exec(compiled, exec_globals, exec_globals)
-            args = deserialize_args(meta, test_case, exec_globals)
-            sol = exec_globals["Solution"]()
-            fn = getattr(sol, meta["name"])
+            if isinstance(plan, dict):
+                # Call-plan path: decoding/encoding happen untraced inside
+                # run_plan; only the user calls go through _traced_call.
+                self.botframe = sys._getframe()
+                self.quitting = False
+                return_val = run_plan(plan, exec_globals, self._traced_call)
+            else:
+                # Legacy metaData path (clients that do not send a plan).
+                args = deserialize_args(meta, test_case, exec_globals)
+                sol = exec_globals["Solution"]()
+                fn = getattr(sol, meta["name"])
 
-            self.botframe = sys._getframe()
-            self.quitting = False
-            # Always keep a tracer installed so quit/start can abort a running
-            # session (infinite loops) — full bdb tracing when breakpoints are
-            # set, the lightweight run tracer (abort/limits only) otherwise.
-            sys.settrace(self.trace_dispatch if self.breaks else self._run_tracer)
-            self._set_stopinfo(self.botframe, None, -1)
-            raw_res = fn(*args)
-            sys.settrace(None)
-            return_val = serialize_return(meta, args, raw_res, exec_globals)
+                self.botframe = sys._getframe()
+                self.quitting = False
+                # Always keep a tracer installed so quit/start can abort a running
+                # session (infinite loops) — full bdb tracing when breakpoints are
+                # set, the lightweight run tracer (abort/limits only) otherwise.
+                sys.settrace(self.trace_dispatch if self.breaks else self._run_tracer)
+                self._set_stopinfo(self.botframe, None, -1)
+                raw_res = fn(*args)
+                sys.settrace(None)
+                return_val = serialize_return(meta, args, raw_res, exec_globals)
         except bdb.BdbQuit:
             aborted = True
         except _AbortRun:

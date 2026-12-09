@@ -3,7 +3,10 @@
 
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { harnessSource, runnerSource } from "../extension/cdp_adapter.js";
+import fs from "node:fs";
+import { captureEpilogue, harnessSource, runnerSource } from "../extension/cdp_adapter.js";
+import { buildCallPlan } from "../extension/problem_spec.js";
+import { JsSteppingSession } from "../extension/js_stepper.js";
 
 function meta(name, params, ret, extra = {}) {
   return {
@@ -354,6 +357,8 @@ const cases = [
   },
   {
     name: "async_solution",
+    // The stepping interpreter rejects async/await by design; CDP only.
+    skipInterpreter: true,
     category: "Promise",
     meta: meta("doubleAsync", [["value", "integer"]], "integer"),
     code: "var doubleAsync = async function(value) { await Promise.resolve(); return value * 2; };",
@@ -383,8 +388,7 @@ const cases = [
   pop() { this.values.pop(); }
   top() { return this.values.at(-1); }
   getMin() { return Math.min(...this.values); }
-}
-globalThis.__lcUserFuncs = { MinStack };`,
+}`,
     testCase: '["MinStack","push","push","push","getMin","pop","top","getMin"]\n[[],[-2],[0],[-3],[],[],[],[]]',
     expected: [null, null, null, null, -3, null, 0, -2],
   },
@@ -416,30 +420,46 @@ globalThis.__lcUserFuncs = { MinStack };`,
     this.map.set(key, value);
     if (this.map.size > this.capacity) this.map.delete(this.map.keys().next().value);
   }
-}
-globalThis.__lcUserFuncs = { LRUCache };`,
+}`,
     testCase: '["LRUCache","put","put","get","put","get","put","get","get","get"]\n[[2],[1,1],[2,2],[1],[3,3],[2],[4,4],[1],[3],[4]]',
     expected: [null, null, null, 1, null, -1, null, -1, 3, 4],
   },
-  {
-    name: "nary_tree_node",
-    category: "custom Node",
-    meta: meta("maxDepth", [["root", "Node"]], "integer"),
-    code: "var maxDepth = function(root) { return root ? 1 + Math.max(0, ...root.children.map(maxDepth)) : 0; };",
-    testCase: "[1,null,3,2,4,null,5,6]",
-    expected: 3,
-    knownGap: "The harness has no deserializer for LeetCode's N-ary Node type.",
-  },
 ];
 
-function testCaseLines(testCase) {
-  return String(testCase)
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+// Shared cases (compat/plan_cases.json) with JavaScript code or expected rejection.
+const shared = JSON.parse(fs.readFileSync(new URL("./plan_cases.json", import.meta.url), "utf8")).cases;
+for (const c of shared) {
+  if (!c.expect?.unsupported && !c.code?.javascript) continue;
+  cases.push({
+    name: c.name,
+    category: c.category,
+    meta: c.metaData,
+    code: c.code?.javascript || "",
+    testCase: c.testCase,
+    expected: c.expect?.value ?? null,
+    expectUnsupported: Boolean(c.expect?.unsupported),
+  });
 }
 
-async function executeCase(test) {
+// Second backend: the in-browser stepping interpreter (BrowserJsAdapter).
+function executeInterpreter(test, plan) {
+  return new Promise((resolve, reject) => {
+    const session = new JsSteppingSession({
+      code: test.code,
+      metaData: test.meta,
+      testCase: test.testCase,
+      plan,
+      onEvent: (ev) => {
+        if (ev.event !== "exited") return;
+        if (ev.error) reject(new Error(ev.error));
+        else resolve(ev.returnValue);
+      },
+    });
+    session.run();
+  });
+}
+
+async function executeCase(test, plan) {
   const context = vm.createContext({
     console,
     setTimeout,
@@ -447,11 +467,8 @@ async function executeCase(test) {
     Promise,
   });
   context.globalThis = context;
-  vm.runInContext(`${test.code}\n//# sourceURL=lc-solution.js`, context);
-  vm.runInContext(
-    harnessSource(JSON.stringify(test.meta), JSON.stringify(testCaseLines(test.testCase)), "null"),
-    context,
-  );
+  vm.runInContext(`${test.code}\n${captureEpilogue(test.code)}//# sourceURL=lc-solution.js`, context);
+  vm.runInContext(harnessSource(JSON.stringify(plan), "null"), context);
   const raw = await vm.runInContext(runnerSource(), context);
   if (raw && raw.__lcError) throw new Error(raw.message);
   if (raw && raw.__isRaw) return JSON.parse(raw.__json);
@@ -464,17 +481,33 @@ for (const test of cases) {
   const caseStarted = performance.now();
   let actual = null;
   let error = null;
-  try {
-    actual = await executeCase(test);
-  } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
-  }
   let passed = false;
-  if (!error) {
+  let plan = null;
+  try {
+    plan = buildCallPlan(test.meta, test.testCase);
+  } catch (err) {
+    error = err.message;
+    passed = Boolean(test.expectUnsupported && err.unsupported);
+  }
+  if (plan && test.expectUnsupported) {
+    error = "planner accepted an unsupported problem";
+  } else if (plan) {
     try {
-      assert.deepStrictEqual(actual, test.expected);
-      passed = true;
-    } catch {}
+      actual = await executeCase(test, plan);
+      if (!test.skipInterpreter) {
+        // Both JS backends consume the same plan and must agree.
+        const interp = await executeInterpreter(test, plan);
+        assert.deepStrictEqual(interp, actual, "interpreter and CDP harness disagree");
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    if (!error) {
+      try {
+        assert.deepStrictEqual(actual, test.expected);
+        passed = true;
+      } catch {}
+    }
   }
   const status = passed ? "PASS" : test.knownGap ? "KNOWN_GAP" : "FAIL";
   const elapsedMs = performance.now() - caseStarted;
@@ -496,7 +529,7 @@ const passed = results.filter((result) => result.status === "PASS").length;
 const knownGaps = results.filter((result) => result.status === "KNOWN_GAP").length;
 const failed = results.filter((result) => result.status === "FAIL").length;
 const summary = {
-  runtime: "javascript-cdp-harness",
+  runtime: "javascript-cdp-harness+interpreter",
   total: results.length,
   passed,
   known_gaps: knownGaps,
