@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createKernel, openDisk, serveWasiPrograms, nodeFs } from "/data/unkernel/js/node.ts";
+import { compileWasiModule, createKernel, openDisk, serveWasiPrograms, nodeFs } from "/data/unkernel/js/node.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -209,7 +209,25 @@ async function main() {
 		distro,
 		mounts,
 	});
-	const wasi = serveWasiPrograms(vm.vsock);
+	const llvmDrPath = path.resolve(__dirname, "../assets/llvm.wasm.dr");
+	let hostLlvm = null;
+	const fsMod = await import("node:fs");
+	if (fsMod.existsSync(llvmDrPath)) {
+		const { inflateRawSync } = await import("node:zlib");
+		hostLlvm = await compileWasiModule(inflateRawSync(fsMod.readFileSync(llvmDrPath)));
+	}
+	const wasi = serveWasiPrograms(
+		vm.vsock,
+		hostLlvm
+			? {
+				resolveModule: ({ name, size }) => {
+					if (size !== 8) return null;
+					const base = (name || "").split("/").pop() || "";
+					return (base.includes("llvm") || base.includes("clang") || base.includes("ld.lld")) ? hostLlvm : null;
+				},
+			}
+			: undefined,
+	);
 
 	try {
 		const uname = await vm.exec("uname", ["-a"]);
