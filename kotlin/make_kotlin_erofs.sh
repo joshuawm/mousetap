@@ -15,15 +15,29 @@ BUILD_DATA="/tmp/lc-kotlin-build-data.img"
 mkdir -p "$ASSETS_DIR"
 rm -f "$TAR_OUT" "$EROFS_OUT" "$BUILD_DATA"
 
+echo "[make_kotlin_erofs] Downloading Kotlin 2.1.20 jars on host..."
+HOST_DL="$(mktemp -d)"
+trap 'rm -rf "$HOST_DL" "$BUILD_DATA"' EXIT
+curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.1.20/kotlin-compiler-2.1.20.zip -o "$HOST_DL/kt.zip"
+unzip -q -j "$HOST_DL/kt.zip" \
+    "kotlinc/lib/kotlin-compiler.jar" \
+    "kotlinc/lib/kotlin-stdlib.jar" \
+    "kotlinc/lib/annotations-13.0.jar" \
+    "kotlinc/lib/kotlinx-coroutines-core-jvm.jar" \
+    "kotlinc/lib/trove4j.jar" \
+    -d "$HOST_DL/jars"
+rm -f "$HOST_DL/kt.zip"
+
 echo "[make_kotlin_erofs] Booting lang-java.erofs in unkernel to add trimmed Kotlin 2.1.20 + LcKotlinDaemon..."
 
-node --experimental-wasm-jspi - "$LC_DIR" "$JAVA_EROFS" "$BUILD_DATA" <<'EOF'
-import { bundledBoot, createImageFromKwsparse, createKernel, directBackend, nodeFs, openDisk } from "/data/unkernel/js/node.ts";
+node --experimental-wasm-jspi - "$LC_DIR" "$JAVA_EROFS" "$BUILD_DATA" "$HOST_DL/jars" <<'EOF'
+import { bundledBoot, createImageFromKwsparse, createKernel, nodeFs, openDisk } from "/data/unkernel/js/node.ts";
 import fs from "node:fs";
 
 const lcDir = process.argv[2];
 const javaErofs = process.argv[3];
 const buildData = process.argv[4];
+const hostJars = process.argv[5];
 const kernelPath = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
 const mod = await WebAssembly.compile(fs.readFileSync(kernelPath));
 await createImageFromKwsparse(buildData, bundledBoot(mod).datadisk);
@@ -33,27 +47,17 @@ const vm = await createKernel({
 	distro: javaErofs,
 	disks: [await openDisk(buildData)],
 	memoryMiB: 1024,
-	net: directBackend(),
 	mounts: {
 		"/mnt/lc": { fs: nodeFs(lcDir), readOnly: false },
+		"/mnt/jars": { fs: nodeFs(hostJars), readOnly: true },
 	},
 });
 
 const guestScript = `
 set -eu
-apk add --no-cache curl unzip >/dev/null
-mkdir -p /opt/lc-debug/kotlin /tmp/ktdl
-curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.1.20/kotlin-compiler-2.1.20.zip -o /tmp/ktdl/kt.zip
-# Extract ONLY the 3 jars needed for in-process K2JVMCompiler + runtime (skip scripting, daemon, reflect, js, etc.)
-unzip -q -j /tmp/ktdl/kt.zip \
-    "kotlinc/lib/kotlin-compiler.jar" \
-    "kotlinc/lib/kotlin-stdlib.jar" \
-    "kotlinc/lib/annotations-13.0.jar" \
-    "kotlinc/lib/kotlinx-coroutines-core-jvm.jar" \
-    "kotlinc/lib/trove4j.jar" \
-    -d /opt/lc-debug/kotlin
-rm -rf /tmp/ktdl
-apk del curl unzip >/dev/null 2>&1 || true
+mkdir -p /opt/lc-debug/kotlin
+cp /mnt/jars/*.jar /opt/lc-debug/kotlin/
+chmod 644 /opt/lc-debug/kotlin/*.jar
 
 javac -J-XX:TieredStopAtLevel=1 -J-XX:CICompilerCount=1 \
     -cp "/opt/lc-debug/kotlin/*" \

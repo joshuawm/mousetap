@@ -15,15 +15,25 @@ BUILD_DATA="$SCRIPT_DIR/.build-data.img"
 mkdir -p "$ASSETS_DIR"
 rm -f "$TAR_OUT" "$EROFS_OUT" "$BUILD_DATA"
 
+echo "[make_scala_erofs] Downloading Scala 2.13.16 jars on host..."
+HOST_DL="$(mktemp -d)"
+trap 'rm -rf "$HOST_DL" "$BUILD_DATA"' EXIT
+BASE="https://repo1.maven.org/maven2/org/scala-lang"
+VER="2.13.16"
+curl -fsSL "$BASE/scala-library/$VER/scala-library-$VER.jar" -o "$HOST_DL/scala-library-$VER.jar"
+curl -fsSL "$BASE/scala-reflect/$VER/scala-reflect-$VER.jar" -o "$HOST_DL/scala-reflect-$VER.jar"
+curl -fsSL "$BASE/scala-compiler/$VER/scala-compiler-$VER.jar" -o "$HOST_DL/scala-compiler-$VER.jar"
+
 echo "[make_scala_erofs] Booting lang-java.erofs in unkernel to add Scala 2.13.16 + LcScalaDaemon..."
 
-node --experimental-wasm-jspi - "$LC_DIR" "$JAVA_EROFS" "$BUILD_DATA" <<'EOF'
-import { bundledBoot, createImageFromKwsparse, createKernel, directBackend, nodeFs, openDisk } from "/data/unkernel/js/node.ts";
+node --experimental-wasm-jspi - "$LC_DIR" "$JAVA_EROFS" "$BUILD_DATA" "$HOST_DL" <<'EOF'
+import { bundledBoot, createImageFromKwsparse, createKernel, nodeFs, openDisk } from "/data/unkernel/js/node.ts";
 import fs from "node:fs";
 
 const lcDir = process.argv[2];
 const javaErofs = process.argv[3];
 const buildData = process.argv[4];
+const hostJars = process.argv[5];
 const kernelPath = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
 const mod = await WebAssembly.compile(fs.readFileSync(kernelPath));
 await createImageFromKwsparse(buildData, bundledBoot(mod).datadisk);
@@ -33,23 +43,18 @@ const vm = await createKernel({
 	distro: javaErofs,
 	disks: [await openDisk(buildData)],
 	memoryMiB: 1024,
-	net: directBackend(),
 	mounts: {
 		"/mnt/lc": { fs: nodeFs(lcDir), readOnly: false },
+		"/mnt/jars": { fs: nodeFs(hostJars), readOnly: true },
 	},
 });
 
 const guestScript = `
 set -eu
-apk add --no-cache curl >/dev/null
 mkdir -p /opt/lc-debug/scala/classes
-
-BASE="https://repo1.maven.org/maven2/org/scala-lang"
 VER="2.13.16"
-curl -fsSL "$BASE/scala-library/$VER/scala-library-$VER.jar" -o /opt/lc-debug/scala/scala-library-$VER.jar
-curl -fsSL "$BASE/scala-reflect/$VER/scala-reflect-$VER.jar" -o /opt/lc-debug/scala/scala-reflect-$VER.jar
-curl -fsSL "$BASE/scala-compiler/$VER/scala-compiler-$VER.jar" -o /opt/lc-debug/scala/scala-compiler-$VER.jar
-apk del curl >/dev/null 2>&1 || true
+cp /mnt/jars/*.jar /opt/lc-debug/scala/
+chmod 644 /opt/lc-debug/scala/*.jar
 
 echo "[guest] Compiling ListNode.scala + TreeNode.scala with scalac..."
 java -Xmx384m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \

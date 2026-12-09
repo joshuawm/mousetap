@@ -53,12 +53,12 @@ fi
 echo "[guest] Installing openjdk21-jdk + runtime deps..."
 apk add --no-cache openjdk21-jdk zlib libstdc++ libgcc
 
-echo "[guest] Building minimal jlink runtime (java.base, java.compiler, jdk.compiler)..."
+echo "[guest] Building minimal jlink runtime (java.base, java.compiler, jdk.compiler, java.management)..."
 JVM_DIR=/usr/lib/jvm/java-21-openjdk
 rm -rf /opt/lc-debug/jre
 "$JVM_DIR/bin/jlink" \
     -J-XX:TieredStopAtLevel=1 -J-XX:CICompilerCount=1 \
-    --add-modules java.base,java.compiler,jdk.compiler \
+    --add-modules java.base,java.compiler,jdk.compiler,java.management \
     --strip-java-debug-attributes \
     --no-header-files \
     --no-man-pages \
