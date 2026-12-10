@@ -5,6 +5,7 @@
 //   1. Live Monaco buffer & language reading (LC_DEBUG_READ_MONACO)
 //   2. Native Monaco gutter-click breakpoint toggling (red dots)
 //   3. Native Monaco active execution line highlighting & auto-scroll
+//   4. Breakpoint list support: source snippets per line, reveal-line, clear-all
 
 (() => {
   if (window.__LC_DEBUG_PAGE_BRIDGE__) return;
@@ -19,6 +20,8 @@
   let decorationIds = [];
   let modelDecorationIds = [];
   let domFallbackBound = false;
+  let contentChangeDisposable = null;
+  let contentNotifyTimer = null;
 
   function ensureStyles() {
     if (document.getElementById(STYLE_ID)) return;
@@ -217,6 +220,7 @@
     }
     if (model && model !== boundModel) {
       boundModel = model;
+      watchModelContent(model);
     }
 
     const lineCount =
@@ -244,15 +248,63 @@
     }
   }
 
+  function sortedBreakpoints() {
+    return Array.from(breakpoints).sort((a, b) => a - b);
+  }
+
+  // line -> source text for the Breakpoints list in the Debug panel.
+  function breakpointSnippets() {
+    const model = boundModel || pickBestModel();
+    const out = {};
+    if (!model || typeof model.getLineContent !== "function") return out;
+    const count = typeof model.getLineCount === "function" ? model.getLineCount() : 0;
+    for (const line of breakpoints) {
+      if (count && line > count) continue;
+      try {
+        out[line] = String(model.getLineContent(line)).slice(0, 200);
+      } catch {}
+    }
+    return out;
+  }
+
   function notifyBreakpoints() {
-    const sorted = Array.from(breakpoints).sort((a, b) => a - b);
     window.postMessage(
       {
         type: "LC_DEBUG_BREAKPOINTS_CHANGED",
-        breakpoints: sorted,
+        breakpoints: sortedBreakpoints(),
+        snippets: breakpointSnippets(),
       },
       "*"
     );
+  }
+
+  // Keep breakpoint snippets current while the user edits.
+  function watchModelContent(model) {
+    if (contentChangeDisposable) {
+      try {
+        contentChangeDisposable.dispose();
+      } catch {}
+      contentChangeDisposable = null;
+    }
+    if (!model || typeof model.onDidChangeContent !== "function") return;
+    contentChangeDisposable = model.onDidChangeContent(() => {
+      if (breakpoints.size === 0) return;
+      clearTimeout(contentNotifyTimer);
+      contentNotifyTimer = setTimeout(notifyBreakpoints, 300);
+    });
+  }
+
+  function revealLine(lineNumber) {
+    const editor = boundEditor || pickBestEditor(pickBestModel());
+    if (!editor || !Number.isInteger(lineNumber) || lineNumber < 1) return;
+    try {
+      if (typeof editor.revealLineInCenter === "function") editor.revealLineInCenter(lineNumber);
+      else if (typeof editor.revealLineInCenterIfOutsideViewport === "function") {
+        editor.revealLineInCenterIfOutsideViewport(lineNumber);
+      }
+      if (typeof editor.setPosition === "function") editor.setPosition({ lineNumber, column: 1 });
+      if (typeof editor.focus === "function") editor.focus();
+    } catch {}
   }
 
   function toggleBreakpoint(lineNumber) {
@@ -332,7 +384,10 @@
     bindDomGutterFallback();
     const model = pickBestModel();
     const editor = pickBestEditor(model);
-    if (model) boundModel = model;
+    if (model && model !== boundModel) {
+      boundModel = model;
+      watchModelContent(model);
+    }
     if (editor && editor !== boundEditor) {
       bindEditor(editor);
       applyDecorations();
@@ -382,7 +437,8 @@
           type: "LC_DEBUG_MONACO_ATTACHED",
           hasEditor: !!boundEditor,
           hasModel: !!boundModel,
-          breakpoints: Array.from(breakpoints).sort((a, b) => a - b),
+          breakpoints: sortedBreakpoints(),
+          snippets: breakpointSnippets(),
         },
         "*"
       );
@@ -409,6 +465,18 @@
 
     if (msg.type === "LC_DEBUG_TOGGLE_BREAKPOINT") {
       toggleBreakpoint(Number(msg.line));
+      return;
+    }
+
+    if (msg.type === "LC_DEBUG_REVEAL_LINE") {
+      revealLine(Number(msg.line));
+      return;
+    }
+
+    if (msg.type === "LC_DEBUG_CLEAR_BREAKPOINTS") {
+      breakpoints.clear();
+      applyDecorations();
+      notifyBreakpoints();
       return;
     }
 

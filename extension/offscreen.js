@@ -161,6 +161,12 @@ async function handleCommand(msg) {
 
   if (cmd === "quit") {
     s.gen++;
+    if (s.adapter?.keepWarmOnStop) {
+      // Soft stop: the bumped gen drops the old run's remaining events, and
+      // the next `start` makes the daemon abort the paused/running program.
+      // The VM, daemon and its compile cache stay warm for the next run.
+      return;
+    }
     if (s.adapter) {
       s.adapter.sessionGen = -1;
       const dying = s.adapter;

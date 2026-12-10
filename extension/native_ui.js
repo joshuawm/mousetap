@@ -34,7 +34,6 @@
     watchAdd: isZh ? "添加监视表达式" : "Add watch expression",
     consoleTitle: isZh ? "输出" : "Output",
     consoleEmpty: isZh ? "返回值、标准输出和求值结果会显示在这里" : "Return value, stdout and eval results appear here.",
-    runtimeTip: isZh ? "调试运行时" : "Debug runtime",
     stateIdle: isZh ? "就绪" : "Ready",
     stateStarting: isZh ? "初始化中" : "Initializing",
     stateRunning: isZh ? "运行中" : "Running",
@@ -44,8 +43,110 @@
     returnLabel: isZh ? "返回值" : "Return",
     errorLabel: isZh ? "错误" : "Error",
     notAvail: "<not available>",
-    bps: (n) => (isZh ? `${n} 个断点` : `${n} bp${n === 1 ? "" : "s"}`),
+    bpsTitle: isZh ? "断点" : "Breakpoints",
+    bpsEmpty: isZh ? "点击行号左侧添加断点" : "Click the gutter to add breakpoints.",
+    bpLine: (n) => (isZh ? `第 ${n} 行` : `Line ${n}`),
+    bpRemove: isZh ? "移除断点" : "Remove breakpoint",
+    bpClearAll: isZh ? "移除全部断点" : "Remove all breakpoints",
+    btnContinue: isZh ? "继续 (F8)" : "Continue (F8)",
+    btnStepOver: isZh ? "单步跳过 (F10)" : "Step Over (F10)",
+    btnStepInto: isZh ? "单步进入 (F11)" : "Step Into (F11)",
+    btnStepOut: isZh ? "单步跳出 (Shift+F11)" : "Step Out (Shift+F11)",
+    btnRestart: isZh ? "重新调试" : "Restart",
+    btnStart: isZh ? "开始调试" : "Start debugging",
+    btnStop: isZh ? "停止" : "Stop",
   };
+
+  // Step-control icons shared by the floating VS Code-style bar and the
+  // IDEA-style toolbar in the Debug panel header.
+  const ICONS = {
+    continue: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <rect x="2.5" y="3" width="2" height="10" rx="0.5"/>
+        <path d="M6.2 3.2a.6.6 0 0 1 .93-.5l6.1 4.8a.6.6 0 0 1 0 .94l-6.1 4.8a.6.6 0 0 1-.93-.5V3.2z"/>
+      </svg>`,
+    stepOver: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.5 9.5a5.5 5.5 0 0 1 10.2-2.2"/>
+        <polyline points="13.5 3.8 13 7.6 9.3 7"/>
+        <circle cx="8" cy="12.2" r="1.5" fill="currentColor" stroke="none"/>
+      </svg>`,
+    stepInto: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="8" y1="2.2" x2="8" y2="9.5"/>
+        <polyline points="4.8 6.8 8 10 11.2 6.8"/>
+        <circle cx="8" cy="13" r="1.5" fill="currentColor" stroke="none"/>
+      </svg>`,
+    stepOut: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="8" y1="9.8" x2="8" y2="2.5"/>
+        <polyline points="4.8 5.2 8 2 11.2 5.2"/>
+        <circle cx="8" cy="13" r="1.5" fill="currentColor" stroke="none"/>
+      </svg>`,
+    restart: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M13 8a5 5 0 1 1-1.4-3.5"/>
+        <polyline points="13 2.5 13 6 9.5 6"/>
+      </svg>`,
+    stop: `<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/>
+      </svg>`,
+  };
+
+  function stepButtonsHtml(prefix) {
+    return `
+      <button id="${prefix}-continue" class="vbtn blue" type="button" title="${L.btnContinue}" aria-label="${L.btnContinue}">${ICONS.continue}</button>
+      <button id="${prefix}-over" class="vbtn blue" type="button" title="${L.btnStepOver}" aria-label="${L.btnStepOver}">${ICONS.stepOver}</button>
+      <button id="${prefix}-into" class="vbtn blue" type="button" title="${L.btnStepInto}" aria-label="${L.btnStepInto}">${ICONS.stepInto}</button>
+      <button id="${prefix}-out" class="vbtn blue" type="button" title="${L.btnStepOut}" aria-label="${L.btnStepOut}">${ICONS.stepOut}</button>
+      <span class="sep"></span>
+      <button id="${prefix}-restart" class="vbtn green" type="button" title="${L.btnRestart}" aria-label="${L.btnRestart}">${ICONS.restart}</button>
+      <button id="${prefix}-stop" class="vbtn red" type="button" title="${L.btnStop}" aria-label="${L.btnStop}">${ICONS.stop}</button>
+    `;
+  }
+
+  function queryStepButtons(root, prefix) {
+    const $ = (id) => root.getElementById(`${prefix}-${id}`);
+    return {
+      btnContinue: $("continue"),
+      btnStepOver: $("over"),
+      btnStepInto: $("into"),
+      btnStepOut: $("out"),
+      btnRestart: $("restart"),
+      btnStop: $("stop"),
+    };
+  }
+
+  // .vbtn / .sep rules embedded in both shadow roots (each defines
+  // --hover, --sep, --blue, --green, --red).
+  const STEP_BUTTON_CSS = `
+        .vbtn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 30px;
+          height: 28px;
+          border: none;
+          border-radius: 5px;
+          background: transparent;
+          cursor: pointer;
+          padding: 0;
+          flex-shrink: 0;
+          transition: background 0.1s;
+        }
+        .vbtn:hover:not(:disabled) { background: var(--hover); }
+        .vbtn:disabled { opacity: 0.3; cursor: default; }
+        .vbtn:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+        .vbtn.blue { color: var(--blue); }
+        .vbtn.green { color: var(--green); }
+        .vbtn.red { color: var(--red); }
+        .sep {
+          width: 1px;
+          height: 16px;
+          background: var(--sep);
+          margin: 0 3px;
+          flex-shrink: 0;
+        }
+  `;
+
+  // Compiler-generated range-for temporaries (clang: __range1/__begin1/__end1,
+  // GCC: __for_range/__for_begin/__for_end); hidden from C/C++ Variables.
+  const CPP_ARTIFICIAL_LOCAL_RE = /^__(?:for_)?(?:range|begin|end)\d*$/;
 
   // ==========================================================================
   // State
@@ -56,6 +157,8 @@
     metaData: null,
     language: "javascript",
     breakpoints: [],
+    // line -> source text, sent by page_bridge with each breakpoint change
+    bpSnippets: {},
     activeLine: null,
     activeFunction: "",
     sessionState: "idle", // "idle" | "running" | "paused"
@@ -380,6 +483,19 @@
   function setMonacoActiveLine(line) {
     state.activeLine = line;
     window.postMessage({ type: "LC_DEBUG_SET_ACTIVE_LINE", line }, "*");
+    renderBreakpoints();
+  }
+
+  function revealEditorLine(line) {
+    window.postMessage({ type: "LC_DEBUG_REVEAL_LINE", line }, "*");
+  }
+
+  function removeBreakpoint(line) {
+    window.postMessage({ type: "LC_DEBUG_TOGGLE_BREAKPOINT", line }, "*");
+  }
+
+  function clearAllBreakpoints() {
+    window.postMessage({ type: "LC_DEBUG_CLEAR_BREAKPOINTS" }, "*");
   }
 
   function resetMonacoBridge() {
@@ -395,14 +511,18 @@
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "LC_DEBUG_BREAKPOINTS_CHANGED") {
       state.breakpoints = Array.isArray(msg.breakpoints) ? msg.breakpoints : [];
+      state.bpSnippets = msg.snippets && typeof msg.snippets === "object" ? msg.snippets : {};
       updateControls();
+      renderBreakpoints();
       if (state.sessionState === "paused" || state.sessionState === "running") {
         sendPortCmd("setBreakpoints", { breakpoints: state.breakpoints });
       }
     } else if (msg.type === "LC_DEBUG_MONACO_ATTACHED") {
       if (Array.isArray(msg.breakpoints)) {
         state.breakpoints = msg.breakpoints;
+        if (msg.snippets && typeof msg.snippets === "object") state.bpSnippets = msg.snippets;
         updateControls();
+        renderBreakpoints();
       }
     }
   });
@@ -543,24 +663,103 @@
     if (floatingBarEl && floatDom) {
       floatingBarEl.style.display = active ? "flex" : "none";
       if (active) positionFloatingBar();
-      floatDom.btnContinue.disabled = !paused;
-      floatDom.btnStepOver.disabled = !paused;
-      floatDom.btnStepInto.disabled = !paused;
-      floatDom.btnStepOut.disabled = !paused;
-      floatDom.btnRestart.disabled = state.starting;
-      floatDom.btnStop.disabled = !active;
+    }
+
+    for (const c of [floatDom, dom?.controls]) {
+      if (!c) continue;
+      c.btnContinue.disabled = !paused;
+      c.btnStepOver.disabled = !paused;
+      c.btnStepInto.disabled = !paused;
+      c.btnStepOut.disabled = !paused;
+      c.btnRestart.disabled = state.starting;
+      c.btnStop.disabled = !active;
     }
 
     if (dom) {
-      dom.bpBadge.textContent = L.bps(state.breakpoints.length);
-      dom.runtimeBadge.textContent = state.runtimeLabel || state.language || "ready";
+      // While idle the panel's restart button starts a fresh session.
+      const restartTitle = active ? L.btnRestart : L.btnStart;
+      dom.controls.btnRestart.title = restartTitle;
+      dom.controls.btnRestart.setAttribute("aria-label", restartTitle);
+      // Runtime name (e.g. "unkernel (cpp)") stays available as a tooltip
+      // on the status headline instead of a header chip.
+      dom.headline.title = state.runtimeLabel || "";
+    }
+    if (panelHostEl) panelHostEl.dataset.runtime = state.runtimeLabel || "";
+  }
+
+  function bindStepButtons(c) {
+    c.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
+    c.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
+    c.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));
+    c.btnStepOut.addEventListener("click", () => sendStepCommand("stepOut"));
+    c.btnRestart.addEventListener("click", () => {
+      if (state.sessionState !== "idle") sendPortCmd("quit");
+      startNativeDebug();
+    });
+    c.btnStop.addEventListener("click", () => sendStepCommand("quit"));
+  }
+
+  function renderBreakpoints() {
+    if (!dom) return;
+    const bps = [...state.breakpoints].sort((a, b) => a - b);
+    dom.bpCount.textContent = bps.length ? String(bps.length) : "";
+    dom.bpClearBtn.style.display = bps.length ? "inline-flex" : "none";
+    dom.bpList.innerHTML = "";
+    if (bps.length === 0) {
+      dom.bpList.innerHTML = `<div class="empty-state">${L.bpsEmpty}</div>`;
+      return;
+    }
+    const pausedLine = state.sessionState === "paused" ? state.activeLine : null;
+    for (const line of bps) {
+      const row = document.createElement("div");
+      row.className = `bp-row${line === pausedLine ? " hit" : ""}`;
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+
+      const dot = document.createElement("span");
+      dot.className = "bp-dot";
+      const lineEl = document.createElement("span");
+      lineEl.className = "bp-line";
+      lineEl.textContent = L.bpLine(line);
+      const code = document.createElement("span");
+      code.className = "bp-code";
+      code.textContent = String(state.bpSnippets[line] ?? "").trim();
+      code.title = code.textContent;
+
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "watch-rm";
+      rm.title = L.bpRemove;
+      rm.setAttribute("aria-label", L.bpRemove);
+      rm.textContent = "×";
+      rm.addEventListener("click", (e) => {
+        e.stopPropagation();
+        removeBreakpoint(line);
+      });
+
+      row.addEventListener("click", () => revealEditorLine(line));
+      row.addEventListener("keydown", (e) => {
+        if (e.target !== row) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          revealEditorLine(line);
+        } else if (e.key === "Delete" || e.key === "Backspace") {
+          e.preventDefault();
+          removeBreakpoint(line);
+        }
+      });
+      row.append(dot, lineEl, code, rm);
+      dom.bpList.appendChild(row);
     }
   }
 
   function renderVariables(locals) {
     if (!dom) return;
     dom.varList.innerHTML = "";
-    const entries = Object.entries(locals || {});
+    let entries = Object.entries(locals || {});
+    if (state.language === "cpp" || state.language === "c") {
+      entries = entries.filter(([name]) => !CPP_ARTIFICIAL_LOCAL_RE.test(name));
+    }
     if (entries.length === 0) {
       dom.varList.innerHTML = `<div class="empty-state">${L.noLocalsInFrame}</div>`;
       return;
@@ -907,31 +1106,7 @@
           cursor: grab;
         }
         .grip:active { cursor: grabbing; }
-        .vbtn {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          width: 30px;
-          height: 28px;
-          border: none;
-          border-radius: 5px;
-          background: transparent;
-          cursor: pointer;
-          padding: 0;
-          transition: background 0.1s;
-        }
-        .vbtn:hover:not(:disabled) { background: var(--hover); }
-        .vbtn:disabled { opacity: 0.3; cursor: default; }
-        .vbtn:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
-        .vbtn.blue { color: var(--blue); }
-        .vbtn.green { color: var(--green); }
-        .vbtn.red { color: var(--red); }
-        .sep {
-          width: 1px;
-          height: 16px;
-          background: var(--sep);
-          margin: 0 3px;
-        }
+        ${STEP_BUTTON_CSS}
       `;
       root.appendChild(style);
 
@@ -945,68 +1120,13 @@
             <circle cx="3" cy="11" r="1.1"/><circle cx="7" cy="11" r="1.1"/>
           </svg>
         </div>
-        <button id="f-continue" class="vbtn blue" title="Continue (F8)">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-            <rect x="2.5" y="3" width="2" height="10" rx="0.5"/>
-            <path d="M6.2 3.2a.6.6 0 0 1 .93-.5l6.1 4.8a.6.6 0 0 1 0 .94l-6.1 4.8a.6.6 0 0 1-.93-.5V3.2z"/>
-          </svg>
-        </button>
-        <button id="f-over" class="vbtn blue" title="Step Over (F10)">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M2.5 9.5a5.5 5.5 0 0 1 10.2-2.2"/>
-            <polyline points="13.5 3.8 13 7.6 9.3 7"/>
-            <circle cx="8" cy="12.2" r="1.5" fill="currentColor" stroke="none"/>
-          </svg>
-        </button>
-        <button id="f-into" class="vbtn blue" title="Step Into (F11)">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="8" y1="2.2" x2="8" y2="9.5"/>
-            <polyline points="4.8 6.8 8 10 11.2 6.8"/>
-            <circle cx="8" cy="13" r="1.5" fill="currentColor" stroke="none"/>
-          </svg>
-        </button>
-        <button id="f-out" class="vbtn blue" title="Step Out (Shift+F11)">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="8" y1="9.8" x2="8" y2="2.5"/>
-            <polyline points="4.8 5.2 8 2 11.2 5.2"/>
-            <circle cx="8" cy="13" r="1.5" fill="currentColor" stroke="none"/>
-          </svg>
-        </button>
-        <span class="sep"></span>
-        <button id="f-restart" class="vbtn green" title="Restart">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M13 8a5 5 0 1 1-1.4-3.5"/>
-            <polyline points="13 2.5 13 6 9.5 6"/>
-          </svg>
-        </button>
-        <button id="f-stop" class="vbtn red" title="Stop">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
-            <rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/>
-          </svg>
-        </button>
+        ${stepButtonsHtml("f")}
       `;
       root.appendChild(frag);
 
-      const $ = (id) => root.getElementById(id);
-      floatDom = {
-        grip: $("f-grip"),
-        btnContinue: $("f-continue"),
-        btnStepOver: $("f-over"),
-        btnStepInto: $("f-into"),
-        btnStepOut: $("f-out"),
-        btnRestart: $("f-restart"),
-        btnStop: $("f-stop"),
-      };
+      floatDom = { grip: root.getElementById("f-grip"), ...queryStepButtons(root, "f") };
 
-      floatDom.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
-      floatDom.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
-      floatDom.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));
-      floatDom.btnStepOut.addEventListener("click", () => sendStepCommand("stepOut"));
-      floatDom.btnRestart.addEventListener("click", () => {
-        sendPortCmd("quit");
-        startNativeDebug();
-      });
-      floatDom.btnStop.addEventListener("click", () => sendStepCommand("quit"));
+      bindStepButtons(floatDom);
 
       // Drag behavior on grip
       let dragging = false;
@@ -1074,6 +1194,8 @@
         --val-num: #ffa116;
         --val-str: #28c244;
         --val-bool: #3b9eff;
+        --hover: var(--fill-3);
+        --sep: var(--divider);
         --mono: Menlo, Monaco, Consolas, "Courier New", monospace;
         --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
         display: flex;
@@ -1153,17 +1275,9 @@
         min-width: 0;
         flex: 1;
       }
-      .chips { display: flex; gap: 6px; flex-shrink: 0; }
-      .badge {
-        font-size: 12px;
-        font-weight: 500;
-        line-height: 20px;
-        padding: 0 8px;
-        border-radius: 6px;
-        background: var(--fill-3);
-        color: var(--label-2);
-        white-space: nowrap;
-      }
+      /* IDEA-style step toolbar inside the panel header */
+      .toolbar { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-right: -4px; }
+      ${STEP_BUTTON_CSS}
       .close-btn {
         display: none;
         width: 24px;
@@ -1205,6 +1319,40 @@
       }
       .pane-section.vars-sec { flex: 1.3; }
       .pane-section.watch-sec { flex: 1; border-top: 1px solid var(--divider); }
+      .pane-section.bp-sec { flex: 0 1 auto; max-height: 40%; }
+      .pane-section.out-sec-wrap { flex: 1; border-top: 1px solid var(--divider); }
+      .bp-sec .scroll { gap: 2px; padding-bottom: 8px; }
+      .sec-count { margin-left: 6px; color: var(--label-4); font-variant-numeric: tabular-nums; }
+      .sec-title { display: inline-flex; align-items: center; }
+      .bp-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 26px;
+        padding: 0 4px 0 8px;
+        border-radius: 6px;
+        font-size: 13px;
+        cursor: pointer;
+        flex-shrink: 0;
+        outline: none;
+      }
+      .bp-row:hover, .bp-row:focus-visible { background: var(--fill-3); }
+      .bp-row:focus-visible { box-shadow: inset 0 0 0 1px var(--blue); }
+      .bp-row.hit { background: rgba(255, 161, 22, 0.14); }
+      .bp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
+      .bp-row.hit .bp-dot { background: var(--orange); }
+      .bp-line { color: var(--label-3); font-size: 12px; flex-shrink: 0; min-width: 44px; font-variant-numeric: tabular-nums; }
+      .bp-code {
+        flex: 1;
+        min-width: 0;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--label-2);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .bp-row:hover .watch-rm, .bp-row:focus-within .watch-rm { opacity: 1; }
       .sec-head {
         display: flex;
         align-items: center;
@@ -1404,10 +1552,7 @@
           <span id="p-headline-text">${L.stateIdle}</span>
         </span>
         <span id="p-status" class="status-msg">${L.idleHint}</span>
-        <div class="chips">
-          <span id="p-runtime" class="badge" title="${L.runtimeTip}">ready</span>
-          <span id="p-bps" class="badge">${L.bps(0)}</span>
-        </div>
+        <div class="toolbar" role="toolbar">${stepButtonsHtml("p")}</div>
         <button id="p-close" class="close-btn" type="button" title="Close" aria-label="Close">✕</button>
       </div>
       <div class="body">
@@ -1430,6 +1575,16 @@
           </div>
         </div>
         <div class="col">
+          <div class="pane-section bp-sec">
+            <div class="sec-head">
+              <span class="sec-title">${L.bpsTitle}<span id="p-bp-count" class="sec-count"></span></span>
+              <button id="p-bp-clear" class="sec-action" type="button" title="${L.bpClearAll}" aria-label="${L.bpClearAll}" style="display:none">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>
+              </button>
+            </div>
+            <div id="p-bps" class="scroll"><div class="empty-state">${L.bpsEmpty}</div></div>
+          </div>
+          <div class="pane-section out-sec-wrap">
           <div class="sec-head"><span>${L.consoleTitle}</span></div>
           <div id="p-console-scroll" class="scroll out">
             <div id="p-result" class="result-banner"></div>
@@ -1444,6 +1599,7 @@
             <span class="prompt-chevron">&gt;</span>
             <input id="p-eval-input" class="eval-input" type="text" placeholder="${L.evalPlaceholder}" autocomplete="off" spellcheck="false" />
           </form>
+          </div>
         </div>
       </div>
     `;
@@ -1452,8 +1608,10 @@
     const $ = (id) => root.getElementById(id);
     dom = {
       btnClose: $("p-close"),
-      runtimeBadge: $("p-runtime"),
-      bpBadge: $("p-bps"),
+      controls: queryStepButtons(root, "p"),
+      bpList: $("p-bps"),
+      bpCount: $("p-bp-count"),
+      bpClearBtn: $("p-bp-clear"),
       statusDot: $("p-dot"),
       headline: $("p-headline"),
       headlineText: $("p-headline-text"),
@@ -1472,6 +1630,8 @@
     };
 
     dom.btnClose.addEventListener("click", () => closeDebugPanel());
+    bindStepButtons(dom.controls);
+    dom.bpClearBtn.addEventListener("click", () => clearAllBreakpoints());
 
     dom.watchAddBtn.addEventListener("click", () => {
       dom.watchForm.classList.add("open");
@@ -1764,7 +1924,15 @@
     if (!panelHostEl) {
       panelHostEl = document.createElement("div");
       panelHostEl.id = "lc-debug-panel-host";
+      // LeetCode's flexlayout tabset (our ancestor) has a non-passive wheel
+      // handler that cancels the event, so the panel's own scroll areas never
+      // scrolled. Stop wheel/touch events at the host; the browser still
+      // scrolls the inner .scroll element under the pointer.
+      for (const type of ["wheel", "touchmove"]) {
+        panelHostEl.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+      }
       buildPanelShadowDom(panelHostEl);
+      renderBreakpoints();
     }
     return panelHostEl;
   }

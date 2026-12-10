@@ -116,6 +116,17 @@ async function ensureOffscreenPort() {
 const nativeSessions = new Map();
 let nextSessionSeq = 1;
 
+// One session id per tab, stable across reconnects. MV3 stops this worker
+// after ~30 s idle, which drops the page's port; the page reconnects on the
+// next click. A stable id lets the offscreen document hand that reconnect the
+// warm runtime it still holds instead of booting a new VM.
+function nativeSessionId(port) {
+  const tabId = port.sender?.tab?.id;
+  if (tabId == null) return `sess-${nextSessionSeq++}`;
+  const frameId = port.sender?.frameId || 0;
+  return frameId ? `tab-${tabId}-f${frameId}` : `tab-${tabId}`;
+}
+
 function sendToClient(session, msg) {
   if (!session?.port) return;
   try {
@@ -348,7 +359,13 @@ chrome.runtime.onConnect.addListener((port) => {
   }
 
   if (port.name === "lc-debug-native") {
-    const id = port.sender?.tab?.id != null ? `tab-${port.sender.tab.id}-${nextSessionSeq++}` : `sess-${nextSessionSeq++}`;
+    const id = nativeSessionId(port);
+    const previous = nativeSessions.get(id);
+    if (previous) {
+      // Same tab reconnected before the old port's disconnect was handled.
+      previous.port = null;
+      disposeCdp(previous).catch(() => {});
+    }
     const session = {
       id,
       port,
@@ -371,8 +388,10 @@ chrome.runtime.onConnect.addListener((port) => {
     });
 
     port.onDisconnect.addListener(() => {
-      nativeSessions.delete(id);
       disposeCdp(session).catch(() => {});
+      // A newer port for this tab owns the id (and the offscreen runtime).
+      if (nativeSessions.get(id) !== session) return;
+      nativeSessions.delete(id);
       if (offscreenPort) {
         try {
           offscreenPort.postMessage({ type: "CMD", sessionId: id, cmd: "disposeSession" });

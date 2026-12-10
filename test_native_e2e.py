@@ -503,7 +503,7 @@ def run_test():
                 """() => {
                     const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
                     const status = sr.getElementById('p-status')?.textContent || '';
-                    const rt = sr.getElementById('p-runtime')?.textContent || '';
+                    const rt = document.getElementById('lc-debug-panel-host').dataset.runtime || '';
                     return rt === 'BrowserJS' && status.includes('Paused') && status.includes('line 5');
                 }""",
                 timeout=15000,

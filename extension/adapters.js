@@ -12,6 +12,13 @@ import { buildCallPlan } from "./problem_spec.js";
 // unkernel languages whose daemon consumes problem_spec.js call plans.
 const PLAN_LANGUAGES = new Set(["python", "cpp", "java"]);
 
+// Daemons that accept a new `start` while a session is running or paused
+// (they abort the old run and keep serving). For these, Stop can leave the
+// VM and daemon warm instead of killing them: the next Debug click skips the
+// snapshot restore and reuses the daemon's compile cache.
+// python: dbg_daemon.py; c/cpp/rust/swift: gdb_daemon.py; java: LcJavaDaemon.
+const RESTARTABLE_LANGUAGES = new Set(["python", "c", "cpp", "rust", "swift", "java"]);
+
 // The Go adapter lives in extension/vendor/ (gitignored; populated by
 // scripts/sync_vendor.sh), so it is imported lazily: a fresh clone without
 // vendor/ still loads the side panel and can debug JS/TS, and selecting Go
@@ -379,6 +386,11 @@ export class UnkernelAdapter extends DebugAdapter {
 
   setLanguage(language) {
     if (language) this.#language = language;
+  }
+
+  /** True when Stop may keep this adapter alive (see RESTARTABLE_LANGUAGES). */
+  get keepWarmOnStop() {
+    return this.ready && RESTARTABLE_LANGUAGES.has(this.#language);
   }
 
   async init() {

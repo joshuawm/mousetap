@@ -5,6 +5,7 @@
 
 import glob
 import json
+import re
 import sys
 import gdb
 
@@ -219,13 +220,33 @@ def _serialize_val(val, depth=0, max_items=32):
                     if len(children) > max_items:
                         items.append(f"... ({len(children) - max_items} more)")
                     return items
+                # Struct-like printers (e.g. std::pair yields first/second and
+                # its to_string() is None): serialize as {field: value}.
+                summary = pp.to_string() if hasattr(pp, "to_string") else None
+                if summary is None and children:
+                    return {
+                        str(name): _serialize_val(child, depth + 1, max_items)
+                        for name, child in children[:max_items]
+                    }
             except Exception:
                 pass
         if hasattr(pp, "to_string"):
             try:
-                return str(pp.to_string())
+                summary = pp.to_string()
+                if summary is not None:
+                    return str(summary)
             except Exception:
                 pass
+
+    # Plain aggregates without a printer (std::pair from older libstdc++,
+    # user structs): {field: value} instead of GDB's brace dump.
+    if val_type.code == gdb.TYPE_CODE_STRUCT:
+        try:
+            fields = [f for f in val_type.fields() if f.name and not f.is_base_class and not getattr(f, "artificial", False)]
+            if 0 < len(fields) <= max_items:
+                return {f.name: _serialize_val(val[f.name], depth + 1, max_items) for f in fields}
+        except Exception:
+            pass
 
     # Fallback: manual std::vector inspection if pretty-printers weren't loaded
     tname = str(val_type)
@@ -247,6 +268,17 @@ def _serialize_val(val, depth=0, max_items=32):
     return str(val)
 
 
+# Compiler-generated range-for temporaries (clang: __range1/__begin1/__end1,
+# GCC: __for_range/__for_begin/__for_end).
+_ARTIFICIAL_LOCAL_RE = re.compile(r"^__(?:for_)?(?:range|begin|end)\d*$")
+
+
+def _is_artificial_symbol(sym):
+    if getattr(sym, "is_artificial", False):
+        return True
+    return bool(_ARTIFICIAL_LOCAL_RE.match(sym.name or ""))
+
+
 class LcLocalsCommand(gdb.Command):
     """Print current frame locals and args as compact JSON prefixed with LC_JSON:"""
 
@@ -261,6 +293,8 @@ class LcLocalsCommand(gdb.Command):
         while block is not None and not block.is_global and not block.is_static:
             for sym in block:
                 if (sym.is_argument or sym.is_variable) and sym.name not in variables:
+                    if _is_artificial_symbol(sym):
+                        continue
                     if not sym.is_argument and sym.line and sal.line and sym.line >= sal.line:
                         continue
                     if sym.name == "this":

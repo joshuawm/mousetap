@@ -145,6 +145,7 @@ FINISH_OUT_TIMEOUT = 90.0   # wall-clock budget for unwinding out of non-user fr
 MAX_DIAG_ERRORS = 8          # first N compile errors shown to the user
 MAX_FINISH_OUT = 1000        # safety cap on -exec-finish unwinding out of non-user frames
 KILL_TIMEOUT = 5.0
+KILL_DRAIN_WINDOW = 0.3      # seconds to collect async records after kill
 
 
 class _TimeLimitExceeded(Exception):
@@ -703,10 +704,16 @@ class GdbMiSession:
                 return "abort"
             if self._limit_check is not None and self._limit_check():
                 return "limit"
-            if deadline is not None and time.monotonic() >= deadline:
-                return None
+            wait = timeout
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                # Never sleep past the deadline (a 5 s poll used to overrun
+                # a 3 s drain deadline by 2 s).
+                wait = min(timeout, remaining)
             try:
-                r, _, _ = select.select([fd], [], [], timeout)
+                r, _, _ = select.select([fd], [], [], wait)
             except (OSError, ValueError):
                 raise RuntimeError("GDB stdout closed")
             if not r:
@@ -945,8 +952,12 @@ class GdbMiSession:
                     break
             except Exception:
                 pass
+        # The kill command's own "(gdb)" prompt was consumed by cmd(); this
+        # only picks up trailing async records (=thread-exited, ...). cmd()
+        # skips any that arrive later, so a short window is enough. Waiting
+        # for a second prompt here cost a fixed 5 s on every restart/stop.
         try:
-            self._drain_until_prompt(tolerant=True, deadline=time.monotonic() + 3.0)
+            self._drain_until_prompt(tolerant=True, deadline=time.monotonic() + KILL_DRAIN_WINDOW)
         except Exception:
             pass
         if os.environ.get("LC_DEBUG_KILL"):
