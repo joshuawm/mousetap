@@ -25,6 +25,8 @@ import {
   serveWasiPrograms,
 } from "/data/unkernel/js/node.ts";
 
+import { validateDVal, validateLocals } from "../extension/dval.js";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const ASSETS = path.join(ROOT, "assets");
@@ -273,17 +275,20 @@ async function main() {
     assert.equal(tsStop1.event, "stopped");
     assert.equal(tsStop1.line, 6);
     assert.equal(tsStop1.function, "twoSum");
-    assert.deepEqual(tsStop1.locals.nums, [2, 7, 11, 15]);
-    assert.equal(tsStop1.locals.target, 9);
-    assert.equal(tsStop1.locals.i, 0);
-    assert.equal(tsStop1.locals.diff, 7);
-    assert.deepEqual(tsStop1.locals.map, {});
+    assert.deepEqual(validateLocals(tsStop1.locals), []);
+    assert.deepEqual(tsStop1.locals.nums.items.map((x) => x.v), ["2", "7", "11", "15"]);
+    assert.equal(tsStop1.locals.target.v, "9");
+    assert.equal(tsStop1.locals.i.v, "0");
+    assert.equal(tsStop1.locals.diff.v, "7");
+    assert.equal(tsStop1.locals.map.k, "map");
+    assert.equal(tsStop1.locals.map.len, 0);
 
     await client.send({ cmd: "eval", expr: "diff" });
     const tsEval = await client.recvWithTimeout(30000, "eval diff");
     console.log("  eval 'diff':", JSON.stringify(tsEval));
     assert.equal(tsEval.event, "evalResult");
-    assert.equal(tsEval.result, 7);
+    assert.deepEqual(validateDVal(tsEval.result), []);
+    assert.equal(tsEval.result.v, "7");
 
     await client.send({ cmd: "stepOver" });
     const tsStep = await client.recvWithTimeout(30000, "twoSum stepOver");
@@ -296,9 +301,9 @@ async function main() {
     console.log("  stop2 (i=1):", JSON.stringify(tsStop2));
     assert.equal(tsStop2.event, "stopped");
     assert.equal(tsStop2.line, 6);
-    assert.equal(tsStop2.locals.i, 1);
-    assert.equal(tsStop2.locals.diff, 2);
-    assert.deepEqual(tsStop2.locals.map, { "2": 0 });
+    assert.equal(tsStop2.locals.i.v, "1");
+    assert.equal(tsStop2.locals.diff.v, "2");
+    assert.deepEqual(tsStop2.locals.map.entries, [[{ k: "int", v: "2" }, { k: "int", v: "0" }]]);
 
     await client.send({ cmd: "continue" });
     const tsExit = await client.recvWithTimeout(30000, "twoSum exit");
@@ -322,7 +327,7 @@ async function main() {
     console.log(`  hot stop1 (${hotMs.toFixed(0)} ms):`, JSON.stringify(hotStop));
     assert.equal(hotStop.event, "stopped");
     assert.equal(hotStop.line, 6);
-    assert.deepEqual(hotStop.locals.nums, [3, 2, 4]);
+    assert.deepEqual(hotStop.locals.nums.items.map((x) => x.v), ["3", "2", "4"]);
 
     await client.send({ cmd: "continue" }); // i=1
     const hotStop2 = await client.recvWithTimeout(30000, "hot stop2");
@@ -365,11 +370,10 @@ async function main() {
     assert.equal(treeStop.event, "stopped");
     assert.equal(treeStop.line, 4);
     assert.equal(treeStop.function, "invertTree");
-    assert.deepEqual(treeStop.locals.root, {
-      $type: "TreeNode",
-      val: 4,
-      tree: [4, 2, 7, 1, 3, 6, 9],
-    });
+    assert.deepEqual(validateLocals(treeStop.locals), []);
+    assert.equal(treeStop.locals.root.k, "tree");
+    assert.equal(treeStop.locals.root.val.v, "4");
+    assert.deepEqual(treeStop.locals.root.nodes.map((x) => x?.v), ["4", "2", "7", "1", "3", "6", "9"]);
 
     let treeExit;
     do {
@@ -394,11 +398,10 @@ async function main() {
     assert.equal(listStop.event, "stopped");
     assert.equal(listStop.line, 6);
     assert.equal(listStop.function, "reverseList");
-    assert.deepEqual(listStop.locals.head, {
-      $type: "ListNode",
-      val: 1,
-      list: [1, 2, 3, 4, 5],
-    });
+    assert.deepEqual(validateLocals(listStop.locals), []);
+    assert.equal(listStop.locals.head.k, "list");
+    assert.equal(listStop.locals.head.val.v, "1");
+    assert.deepEqual(listStop.locals.head.nodes.map((x) => x.v), ["1", "2", "3", "4", "5"]);
 
     let listExit;
     do {
@@ -422,8 +425,11 @@ async function main() {
     console.log("  countFreq stop1:", JSON.stringify(dictStop));
     assert.equal(dictStop.event, "stopped");
     assert.equal(dictStop.line, 7);
-    assert.deepEqual(dictStop.locals.freq, { apple: 2, banana: 1 });
-    assert.deepEqual(dictStop.locals.words, ["apple", "banana", "apple"]);
+    assert.deepEqual(validateLocals(dictStop.locals), []);
+    assert.equal(dictStop.locals.freq.k, "map");
+    const freqObj = Object.fromEntries(dictStop.locals.freq.entries.map(([k, v]) => [k.v, v.v]));
+    assert.deepEqual(freqObj, { apple: "2", banana: "1" });
+    assert.deepEqual(dictStop.locals.words.items.map((x) => x.v), ["apple", "banana", "apple"]);
 
     await client.send({ cmd: "continue" });
     const dictExit = await client.recvWithTimeout(30000, "countFreq exit");

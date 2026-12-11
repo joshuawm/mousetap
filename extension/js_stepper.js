@@ -1576,6 +1576,114 @@ export function serializeListSummary(node, maxNodes = 64) {
   return out;
 }
 
+export function summarizeDVal(val, depth = 0, maxDepth = 3, maxItems = 32, seen = new Set()) {
+  if (val === null) return { k: "null" };
+  if (val === undefined) return { k: "null", t: "undefined" };
+  if (typeof val === "boolean") return { k: "bool", v: val };
+  if (typeof val === "number") {
+    if (Number.isNaN(val)) return { k: "float", v: "NaN" };
+    if (val === Infinity) return { k: "float", v: "Inf" };
+    if (val === -Infinity) return { k: "float", v: "-Inf" };
+    if (Number.isInteger(val) && Math.abs(val) <= Number.MAX_SAFE_INTEGER) return { k: "int", v: String(val) };
+    return { k: "float", v: val };
+  }
+  if (typeof val === "bigint") return { k: "int", v: val.toString(), t: "bigint" };
+  if (typeof val === "string") {
+    return val.length > 256 ? { k: "str", v: val.slice(0, 256), len: val.length, trunc: true } : { k: "str", v: val };
+  }
+  if (typeof val === "function") return { k: "fn", name: val.__lcName || val.name || "anonymous" };
+  if (typeof val === "symbol") return { k: "raw", t: "symbol", text: val.toString() };
+
+  if (val instanceof TreeNode) {
+    const nodes = serializeTreeSummary(val).map((n) =>
+      n === null ? null : n === "<cycle>" ? { k: "raw", text: "<cycle>" } : summarizeDVal(n, depth + 1, maxDepth, maxItems, seen)
+    );
+    return { k: "tree", val: summarizeDVal(val.val, depth + 1, maxDepth, maxItems, seen), nodes };
+  }
+  if (val instanceof ListNode) {
+    const out = [];
+    const vis = new Map();
+    let cur = val;
+    let cycleTo;
+    while (cur && out.length < 64) {
+      if (vis.has(cur)) {
+        cycleTo = vis.get(cur);
+        break;
+      }
+      vis.set(cur, out.length);
+      out.push(summarizeDVal(cur.val, depth + 1, maxDepth, maxItems, seen));
+      cur = cur.next ?? null;
+    }
+    const res = { k: "list", val: summarizeDVal(val.val, depth + 1, maxDepth, maxItems, seen), nodes: out };
+    if (cycleTo !== undefined) res.cycleTo = cycleTo;
+    return res;
+  }
+
+  if (seen.has(val)) return { k: "raw", text: "<cycle>" };
+
+  if (ArrayBuffer.isView(val)) {
+    const items = [];
+    for (let i = 0; i < Math.min(val.length, maxItems); i++) items.push(summarizeDVal(Number(val[i]), depth + 1, maxDepth, maxItems, seen));
+    return { k: "seq", t: val.constructor?.name || "TypedArray", len: val.length, items };
+  }
+  if (Array.isArray(val)) {
+    if (depth >= maxDepth) return { k: "seq", len: val.length, items: [] };
+    seen.add(val);
+    try {
+      const items = val.slice(0, maxItems).map((x) => summarizeDVal(x, depth + 1, maxDepth, maxItems, seen));
+      return { k: "seq", len: val.length, items };
+    } finally {
+      seen.delete(val);
+    }
+  }
+  if (val instanceof Map) {
+    if (depth >= maxDepth) return { k: "map", t: "Map", len: val.size, entries: [] };
+    seen.add(val);
+    try {
+      const entries = [];
+      let i = 0;
+      for (const [mk, mv] of val.entries()) {
+        if (i++ >= maxItems) break;
+        entries.push([summarizeDVal(mk, depth + 1, maxDepth, maxItems, seen), summarizeDVal(mv, depth + 1, maxDepth, maxItems, seen)]);
+      }
+      return { k: "map", t: "Map", len: val.size, entries };
+    } finally {
+      seen.delete(val);
+    }
+  }
+  if (val instanceof Set) {
+    if (depth >= maxDepth) return { k: "set", t: "Set", len: val.size, items: [] };
+    seen.add(val);
+    try {
+      const items = [];
+      let i = 0;
+      for (const sv of val.values()) {
+        if (i++ >= maxItems) break;
+        items.push(summarizeDVal(sv, depth + 1, maxDepth, maxItems, seen));
+      }
+      return { k: "set", t: "Set", len: val.size, items };
+    } finally {
+      seen.delete(val);
+    }
+  }
+  if (typeof val === "object") {
+    const ctor = val.constructor && val.constructor.name ? val.constructor.name : "Object";
+    if (depth >= maxDepth) return { k: "struct", t: ctor, fields: [] };
+    seen.add(val);
+    try {
+      const keys = Object.keys(val);
+      const fields = [];
+      for (let i = 0; i < Math.min(keys.length, maxItems); i++) {
+        fields.push([keys[i], summarizeDVal(val[keys[i]], depth + 1, maxDepth, maxItems, seen)]);
+      }
+      return { k: "struct", t: ctor, fields };
+    } finally {
+      seen.delete(val);
+    }
+  }
+  return { k: "raw", text: String(val) };
+}
+
 export function summarizeValue(val, depth = 0, maxDepth = 3, maxItems = 32, seen = new Set()) {
   if (val === null || val === undefined) return null;
   if (typeof val === "boolean" || typeof val === "number") return val;
@@ -1955,7 +2063,7 @@ export class JsSteppingSession {
       const exprAst = new Parser(tokenize(exprStr)).parseExpressionOnly();
       annotateSimple(exprAst);
       const val = await this.#evalExpr(exprAst, this.pausedEnv);
-      this.onEvent({ event: "evalResult", result: summarizeValue(val) });
+      this.onEvent({ event: "evalResult", result: summarizeDVal(val) });
     } catch (err) {
       const msg = err instanceof ThrowSignal ? this.#throwValueMessage(err.value) : err?.message || String(err);
       this.onEvent({ event: "evalResult", result: null, error: msg });
@@ -1996,7 +2104,7 @@ export class JsSteppingSession {
     const rawLocals = env.collectLocals(this.globalEnv);
     const locals = {};
     for (const [k, v] of Object.entries(rawLocals)) {
-      locals[k] = summarizeValue(v);
+      locals[k] = summarizeDVal(v);
     }
 
     this.onEvent({

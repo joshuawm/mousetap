@@ -9,7 +9,7 @@ ASSETS_DIR="$LC_DIR/assets"
 MKFS_EROFS="/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
 TAR_OUT="$ASSETS_DIR/lang-csharp.tar"
 EROFS_OUT="$ASSETS_DIR/lang-csharp.erofs"
-BUILD_DATA="/tmp/lc-csharp-build-data.img"
+BUILD_DATA="${BUILD_DATA:-/tmp/lc-csharp-build-data.img}"
 
 mkdir -p "$ASSETS_DIR"
 rm -f "$TAR_OUT" "$EROFS_OUT" "$BUILD_DATA"

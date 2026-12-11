@@ -206,62 +206,131 @@ internal static class LcJson
         w.Flush();
     }
 
-    internal static JsonNode? Summarize(object? val, int depth)
+    private static JsonObject DInt(long n) => new JsonObject { ["k"] = "int", ["v"] = n.ToString() };
+
+    private static JsonObject DFloat(double d)
     {
-        if (val == null) return null;
+        if (double.IsNaN(d)) return new JsonObject { ["k"] = "float", ["v"] = "NaN" };
+        if (double.IsPositiveInfinity(d)) return new JsonObject { ["k"] = "float", ["v"] = "Inf" };
+        if (double.IsNegativeInfinity(d)) return new JsonObject { ["k"] = "float", ["v"] = "-Inf" };
+        return new JsonObject { ["k"] = "float", ["v"] = d };
+    }
+
+    private static JsonObject SerializeListDVal(ListNode head)
+    {
+        var nodes = new JsonArray();
+        var seen = new Dictionary<ListNode, int>(ReferenceEqualityComparer.Instance);
+        ListNode? cur = head;
+        int? cycleTo = null;
+        while (cur != null && nodes.Count < 64)
+        {
+            if (seen.TryGetValue(cur, out int prev)) { cycleTo = prev; break; }
+            seen[cur] = nodes.Count;
+            nodes.Add(DInt(cur.val));
+            cur = cur.next;
+        }
+        var obj = new JsonObject { ["k"] = "list", ["val"] = DInt(head.val), ["nodes"] = nodes };
+        if (cycleTo.HasValue) obj["cycleTo"] = cycleTo.Value;
+        return obj;
+    }
+
+    private static JsonArray SerializeTreeDVal(TreeNode root)
+    {
+        var nodes = new JsonArray();
+        var q = new Queue<TreeNode?>();
+        var seen = new HashSet<TreeNode>(ReferenceEqualityComparer.Instance);
+        q.Enqueue(root);
+        int count = 0;
+        while (q.Count > 0 && count < 64)
+        {
+            var cur = q.Dequeue();
+            if (cur == null) { nodes.Add((JsonNode?)null); continue; }
+            if (!seen.Add(cur)) { nodes.Add(new JsonObject { ["k"] = "raw", ["text"] = "<cycle>" }); continue; }
+            nodes.Add(DInt(cur.val));
+            count++;
+            q.Enqueue(cur.left);
+            q.Enqueue(cur.right);
+        }
+        while (nodes.Count > 0 && nodes[nodes.Count - 1] == null) nodes.RemoveAt(nodes.Count - 1);
+        return nodes;
+    }
+
+    internal static JsonNode Summarize(object? val, int depth)
+    {
+        if (val == null) return new JsonObject { ["k"] = "null" };
         switch (val)
         {
-            case bool b: return JsonValue.Create(b);
-            case int i: return JsonValue.Create(i);
-            case long l: return JsonValue.Create(l);
-            case double d: return double.IsFinite(d) ? JsonValue.Create(d) : JsonValue.Create(d.ToString());
-            case float f: return float.IsFinite(f) ? JsonValue.Create(f) : JsonValue.Create(f.ToString());
-            case char c: return JsonValue.Create(c.ToString());
-            case string s: return JsonValue.Create(s.Length > 256 ? s.Substring(0, 256) + "..." : s);
+            case bool b: return new JsonObject { ["k"] = "bool", ["v"] = b };
+            case sbyte i: return DInt(i);
+            case byte i: return DInt(i);
+            case short i: return DInt(i);
+            case ushort i: return DInt(i);
+            case int i: return DInt(i);
+            case uint i: return new JsonObject { ["k"] = "int", ["v"] = i.ToString() };
+            case long l: return DInt(l);
+            case ulong ul: return new JsonObject { ["k"] = "int", ["v"] = ul.ToString() };
+            case double d: return DFloat(d);
+            case float f: return DFloat(f);
+            case char c: return new JsonObject { ["k"] = "char", ["v"] = c.ToString(), ["code"] = (int)c };
+            case string s:
+                if (s.Length > 256) return new JsonObject { ["k"] = "str", ["v"] = s.Substring(0, 256), ["len"] = s.Length, ["trunc"] = true };
+                return new JsonObject { ["k"] = "str", ["v"] = s };
             case ListNode ln:
-                return new JsonObject
-                {
-                    ["$type"] = "ListNode",
-                    ["val"] = ln.val,
-                    ["list"] = SerializeList(ln),
-                };
+                return SerializeListDVal(ln);
             case TreeNode tn:
-                return new JsonObject
-                {
-                    ["$type"] = "TreeNode",
-                    ["val"] = tn.val,
-                    ["tree"] = SerializeTree(tn),
-                };
+                return new JsonObject { ["k"] = "tree", ["val"] = DInt(tn.val), ["nodes"] = SerializeTreeDVal(tn) };
         }
 
-        if (depth >= 3)
-            return JsonValue.Create(val.ToString() ?? $"<{val.GetType().Name}>");
-
+        string tName = val.GetType().Name;
         if (val is IDictionary dict)
         {
-            var obj = new JsonObject();
-            int n = 0;
-            foreach (DictionaryEntry de in dict)
+            var entries = new JsonArray();
+            if (depth < 3)
             {
-                if (n++ >= 32) { obj["..."] = $"({dict.Count} items)"; break; }
-                obj[de.Key?.ToString() ?? "null"] = Summarize(de.Value, depth + 1);
+                int n = 0;
+                foreach (DictionaryEntry de in dict)
+                {
+                    if (n++ >= 32) break;
+                    entries.Add(new JsonArray { Summarize(de.Key, depth + 1), Summarize(de.Value, depth + 1) });
+                }
             }
-            return obj;
+            return new JsonObject { ["k"] = "map", ["t"] = tName, ["len"] = dict.Count, ["entries"] = entries };
         }
 
         if (val is IEnumerable seq)
         {
-            var arr = new JsonArray();
-            int n = 0;
+            var items = new JsonArray();
+            int total = 0;
             foreach (var item in seq)
             {
-                if (n++ >= 32) { arr.Add("..."); break; }
-                arr.Add(Summarize(item, depth + 1));
+                if (depth < 3 && items.Count < 32) items.Add(Summarize(item, depth + 1));
+                total++;
             }
-            return arr;
+            bool isSet = tName.StartsWith("HashSet") || tName.StartsWith("SortedSet");
+            if (isSet) return new JsonObject { ["k"] = "set", ["t"] = tName, ["len"] = total, ["items"] = items };
+            var res = new JsonObject { ["k"] = "seq", ["t"] = tName, ["len"] = total, ["items"] = items };
+            if (tName.StartsWith("Stack")) res["sub"] = "stack";
+            else if (tName.StartsWith("Queue")) res["sub"] = "queue";
+            else if (tName.StartsWith("PriorityQueue")) res["sub"] = "heap";
+            return res;
         }
 
-        return JsonValue.Create(val.ToString() ?? $"<{val.GetType().Name}>");
+        // Custom class/struct: reflect fields/properties
+        var ty = val.GetType();
+        if (depth < 3 && (ty.Namespace == null || (!ty.Namespace.StartsWith("System") && !ty.Namespace.StartsWith("Microsoft"))))
+        {
+            var fields = new JsonArray();
+            foreach (var fi in ty.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                if (fields.Count >= 32) break;
+                try { fields.Add(new JsonArray { fi.Name, Summarize(fi.GetValue(val), depth + 1) }); } catch { }
+            }
+            if (fields.Count > 0) return new JsonObject { ["k"] = "struct", ["t"] = tName, ["fields"] = fields };
+        }
+
+        string text = val.ToString() ?? $"<{tName}>";
+        if (text.Length > 160) text = text.Substring(0, 160) + "...";
+        return new JsonObject { ["k"] = "raw", ["t"] = tName, ["text"] = text };
     }
 
     internal static JsonArray SerializeList(ListNode? head)

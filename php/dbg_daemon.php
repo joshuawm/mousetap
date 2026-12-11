@@ -112,33 +112,92 @@ class __LcDbg {
         return $out;
     }
 
-    public static function summarize($val, int $depth = 0) {
-        if ($val === null || is_bool($val) || is_int($val)) return $val;
-        if (is_float($val)) return is_finite($val) ? $val : (string)$val;
-        if (is_string($val)) return strlen($val) > 256 ? substr($val, 0, 256) . '...' : $val;
+    public static function summarize($val, int $depth = 0): array {
+        if ($val === null) return ['k' => 'null'];
+        if (is_bool($val)) return ['k' => 'bool', 'v' => $val];
+        if (is_int($val)) return ['k' => 'int', 'v' => (string)$val];
+        if (is_float($val)) {
+            if (is_nan($val)) return ['k' => 'float', 'v' => 'NaN'];
+            if (is_infinite($val)) return ['k' => 'float', 'v' => $val > 0 ? 'Inf' : '-Inf'];
+            return ['k' => 'float', 'v' => $val];
+        }
+        if (is_string($val)) {
+            if (strlen($val) > 256) return ['k' => 'str', 'v' => substr($val, 0, 256), 'len' => strlen($val), 'trunc' => true];
+            return ['k' => 'str', 'v' => $val];
+        }
         if ($val instanceof ListNode) {
-            return ['$type' => 'ListNode', 'val' => $val->val, 'list' => self::serializeList($val)];
+            $nodes = [];
+            $seen = [];
+            $cur = $val;
+            $cycleTo = null;
+            while ($cur !== null && count($nodes) < 64) {
+                $id = spl_object_id($cur);
+                if (isset($seen[$id])) { $cycleTo = $seen[$id]; break; }
+                $seen[$id] = count($nodes);
+                $nodes[] = ['k' => 'int', 'v' => (string)$cur->val];
+                $cur = $cur->next;
+            }
+            $res = ['k' => 'list', 'val' => ['k' => 'int', 'v' => (string)$val->val], 'nodes' => $nodes];
+            if ($cycleTo !== null) $res['cycleTo'] = $cycleTo;
+            return $res;
         }
         if ($val instanceof TreeNode) {
-            return ['$type' => 'TreeNode', 'val' => $val->val, 'tree' => self::serializeTree($val)];
+            $raw = self::serializeTree($val);
+            $nodes = [];
+            foreach ($raw as $x) {
+                $nodes[] = $x === null ? null : ($x === '<cycle>' ? ['k' => 'raw', 'text' => '<cycle>'] : ['k' => 'int', 'v' => (string)$x]);
+            }
+            return ['k' => 'tree', 'val' => ['k' => 'int', 'v' => (string)$val->val], 'nodes' => $nodes];
         }
-        if ($depth >= 3) return is_object($val) ? '<' . get_class($val) . '>' : '<array>';
         if (is_array($val)) {
             $isList = array_is_list($val);
-            $out = [];
-            $n = 0;
-            foreach ($val as $k => $v) {
-                if ($n++ >= 32) {
-                    if ($isList) $out[] = '...'; else $out['...'] = '(' . count($val) . ' items)';
-                    break;
+            $len = count($val);
+            if ($isList) {
+                $items = [];
+                if ($depth < 3) {
+                    $n = 0;
+                    foreach ($val as $v) { if ($n++ >= 32) break; $items[] = self::summarize($v, $depth + 1); }
                 }
-                if ($isList) $out[] = self::summarize($v, $depth + 1);
-                else $out[(string)$k] = self::summarize($v, $depth + 1);
+                return ['k' => 'seq', 't' => 'array', 'len' => $len, 'items' => $items];
+            } else {
+                $entries = [];
+                if ($depth < 3) {
+                    $n = 0;
+                    foreach ($val as $k => $v) {
+                        if ($n++ >= 32) break;
+                        $entries[] = [self::summarize($k, $depth + 1), self::summarize($v, $depth + 1)];
+                    }
+                }
+                return ['k' => 'map', 't' => 'array', 'len' => $len, 'entries' => $entries];
             }
-            return $out;
         }
-        if (is_object($val)) return '<' . get_class($val) . '>';
-        return (string)$val;
+        if (is_object($val)) {
+            $cls = get_class($val);
+            if ($val instanceof \Traversable) {
+                $items = [];
+                $total = 0;
+                foreach ($val as $v) {
+                    if ($depth < 3 && count($items) < 32) $items[] = self::summarize($v, $depth + 1);
+                    $total++;
+                }
+                $res = ['k' => 'seq', 't' => $cls, 'len' => $total, 'items' => $items];
+                if ($val instanceof \SplStack) $res['sub'] = 'stack';
+                elseif ($val instanceof \SplQueue) $res['sub'] = 'queue';
+                elseif ($val instanceof \SplHeap || $val instanceof \SplPriorityQueue) $res['sub'] = 'heap';
+                return $res;
+            }
+            $fields = [];
+            if ($depth < 3) {
+                $n = 0;
+                foreach (get_object_vars($val) as $k => $v) {
+                    if ($n++ >= 32) break;
+                    $fields[] = [(string)$k, self::summarize($v, $depth + 1)];
+                }
+            }
+            if (!empty($fields)) return ['k' => 'struct', 't' => $cls, 'fields' => $fields];
+            return ['k' => 'raw', 't' => $cls, 'text' => '<' . $cls . '>'];
+        }
+        return ['k' => 'raw', 'text' => (string)$val];
     }
 
     public static function step(int $line, string $func, array $vars): void {

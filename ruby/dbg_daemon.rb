@@ -81,41 +81,82 @@ end
 
 def summarize_value(val, depth = 0, seen = {})
   case val
-  when nil, true, false, Integer
-    val
+  when nil
+    { "k" => "null", "t" => "nil" }
+  when true, false
+    { "k" => "bool", "v" => val }
+  when Integer
+    { "k" => "int", "v" => val.to_s }
   when Float
-    val.finite? ? val : val.to_s
+    fv = val.nan? ? "NaN" : val.infinite? ? (val > 0 ? "Inf" : "-Inf") : val
+    { "k" => "float", "v" => fv }
   when String
-    val.length > 256 ? "#{val[0, 256]}..." : val
+    if val.length > 256
+      { "k" => "str", "v" => val[0, 256], "len" => val.length, "trunc" => true }
+    else
+      { "k" => "str", "v" => val }
+    end
   when Symbol
-    ":#{val}"
+    { "k" => "raw", "t" => "Symbol", "text" => ":#{val}" }
   when ListNode
-    { "$type" => "ListNode", "val" => val.val, "list" => serialize_list(val) }
+    nodes = []
+    vis = {}
+    cur = val
+    cycle_to = nil
+    while cur && nodes.length < 64
+      if vis.key?(cur.object_id)
+        cycle_to = vis[cur.object_id]
+        break
+      end
+      vis[cur.object_id] = nodes.length
+      nodes << { "k" => "int", "v" => cur.val.to_s }
+      cur = cur.next
+    end
+    res = { "k" => "list", "val" => { "k" => "int", "v" => val.val.to_s }, "nodes" => nodes }
+    res["cycleTo"] = cycle_to unless cycle_to.nil?
+    res
   when TreeNode
-    { "$type" => "TreeNode", "val" => val.val, "tree" => serialize_tree(val) }
+    raw = serialize_tree(val)
+    nodes = raw.map { |x| x.nil? ? nil : x == "<cycle>" ? { "k" => "raw", "text" => "<cycle>" } : { "k" => "int", "v" => x.to_s } }
+    { "k" => "tree", "val" => { "k" => "int", "v" => val.val.to_s }, "nodes" => nodes }
   else
-    return val.inspect[0, 120] if depth >= 3
-    return "<cycle>" if seen[val.object_id]
+    return { "k" => "raw", "text" => "<cycle>" } if seen[val.object_id]
     seen = seen.merge(val.object_id => true)
     if val.is_a?(Array)
-      arr = val.first(32).map { |x| summarize_value(x, depth + 1, seen) }
-      arr << "..." if val.length > 32
-      arr
+      items = depth < 3 ? val.first(32).map { |x| summarize_value(x, depth + 1, seen) } : []
+      { "k" => "seq", "t" => "Array", "len" => val.length, "items" => items }
     elsif val.is_a?(Hash)
-      out = {}
-      val.each_with_index do |(k, v), idx|
-        if idx >= 32
-          out["..."] = "(#{val.length} items)"
-          break
+      entries = []
+      if depth < 3
+        val.each_with_index do |(k, v), idx|
+          break if idx >= 32
+          entries << [summarize_value(k, depth + 1, seen), summarize_value(v, depth + 1, seen)]
         end
-        out[k.to_s] = summarize_value(v, depth + 1, seen)
       end
-      out
+      { "k" => "map", "t" => "Hash", "len" => val.length, "entries" => entries }
+    elsif defined?(Set) && val.is_a?(Set)
+      items = depth < 3 ? val.first(32).map { |x| summarize_value(x, depth + 1, seen) } : []
+      { "k" => "set", "t" => "Set", "len" => val.length, "items" => items }
     else
-      s = val.inspect
-      s.length > 120 ? "#{s[0, 120]}..." : s
+      ivars = val.instance_variables
+      if depth < 3 && !ivars.empty?
+        fields = ivars.first(32).map { |iv| [iv.to_s.sub(/^@/, ""), summarize_value(val.instance_variable_get(iv), depth + 1, seen)] }
+        { "k" => "struct", "t" => val.class.name || "Object", "fields" => fields }
+      else
+        s = val.inspect
+        s = "#{s[0, 160]}..." if s.length > 160
+        { "k" => "raw", "t" => val.class.name || "Object", "text" => s }
+      end
     end
   end
+end
+
+def summarize_plain(val, depth = 0)
+  return val if val.nil? || val == true || val == false || val.is_a?(Integer) || val.is_a?(Float) || val.is_a?(String)
+  return serialize_list(val) if val.is_a?(ListNode)
+  return serialize_tree(val) if val.is_a?(TreeNode)
+  return val.map { |x| summarize_plain(x, depth + 1) } if val.is_a?(Array) && depth < 5
+  val.to_s
 end
 
 def deserialize_list(arr)
@@ -163,7 +204,7 @@ def serialize_return(return_type, val)
   return nil if return_type == "void" || val.nil?
   return serialize_list(val) if val.is_a?(ListNode)
   return serialize_tree(val) if val.is_a?(TreeNode)
-  summarize_value(val)
+  summarize_plain(val)
 end
 
 def camel_to_snake(name)

@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Lightweight GDB Python helper for clean JSON local-variable & eval inspection.
+# Lightweight GDB Python helper for canonical DVal local-variable & eval inspection.
 # Works with libstdc++ pretty-printers (if installed) and also provides direct
 # serializers for STL containers and LeetCode TreeNode* / ListNode* pointers.
 
 import glob
 import json
+import math
 import re
 import sys
 import gdb
@@ -29,13 +30,42 @@ for pattern in [
         break
 
 
+def _d_int(n, t=None):
+    out = {"k": "int", "v": str(int(n))}
+    if t:
+        out["t"] = t
+    return out
+
+
+def _d_float(f, t=None):
+    if math.isnan(f):
+        v = "NaN"
+    elif math.isinf(f):
+        v = "Inf" if f > 0 else "-Inf"
+    else:
+        v = float(f)
+    out = {"k": "float", "v": v}
+    if t:
+        out["t"] = t
+    return out
+
+
+def _d_str(s, t=None):
+    if len(s) > 256:
+        out = {"k": "str", "v": s[:256], "len": len(s), "trunc": True}
+    else:
+        out = {"k": "str", "v": s}
+    if t:
+        out["t"] = t
+    return out
+
+
 def _base_type_name(t):
     try:
         t = t.strip_typedefs()
         if t.code in (gdb.TYPE_CODE_PTR, gdb.TYPE_CODE_REF):
             t = t.target().strip_typedefs()
         name = t.tag or t.name or str(t)
-        # Strip const/volatile qualifiers
         for prefix in ("const ", "volatile ", "struct ", "class "):
             if name.startswith(prefix):
                 name = name[len(prefix):]
@@ -44,10 +74,24 @@ def _base_type_name(t):
         return ""
 
 
+def _short_cpp_type(tname):
+    s = str(tname or "")
+    s = s.replace("std::__cxx11::", "std::")
+    s = re.sub(r", std::allocator<[^>]+>", "", s)
+    s = re.sub(r", std::hash<[^>]+>, std::equal_to<[^>]+>", "", s)
+    s = re.sub(r", std::less<[^>]+>", "", s)
+    if len(s) > 48:
+        m = re.match(r"^(std::\w+)", s)
+        if m:
+            return m.group(1)
+        return s[:45] + "…"
+    return s
+
+
 def _serialize_tree_node_ptr(ptr, max_nodes=64):
     addr = int(ptr)
     if addr == 0:
-        return None
+        return {"k": "null", "t": "TreeNode*"}
     root_val = int(ptr.dereference()["val"])
     out = []
     q = [ptr]
@@ -62,63 +106,67 @@ def _serialize_tree_node_ptr(ptr, max_nodes=64):
             out.append(None)
         else:
             if cur_addr in seen:
-                out.append("<cycle>")
+                out.append({"k": "raw", "text": "<cycle>"})
                 continue
             seen.add(cur_addr)
             try:
                 node = cur.dereference()
-                out.append(int(node["val"]))
+                out.append(_d_int(node["val"]))
                 count += 1
                 q.append(node["left"])
                 q.append(node["right"])
             except Exception:
-                out.append("<invalid>")
+                out.append({"k": "raw", "text": "<invalid>"})
     while out and out[-1] is None:
         out.pop()
     return {
-        "$type": "TreeNode",
-        "val": root_val,
-        "tree": out,
+        "k": "tree",
+        "val": _d_int(root_val),
+        "nodes": out,
+        "ptr": hex(addr),
     }
 
 
 def _serialize_list_node_ptr(ptr, max_nodes=64):
     addr = int(ptr)
     if addr == 0:
-        return None
+        return {"k": "null", "t": "ListNode*"}
     head_val = int(ptr.dereference()["val"])
     out = []
-    seen = set()
+    seen = {}
     cur = ptr
+    cycle_to = None
     while int(cur) != 0 and len(out) < max_nodes:
         cur_addr = int(cur)
         if cur_addr in seen:
-            out.append("<cycle>")
+            cycle_to = seen[cur_addr]
             break
-        seen.add(cur_addr)
+        seen[cur_addr] = len(out)
         try:
             node = cur.dereference()
-            out.append(int(node["val"]))
+            out.append(_d_int(node["val"]))
             cur = node["next"]
         except Exception:
-            out.append("<invalid>")
+            out.append({"k": "raw", "text": "<invalid>"})
             break
-    if int(cur) != 0 and len(out) >= max_nodes:
-        out.append("...")
-    return {
-        "$type": "ListNode",
-        "val": head_val,
-        "list": out,
+    res = {
+        "k": "list",
+        "val": _d_int(head_val),
+        "nodes": out,
+        "ptr": hex(addr),
     }
+    if cycle_to is not None:
+        res["cycleTo"] = cycle_to
+    return res
 
 
 def _serialize_val(val, depth=0, max_items=32):
     if depth > 4:
-        return "..."
+        return {"k": "raw", "text": "…"}
     try:
         val_type = val.type.strip_typedefs()
     except Exception:
-        return str(val)
+        return {"k": "raw", "text": str(val)}
 
     # Dereference C++ references
     if val_type.code == gdb.TYPE_CODE_REF:
@@ -126,26 +174,28 @@ def _serialize_val(val, depth=0, max_items=32):
             val = val.referenced_value()
             val_type = val.type.strip_typedefs()
         except Exception:
-            return str(val)
+            return {"k": "raw", "text": str(val)}
 
-    # LeetCode TreeNode* / ListNode* pointers
+    # LeetCode TreeNode* / ListNode* pointers & raw pointers
     if val_type.code == gdb.TYPE_CODE_PTR:
         target_name = _base_type_name(val_type)
         if target_name == "TreeNode":
             try:
                 return _serialize_tree_node_ptr(val)
             except Exception:
-                return None if int(val) == 0 else str(val)
+                return {"k": "null", "t": "TreeNode*"} if int(val) == 0 else {"k": "ptr", "t": "TreeNode*", "addr": hex(int(val))}
         if target_name == "ListNode":
             try:
                 return _serialize_list_node_ptr(val)
             except Exception:
-                return None if int(val) == 0 else str(val)
+                return {"k": "null", "t": "ListNode*"} if int(val) == 0 else {"k": "ptr", "t": "ListNode*", "addr": hex(int(val))}
         try:
-            if int(val) == 0:
-                return None
+            addr = int(val)
+            if addr == 0:
+                return {"k": "null", "t": _short_cpp_type(val_type)}
+            return {"k": "ptr", "t": _short_cpp_type(val_type), "addr": hex(addr)}
         except Exception:
-            pass
+            return {"k": "raw", "t": _short_cpp_type(val_type), "text": str(val)}
 
     # LeetCode TreeNode / ListNode by value
     if val_type.code == gdb.TYPE_CODE_STRUCT:
@@ -164,92 +214,111 @@ def _serialize_val(val, depth=0, max_items=32):
     # Primitives
     if val_type.code == gdb.TYPE_CODE_BOOL:
         try:
-            return bool(val)
+            return {"k": "bool", "v": bool(val)}
         except Exception:
-            return str(val)
+            return {"k": "raw", "text": str(val)}
     if val_type.code == gdb.TYPE_CODE_INT:
         try:
-            return int(val)
+            iv = int(val)
+            if val_type.name in ("char", "signed char") and 0 <= iv <= 127:
+                ch = chr(iv) if 32 <= iv <= 126 else f"\\x{iv:02x}"
+                return {"k": "char", "v": ch, "code": iv, "t": val_type.name}
+            return _d_int(iv)
         except Exception:
-            return str(val)
+            return {"k": "raw", "text": str(val)}
     if val_type.code == gdb.TYPE_CODE_FLT:
         try:
-            return float(val)
+            return _d_float(float(val))
         except Exception:
-            return str(val)
+            return {"k": "raw", "text": str(val)}
 
-    # Check GDB pretty-printer first (handles std::vector, std::unordered_map, std::string, etc.)
+    # C fixed-size arrays
+    if val_type.code == gdb.TYPE_CODE_ARRAY:
+        try:
+            lo, hi = val_type.range()
+            total = hi - lo + 1
+            items = [_serialize_val(val[i], depth + 1, max_items) for i in range(lo, lo + min(total, max_items))]
+            return {"k": "seq", "t": _short_cpp_type(val_type), "len": total, "items": items}
+        except Exception:
+            pass
+
+    tname = str(val_type)
+    short_t = _short_cpp_type(tname)
+
+    # Container adapters: std::stack / std::queue / std::priority_queue
+    for prefix, sub in (("std::stack<", "stack"), ("std::queue<", "queue"), ("std::priority_queue<", "heap")):
+        if prefix in tname:
+            try:
+                c = val["c"]
+                inner = _serialize_val(c, depth, max_items)
+                if inner.get("k") == "seq":
+                    inner["sub"] = sub
+                    inner["t"] = short_t
+                    return inner
+            except Exception:
+                pass
+
+    # Check GDB pretty-printer (handles std::vector, std::unordered_map, std::string, std::pair, etc.)
     pp = gdb.default_visualizer(val)
     if pp is not None:
-        tname = str(val_type)
-        # std::string
         if "basic_string" in tname:
             try:
                 s = str(pp.to_string())
                 if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
                     s = s[1:-1]
-                return s[:256] + "..." if len(s) > 256 else s
+                return _d_str(s, "std::string")
             except Exception:
                 pass
-        # Sequence or map via children()
         if hasattr(pp, "children"):
             try:
                 children = list(pp.children())
-                # libstdc++ unordered_map / map printer yields alternating [key], [val]
                 if "unordered_map" in tname or "std::map" in tname or "std::__cxx11::map" in tname:
-                    out = {}
+                    total = len(children) // 2
+                    entries = []
                     i = 0
-                    emitted = 0
-                    while i + 1 < len(children):
-                        if emitted >= max_items:
-                            out["..."] = f"({(len(children) // 2) - max_items} more)"
-                            break
+                    while i + 1 < len(children) and len(entries) < max_items:
                         k = _serialize_val(children[i][1], depth + 1, max_items)
                         v = _serialize_val(children[i + 1][1], depth + 1, max_items)
-                        out[str(k)] = v
+                        entries.append([k, v])
                         i += 2
-                        emitted += 1
-                    return out
+                    return {"k": "map", "t": short_t, "len": total, "entries": entries}
                 if "unordered_set" in tname or "std::set" in tname:
                     items = [_serialize_val(c[1], depth + 1, max_items) for c in children[:max_items]]
-                    if len(children) > max_items:
-                        items.append(f"... ({len(children) - max_items} more)")
-                    return {"$type": "set", "items": items}
-                if "vector" in tname or "deque" in tname or "list" in tname:
+                    return {"k": "set", "t": short_t, "len": len(children), "items": items}
+                if "vector" in tname or "deque" in tname or "std::list" in tname or "std::__cxx11::list" in tname:
                     items = [_serialize_val(c[1], depth + 1, max_items) for c in children[:max_items]]
-                    if len(children) > max_items:
-                        items.append(f"... ({len(children) - max_items} more)")
-                    return items
-                # Struct-like printers (e.g. std::pair yields first/second and
-                # its to_string() is None): serialize as {field: value}.
+                    out = {"k": "seq", "t": short_t, "len": len(children), "items": items}
+                    if "deque" in tname:
+                        out["sub"] = "deque"
+                    return out
+                if "std::tuple<" in tname:
+                    items = [_serialize_val(c[1], depth + 1, max_items) for c in children[:max_items]]
+                    return {"k": "seq", "sub": "tuple", "t": short_t, "len": len(children), "items": items}
                 summary = pp.to_string() if hasattr(pp, "to_string") else None
                 if summary is None and children:
-                    return {
-                        str(name): _serialize_val(child, depth + 1, max_items)
-                        for name, child in children[:max_items]
-                    }
+                    fields = [[str(name), _serialize_val(child, depth + 1, max_items)] for name, child in children[:max_items]]
+                    return {"k": "struct", "t": short_t, "fields": fields}
             except Exception:
                 pass
         if hasattr(pp, "to_string"):
             try:
                 summary = pp.to_string()
                 if summary is not None:
-                    return str(summary)
+                    return {"k": "raw", "t": short_t, "text": str(summary)}
             except Exception:
                 pass
 
-    # Plain aggregates without a printer (std::pair from older libstdc++,
-    # user structs): {field: value} instead of GDB's brace dump.
+    # Plain aggregates without a printer (std::pair, user structs)
     if val_type.code == gdb.TYPE_CODE_STRUCT:
         try:
             fields = [f for f in val_type.fields() if f.name and not f.is_base_class and not getattr(f, "artificial", False)]
             if 0 < len(fields) <= max_items:
-                return {f.name: _serialize_val(val[f.name], depth + 1, max_items) for f in fields}
+                f_out = [[f.name, _serialize_val(val[f.name], depth + 1, max_items)] for f in fields]
+                return {"k": "struct", "t": short_t or "struct", "fields": f_out}
         except Exception:
             pass
 
     # Fallback: manual std::vector inspection if pretty-printers weren't loaded
-    tname = str(val_type)
     if "std::vector<" in tname:
         try:
             impl = val["_M_impl"]
@@ -259,13 +328,11 @@ def _serialize_val(val, depth=0, max_items=32):
             if 0 <= n <= 10000:
                 limit = min(n, max_items)
                 items = [_serialize_val((start + i).dereference(), depth + 1, max_items) for i in range(limit)]
-                if n > max_items:
-                    items.append(f"... ({n - max_items} more)")
-                return items
+                return {"k": "seq", "t": short_t, "len": n, "items": items}
         except Exception:
             pass
 
-    return str(val)
+    return {"k": "raw", "t": short_t, "text": str(val)}
 
 
 # Compiler-generated range-for temporaries (clang: __range1/__begin1/__end1,
@@ -307,7 +374,7 @@ class LcLocalsCommand(gdb.Command):
                         val = sym.value(frame)
                         variables[sym.name] = _serialize_val(val)
                     except Exception as e:
-                        variables[sym.name] = f"<err: {e}>"
+                        variables[sym.name] = {"k": "unavail", "reason": str(e)}
             if block.function is not None:
                 break
             block = block.superblock

@@ -413,7 +413,7 @@ eval_expr(ExprBin, Bindings) ->
                         {ok, Exprs} ->
                             try
                                 {value, Val, _NewBindings} = erl_eval:exprs(Exprs, Bindings),
-                                #{<<"event">> => <<"evalResult">>, <<"result">> => summarize(Val, 0)}
+                                #{<<"event">> => <<"evalResult">>, <<"result">> => summarize_dval(Val, 0)}
                             catch
                                 Class:Reason ->
                                     #{
@@ -431,7 +431,7 @@ bindings_to_locals(Bindings) ->
         NameBin = atom_to_binary(NameAtom, utf8),
         case NameBin of
             <<"_", _/binary>> -> Acc;
-            _ -> Acc#{NameBin => summarize(Val, 0)}
+            _ -> Acc#{NameBin => summarize_dval(Val, 0)}
         end
     end, #{}, Bindings).
 
@@ -836,6 +836,54 @@ bfs_tree(Q, MaxNodes, Count, Acc) ->
 
 trim_trailing_nulls(List) ->
     lists:reverse(lists:dropwhile(fun(X) -> X =:= null end, lists:reverse(List))).
+
+summarize_dval(null, _) -> #{<<"k">> => <<"null">>};
+summarize_dval(nil, _) -> #{<<"k">> => <<"null">>, <<"t">> => <<"nil">>};
+summarize_dval(true, _) -> #{<<"k">> => <<"bool">>, <<"v">> => true};
+summarize_dval(false, _) -> #{<<"k">> => <<"bool">>, <<"v">> => false};
+summarize_dval(V, _) when is_integer(V) -> #{<<"k">> => <<"int">>, <<"v">> => integer_to_binary(V)};
+summarize_dval(V, _) when is_float(V) -> #{<<"k">> => <<"float">>, <<"v">> => V};
+summarize_dval(V, _) when is_binary(V) ->
+    case byte_size(V) > 256 of
+        true -> #{<<"k">> => <<"str">>, <<"v">> => binary:part(V, 0, 256), <<"len">> => byte_size(V), <<"trunc">> => true};
+        false -> #{<<"k">> => <<"str">>, <<"v">> => V}
+    end;
+summarize_dval(V, _) when is_atom(V) ->
+    #{<<"k">> => <<"raw">>, <<"t">> => <<"atom">>, <<"text">> => atom_to_binary(V, utf8)};
+summarize_dval({list_node, Val, _Next} = Node, _) ->
+    Nodes = [summarize_dval(X, 1) || X <- serialize_list(Node, 64)],
+    #{<<"k">> => <<"list">>, <<"val">> => summarize_dval(Val, 1), <<"nodes">> => Nodes};
+summarize_dval({tree_node, Val, _L, _R} = Node, _) ->
+    Nodes = [case X of null -> null; _ -> summarize_dval(X, 1) end || X <- serialize_tree(Node, 64)],
+    #{<<"k">> => <<"tree">>, <<"val">> => summarize_dval(Val, 1), <<"nodes">> => Nodes};
+summarize_dval(V, D) when is_list(V) ->
+    Len = length(V),
+    Items = case D < 3 of
+        true -> [summarize_dval(X, D + 1) || X <- lists:sublist(V, 32)];
+        false -> []
+    end,
+    #{<<"k">> => <<"seq">>, <<"t">> => <<"list">>, <<"len">> => Len, <<"items">> => Items};
+summarize_dval(V, D) when is_map(V) ->
+    Len = maps:size(V),
+    Entries = case D < 3 of
+        true -> [[summarize_dval(K, D + 1), summarize_dval(Val, D + 1)] || {K, Val} <- lists:sublist(maps:to_list(V), 32)];
+        false -> []
+    end,
+    #{<<"k">> => <<"map">>, <<"t">> => <<"map">>, <<"len">> => Len, <<"entries">> => Entries};
+summarize_dval(V, D) when is_tuple(V) ->
+    L = tuple_to_list(V),
+    Items = case D < 3 of
+        true -> [summarize_dval(X, D + 1) || X <- lists:sublist(L, 32)];
+        false -> []
+    end,
+    #{<<"k">> => <<"seq">>, <<"sub">> => <<"tuple">>, <<"t">> => <<"tuple">>, <<"len">> => length(L), <<"items">> => Items};
+summarize_dval(V, _) ->
+    S = iolist_to_binary(io_lib:format("~p", [V])),
+    Text = case byte_size(S) > 160 of
+        true -> <<(binary:part(S, 0, 160))/binary, "...">>;
+        false -> S
+    end,
+    #{<<"k">> => <<"raw">>, <<"text">> => Text}.
 
 summarize(null, _) -> null;
 summarize(nil, _) -> null;

@@ -292,231 +292,28 @@ function setEditing(editing) {
 }
 
 // ============================================================================
-// Variable, TreeNode SVG & ListNode Visual Renderers
+// Variable, TreeNode SVG & ListNode Visual Renderers (shared LcValueView)
 // ============================================================================
 
-function renderTreeSvg(treeArr) {
-  if (!Array.isArray(treeArr) || treeArr.length === 0) {
-    const empty = document.createElement("span");
-    empty.className = "val-null";
-    empty.textContent = "empty tree";
-    return empty;
-  }
-
-  // Reconstruct level-order binary tree nodes (matching LeetCode BFS array format).
-  const nodes = [];
-  const root = { id: 0, val: treeArr[0], left: null, right: null, depth: 0, x: 0 };
-  nodes.push(root);
-  const q = [root];
-  let idx = 1;
-
-  while (q.length > 0 && idx < treeArr.length) {
-    const cur = q.shift();
-    if (cur.val === "<cycle>") continue;
-    if (idx < treeArr.length) {
-      const lv = treeArr[idx++];
-      if (lv !== null && lv !== undefined) {
-        const leftNode = { id: nodes.length, val: lv, left: null, right: null, depth: cur.depth + 1, x: 0 };
-        cur.left = leftNode;
-        nodes.push(leftNode);
-        q.push(leftNode);
-      }
-    }
-    if (idx < treeArr.length) {
-      const rv = treeArr[idx++];
-      if (rv !== null && rv !== undefined) {
-        const rightNode = { id: nodes.length, val: rv, left: null, right: null, depth: cur.depth + 1, x: 0 };
-        cur.right = rightNode;
-        nodes.push(rightNode);
-        q.push(rightNode);
-      }
-    }
-  }
-
-  // In-order x-coordinate assignment for clean non-overlapping layout.
-  let order = 0;
-  let maxDepth = 0;
-  function layout(node) {
-    if (!node) return;
-    maxDepth = Math.max(maxDepth, node.depth);
-    layout(node.left);
-    node.x = order++;
-    layout(node.right);
-  }
-  layout(root);
-
-  const nodeR = 14;
-  const stepX = 36;
-  const stepY = 44;
-  const padX = 24;
-  const padY = 22;
-  const width = Math.max(140, (order - 1) * stepX + padX * 2);
-  const height = maxDepth * stepY + padY * 2;
-
-  const svgNS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("class", "tree-svg");
-  svg.setAttribute("width", String(width));
-  svg.setAttribute("height", String(height));
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-
-  const cx = (n) => padX + n.x * stepX;
-  const cy = (n) => padY + n.depth * stepY;
-
-  // Edges first
-  for (const n of nodes) {
-    for (const child of [n.left, n.right]) {
-      if (!child) continue;
-      const line = document.createElementNS(svgNS, "line");
-      line.setAttribute("class", "tree-edge");
-      line.setAttribute("x1", String(cx(n)));
-      line.setAttribute("y1", String(cy(n)));
-      line.setAttribute("x2", String(cx(child)));
-      line.setAttribute("y2", String(cy(child)));
-      svg.appendChild(line);
-    }
-  }
-
-  // Nodes on top
-  for (const n of nodes) {
-    const circle = document.createElementNS(svgNS, "circle");
-    const isRoot = n.id === 0;
-    const isCycle = n.val === "<cycle>";
-    circle.setAttribute(
-      "class",
-      `tree-node-circle${isRoot ? " root" : ""}${isCycle ? " cycle" : ""}`
-    );
-    circle.setAttribute("cx", String(cx(n)));
-    circle.setAttribute("cy", String(cy(n)));
-    circle.setAttribute("r", String(nodeR));
-    svg.appendChild(circle);
-
-    const text = document.createElementNS(svgNS, "text");
-    text.setAttribute("class", "tree-node-text");
-    text.setAttribute("x", String(cx(n)));
-    text.setAttribute("y", String(cy(n)));
-    text.textContent = isCycle ? "↺" : String(n.val);
-    svg.appendChild(text);
-  }
-
-  return svg;
+const VV = globalThis.LcValueView;
+if (VV && typeof document !== "undefined" && !document.getElementById("lc-dval-styles")) {
+  const st = document.createElement("style");
+  st.id = "lc-dval-styles";
+  st.textContent = VV.STYLES;
+  document.head.appendChild(st);
 }
 
-function renderListDiagram(listArr) {
-  const wrap = document.createElement("div");
-  wrap.className = "list-diagram";
+const renderTreeSvg = (arr) => VV.renderTreeSvg(arr);
+const renderListDiagram = (arr, cycleTo) => VV.renderListDiagram(arr, cycleTo);
+const renderValueElement = (val, opts) => VV.renderValue(val, opts);
 
-  if (!Array.isArray(listArr) || listArr.length === 0) {
-    const nul = document.createElement("span");
-    nul.className = "list-null";
-    nul.textContent = "null";
-    wrap.appendChild(nul);
-    return wrap;
-  }
-
-  listArr.forEach((item, idx) => {
-    if (idx > 0) {
-      const arrow = document.createElement("span");
-      arrow.className = "list-arrow";
-      arrow.textContent = "──▶";
-      wrap.appendChild(arrow);
-    }
-
-    if (item === "<cycle>" || item === "...") {
-      const badge = document.createElement("span");
-      badge.className = "list-null";
-      badge.textContent = item;
-      wrap.appendChild(badge);
-      return;
-    }
-
-    const box = document.createElement("div");
-    box.className = `list-node${idx === 0 ? " head" : ""}`;
-    const valEl = document.createElement("span");
-    valEl.className = "list-node-val";
-    valEl.textContent = String(item);
-    const nextEl = document.createElement("span");
-    nextEl.className = "list-node-next";
-    nextEl.textContent = "•";
-    box.appendChild(valEl);
-    box.appendChild(nextEl);
-    wrap.appendChild(box);
-  });
-
-  const last = listArr[listArr.length - 1];
-  if (last !== "<cycle>" && last !== "...") {
-    const arrow = document.createElement("span");
-    arrow.className = "list-arrow";
-    arrow.textContent = "──▶";
-    const nul = document.createElement("span");
-    nul.className = "list-null";
-    nul.textContent = "null";
-    wrap.appendChild(arrow);
-    wrap.appendChild(nul);
-  }
-
-  return wrap;
-}
-
-function renderValueElement(val) {
-  const container = document.createElement("div");
-
-  if (val === null || val === undefined) {
-    const s = document.createElement("span");
-    s.className = "val-null";
-    s.textContent = "null";
-    container.appendChild(s);
-    return container;
-  }
-
-  if (typeof val === "object" && !Array.isArray(val) && val.$type === "TreeNode") {
-    const meta = document.createElement("span");
-    meta.className = "var-type";
-    meta.textContent = `TreeNode(val=${val.val}) ${JSON.stringify(val.tree || [])}`;
-    container.appendChild(meta);
-
-    const viz = document.createElement("div");
-    viz.className = "viz-box";
-    viz.appendChild(renderTreeSvg(val.tree || [val.val]));
-    container.appendChild(viz);
-    return container;
-  }
-
-  if (typeof val === "object" && !Array.isArray(val) && val.$type === "ListNode") {
-    const meta = document.createElement("span");
-    meta.className = "var-type";
-    meta.textContent = `ListNode(val=${val.val})`;
-    container.appendChild(meta);
-
-    const viz = document.createElement("div");
-    viz.className = "viz-box";
-    viz.appendChild(renderListDiagram(val.list || [val.val]));
-    container.appendChild(viz);
-    return container;
-  }
-
-  const span = document.createElement("span");
-  if (typeof val === "number") {
-    span.className = "val-num";
-    span.textContent = String(val);
-  } else if (typeof val === "boolean") {
-    span.className = "val-bool";
-    span.textContent = String(val);
-  } else if (typeof val === "string") {
-    span.className = "val-str";
-    span.textContent = JSON.stringify(val);
-  } else {
-    span.className = "val-json";
-    span.textContent = JSON.stringify(val);
-  }
-  container.appendChild(span);
-  return container;
-}
+let prevLocalsSnapshot = null;
 
 function renderVariables(locals) {
   ui.varList.innerHTML = "";
   const entries = Object.entries(locals || {});
   if (entries.length === 0) {
+    prevLocalsSnapshot = {};
     ui.varList.innerHTML = `<div class="empty-state">No local variables in current frame.</div>`;
     return;
   }
@@ -524,32 +321,18 @@ function renderVariables(locals) {
   for (const [name, val] of entries) {
     const card = document.createElement("div");
     card.className = "var-card";
-
-    const isRich =
-      val && typeof val === "object" && !Array.isArray(val) &&
-      (val.$type === "TreeNode" || val.$type === "ListNode");
-
-    const row = document.createElement("div");
-    row.className = "var-row";
+    const changed = Boolean(
+      prevLocalsSnapshot &&
+      Object.prototype.hasOwnProperty.call(prevLocalsSnapshot, name) &&
+      !VV.dvalEqual(prevLocalsSnapshot[name], val)
+    );
     const nameEl = document.createElement("span");
     nameEl.className = "var-name";
     nameEl.textContent = name;
-    row.appendChild(nameEl);
-
-    if (!isRich) {
-      const eq = document.createElement("span");
-      eq.className = "var-type";
-      eq.textContent = "=";
-      row.appendChild(eq);
-      row.appendChild(renderValueElement(val));
-      card.appendChild(row);
-    } else {
-      card.appendChild(row);
-      card.appendChild(renderValueElement(val));
-    }
-
+    card.appendChild(VV.renderNode(val, { changed }, nameEl));
     ui.varList.appendChild(card);
   }
+  prevLocalsSnapshot = locals || {};
 }
 
 function appendEvalResult(expr, ev) {
@@ -701,6 +484,7 @@ function handleAdapterEvent(ev) {
     }
 
     case "exited":
+      prevLocalsSnapshot = null;
       state.sessionState = "idle";
       state.activeLine = null;
       if (ev.stdout) {

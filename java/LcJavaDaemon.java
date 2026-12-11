@@ -2272,98 +2272,172 @@ public class LcJavaDaemon {
             return out;
         }
 
+        private static Map<String, Object> dInt(long n) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "int");
+            m.put("v", Long.toString(n));
+            return m;
+        }
+
+        private static Map<String, Object> dFloat(double f) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "float");
+            if (Double.isNaN(f)) m.put("v", "NaN");
+            else if (Double.isInfinite(f)) m.put("v", f > 0 ? "Inf" : "-Inf");
+            else m.put("v", f);
+            return m;
+        }
+
+        private static List<Object> serializeTreeDVal(TreeNode node, int maxNodes) {
+            List<Object> out = new ArrayList<>();
+            List<TreeNode> q = new ArrayList<>();
+            q.add(node);
+            Set<TreeNode> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            int head = 0, count = 0;
+            while (head < q.size() && count < maxNodes) {
+                TreeNode cur = q.get(head++);
+                if (cur == null) {
+                    out.add(null);
+                } else {
+                    if (seen.contains(cur)) {
+                        Map<String, Object> c = new LinkedHashMap<>();
+                        c.put("k", "raw"); c.put("text", "<cycle>");
+                        out.add(c);
+                        continue;
+                    }
+                    seen.add(cur);
+                    out.add(dInt(cur.val));
+                    count++;
+                    q.add(cur.left);
+                    q.add(cur.right);
+                }
+            }
+            while (!out.isEmpty() && out.get(out.size() - 1) == null) out.remove(out.size() - 1);
+            return out;
+        }
+
+        private static Map<String, Object> serializeListDVal(ListNode node, int maxNodes) {
+            List<Object> out = new ArrayList<>();
+            Map<ListNode, Integer> seen = new IdentityHashMap<>();
+            ListNode cur = node;
+            Integer cycleTo = null;
+            while (cur != null && out.size() < maxNodes) {
+                Integer prevIdx = seen.get(cur);
+                if (prevIdx != null) {
+                    cycleTo = prevIdx;
+                    break;
+                }
+                seen.put(cur, out.size());
+                out.add(dInt(cur.val));
+                cur = cur.next;
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "list");
+            m.put("val", dInt(node.val));
+            m.put("nodes", out);
+            if (cycleTo != null) m.put("cycleTo", cycleTo);
+            return m;
+        }
+
         static Object summarize(Object val) {
             return summarize(val, 0, Collections.newSetFromMap(new IdentityHashMap<>()));
         }
 
         private static Object summarize(Object val, int depth, Set<Object> seen) {
-            if (val == null || val instanceof Boolean || val instanceof Number) {
-                return val;
+            if (val == null) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("k", "null");
+                return m;
+            }
+            if (val instanceof Boolean) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("k", "bool"); m.put("v", val);
+                return m;
+            }
+            if (val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte) {
+                return dInt(((Number) val).longValue());
+            }
+            if (val instanceof java.math.BigInteger) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("k", "int"); m.put("v", val.toString()); m.put("t", "BigInteger");
+                return m;
+            }
+            if (val instanceof Float || val instanceof Double) {
+                return dFloat(((Number) val).doubleValue());
             }
             if (val instanceof Character) {
-                return String.valueOf(val);
+                char c = (Character) val;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("k", "char"); m.put("v", String.valueOf(c)); m.put("code", (int) c);
+                return m;
             }
             if (val instanceof String) {
                 String s = (String) val;
-                return s.length() > 256 ? s.substring(0, 256) + "..." : s;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("k", "str");
+                if (s.length() > 256) {
+                    m.put("v", s.substring(0, 256)); m.put("len", s.length()); m.put("trunc", true);
+                } else {
+                    m.put("v", s);
+                }
+                return m;
             }
             if (val instanceof TreeNode) {
                 TreeNode tn = (TreeNode) val;
                 Map<String, Object> m = new LinkedHashMap<>();
-                m.put("$type", "TreeNode");
-                m.put("val", tn.val);
-                m.put("tree", serializeTree(tn, MAX_NODES));
+                m.put("k", "tree");
+                m.put("val", dInt(tn.val));
+                m.put("nodes", serializeTreeDVal(tn, MAX_NODES));
                 return m;
             }
             if (val instanceof ListNode) {
-                ListNode ln = (ListNode) val;
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("$type", "ListNode");
-                m.put("val", ln.val);
-                m.put("list", serializeList(ln, MAX_NODES));
-                return m;
-            }
-            if (depth >= MAX_DEPTH) {
-                String r = safeToString(val);
-                return r.length() > 120 ? r.substring(0, 120) + "..." : r;
+                return serializeListDVal((ListNode) val, MAX_NODES);
             }
             if (seen.contains(val)) {
-                return "<cycle>";
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("k", "raw"); m.put("text", "<cycle>");
+                return m;
             }
 
             if (val.getClass().isArray()) {
-                seen.add(val);
-                try {
-                    int len = Array.getLength(val);
-                    int n = Math.min(len, MAX_ITEMS);
-                    List<Object> items = new ArrayList<>(n + 1);
-                    for (int i = 0; i < n; i++) {
-                        items.add(summarize(Array.get(val, i), depth + 1, seen));
-                    }
-                    if (len > MAX_ITEMS) {
-                        items.add("... (" + (len - MAX_ITEMS) + " more)");
-                    }
-                    return items;
-                } finally {
-                    seen.remove(val);
+                int len = Array.getLength(val);
+                String tName = val.getClass().getComponentType().getSimpleName() + "[]";
+                if (depth >= MAX_DEPTH) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("k", "seq"); m.put("t", tName); m.put("len", len); m.put("items", Collections.emptyList());
+                    return m;
                 }
-            }
-
-            if (val instanceof List<?>) {
                 seen.add(val);
                 try {
-                    List<?> list = (List<?>) val;
-                    int n = Math.min(list.size(), MAX_ITEMS);
-                    List<Object> items = new ArrayList<>(n + 1);
-                    for (int i = 0; i < n; i++) {
-                        items.add(summarize(list.get(i), depth + 1, seen));
-                    }
-                    if (list.size() > MAX_ITEMS) {
-                        items.add("... (" + (list.size() - MAX_ITEMS) + " more)");
-                    }
-                    return items;
+                    int n = Math.min(len, MAX_ITEMS);
+                    List<Object> items = new ArrayList<>(n);
+                    for (int i = 0; i < n; i++) items.add(summarize(Array.get(val, i), depth + 1, seen));
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("k", "seq"); m.put("t", tName); m.put("len", len); m.put("items", items);
+                    return m;
                 } finally {
                     seen.remove(val);
                 }
             }
 
             if (val instanceof Set<?>) {
+                Set<?> set = (Set<?>) val;
+                String tName = val.getClass().getSimpleName();
+                if (depth >= MAX_DEPTH) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("k", "set"); m.put("t", tName); m.put("len", set.size()); m.put("items", Collections.emptyList());
+                    return m;
+                }
                 seen.add(val);
                 try {
-                    Set<?> set = (Set<?>) val;
                     List<Object> items = new ArrayList<>();
                     int i = 0;
                     for (Object x : set) {
-                        if (i >= MAX_ITEMS) {
-                            items.add("... (" + (set.size() - MAX_ITEMS) + " more)");
-                            break;
-                        }
+                        if (i++ >= MAX_ITEMS) break;
                         items.add(summarize(x, depth + 1, seen));
-                        i++;
                     }
                     Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("$type", "set");
-                    m.put("items", items);
+                    m.put("k", "set"); m.put("t", tName); m.put("len", set.size()); m.put("items", items);
                     return m;
                 } finally {
                     seen.remove(val);
@@ -2371,47 +2445,98 @@ public class LcJavaDaemon {
             }
 
             if (val instanceof Map<?, ?>) {
+                Map<?, ?> map = (Map<?, ?>) val;
+                String tName = val.getClass().getSimpleName();
+                if (depth >= MAX_DEPTH) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("k", "map"); m.put("t", tName); m.put("len", map.size()); m.put("entries", Collections.emptyList());
+                    return m;
+                }
                 seen.add(val);
                 try {
-                    Map<?, ?> map = (Map<?, ?>) val;
-                    Map<String, Object> out = new LinkedHashMap<>();
+                    List<Object> entries = new ArrayList<>();
                     int i = 0;
                     for (Map.Entry<?, ?> e : map.entrySet()) {
-                        if (i >= MAX_ITEMS) {
-                            out.put("...", "(" + (map.size() - MAX_ITEMS) + " more)");
-                            break;
-                        }
-                        out.put(String.valueOf(e.getKey()), summarize(e.getValue(), depth + 1, seen));
-                        i++;
+                        if (i++ >= MAX_ITEMS) break;
+                        entries.add(Arrays.asList(
+                            summarize(e.getKey(), depth + 1, seen),
+                            summarize(e.getValue(), depth + 1, seen)
+                        ));
                     }
-                    return out;
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("k", "map"); m.put("t", tName); m.put("len", map.size()); m.put("entries", entries);
+                    return m;
                 } finally {
                     seen.remove(val);
                 }
             }
 
             if (val instanceof Collection<?>) {
+                Collection<?> col = (Collection<?>) val;
+                String tName = val.getClass().getSimpleName();
+                String sub = null;
+                if (val instanceof PriorityQueue<?>) sub = "heap";
+                else if (val instanceof Deque<?>) sub = "deque";
+                else if (val instanceof Stack<?>) sub = "stack";
+                else if (val instanceof Queue<?>) sub = "queue";
+                if (depth >= MAX_DEPTH) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("k", "seq"); if (sub != null) m.put("sub", sub); m.put("t", tName); m.put("len", col.size()); m.put("items", Collections.emptyList());
+                    return m;
+                }
                 seen.add(val);
                 try {
-                    Collection<?> col = (Collection<?>) val;
                     List<Object> items = new ArrayList<>();
                     int i = 0;
                     for (Object x : col) {
-                        if (i >= MAX_ITEMS) {
-                            items.add("... (" + (col.size() - MAX_ITEMS) + " more)");
-                            break;
-                        }
+                        if (i++ >= MAX_ITEMS) break;
                         items.add(summarize(x, depth + 1, seen));
-                        i++;
                     }
-                    return items;
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("k", "seq"); if (sub != null) m.put("sub", sub); m.put("t", tName); m.put("len", col.size()); m.put("items", items);
+                    return m;
+                } finally {
+                    seen.remove(val);
+                }
+            }
+
+            // Custom user classes: reflect non-static fields into DVal struct
+            Class<?> cls = val.getClass();
+            String clsName = cls.getSimpleName();
+            if (clsName.isEmpty()) clsName = cls.getName();
+            String pkg = cls.getPackage() != null ? cls.getPackage().getName() : "";
+            if (!pkg.startsWith("java.") && !pkg.startsWith("jdk.") && !pkg.startsWith("sun.")) {
+                if (depth >= MAX_DEPTH) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("k", "struct"); m.put("t", clsName); m.put("fields", Collections.emptyList());
+                    return m;
+                }
+                seen.add(val);
+                try {
+                    List<Object> fields = new ArrayList<>();
+                    for (Field f : cls.getDeclaredFields()) {
+                        if (Modifier.isStatic(f.getModifiers()) || f.isSynthetic()) continue;
+                        if (fields.size() >= MAX_ITEMS) break;
+                        try {
+                            f.setAccessible(true);
+                            fields.add(Arrays.asList(f.getName(), summarize(f.get(val), depth + 1, seen)));
+                        } catch (Throwable ignored) {}
+                    }
+                    if (!fields.isEmpty()) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("k", "struct"); m.put("t", clsName); m.put("fields", fields);
+                        return m;
+                    }
                 } finally {
                     seen.remove(val);
                 }
             }
 
             String r = safeToString(val);
-            return r.length() > 160 ? r.substring(0, 160) + "..." : r;
+            if (r.length() > 160) r = r.substring(0, 160) + "...";
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "raw"); m.put("t", clsName); m.put("text", r);
+            return m;
         }
 
         private static String safeToString(Object val) {

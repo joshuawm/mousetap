@@ -159,8 +159,8 @@ test("invertTree stepping: BP on line 5, stepOver, locals summary", async () => 
     assert.equal(stop1.event, "stopped");
     assert.equal(stop1.line, 5);
     assert.equal(stop1.function, "invertTree");
-    assert.equal(stop1.locals.root.$type, "TreeNode");
-    assert.deepEqual(stop1.locals.root.tree, [4, 2, 7, 1, 3, 6, 9]);
+    assert.equal(stop1.locals.root.k, "tree");
+    assert.deepEqual(stop1.locals.root.nodes.map((n) => n?.v), ["4", "2", "7", "1", "3", "6", "9"]);
     // Clear the breakpoint so stepOver is not re-triggered by the recursive
     // calls on line 5.
     d.send({ cmd: "setBreakpoints", breakpoints: [] });
@@ -685,7 +685,7 @@ func need(target, num int) int {
     d.send({ cmd: "eval", expr: "target - num" });
     const evalEv = await d.events.next();
     assert.equal(evalEv.event, "evalResult");
-    assert.equal(evalEv.result, 7);
+    assert.deepEqual(evalEv.result, { k: "int", v: "7" });
     d.send({ cmd: "stepOut" });
     const out = await d.events.next();
     assert.equal(out.event, "stopped");

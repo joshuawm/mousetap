@@ -184,6 +184,96 @@ public class LcKotlinDaemon {
         return d.length() > 65536 ? d.substring(0, 65536) : d;
     }
 
+    public static Object summarizeDVal(Object val, int d) {
+        if (val == null) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "null");
+            return m;
+        }
+        if (val instanceof Boolean) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "bool"); m.put("v", val);
+            return m;
+        }
+        if (val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "int"); m.put("v", Long.toString(((Number) val).longValue()));
+            return m;
+        }
+        if (val instanceof Float || val instanceof Double) {
+            double f = ((Number) val).doubleValue();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "float");
+            m.put("v", Double.isNaN(f) ? "NaN" : Double.isInfinite(f) ? (f > 0 ? "Inf" : "-Inf") : f);
+            return m;
+        }
+        if (val instanceof Character) {
+            char c = (Character) val;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "char"); m.put("v", String.valueOf(c)); m.put("code", (int) c);
+            return m;
+        }
+        if (val instanceof String) {
+            String s = (String) val;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "str");
+            if (s.length() > 256) { m.put("v", s.substring(0, 256)); m.put("len", s.length()); m.put("trunc", true); }
+            else m.put("v", s);
+            return m;
+        }
+        if (val instanceof Map) {
+            Map<?, ?> mp = (Map<?, ?>) val;
+            List<Object> entries = new ArrayList<>();
+            if (d < 3) {
+                int n = 0;
+                for (Map.Entry<?, ?> e : mp.entrySet()) {
+                    if (n++ >= 32) break;
+                    entries.add(Arrays.asList(summarizeDVal(e.getKey(), d + 1), summarizeDVal(e.getValue(), d + 1)));
+                }
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "map"); m.put("t", val.getClass().getSimpleName()); m.put("len", mp.size()); m.put("entries", entries);
+            return m;
+        }
+        if (val instanceof Set) {
+            Set<?> st = (Set<?>) val;
+            List<Object> items = new ArrayList<>();
+            if (d < 3) {
+                int n = 0;
+                for (Object item : st) { if (n++ >= 32) break; items.add(summarizeDVal(item, d + 1)); }
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "set"); m.put("t", val.getClass().getSimpleName()); m.put("len", st.size()); m.put("items", items);
+            return m;
+        }
+        if (val instanceof Collection) {
+            Collection<?> col = (Collection<?>) val;
+            List<Object> items = new ArrayList<>();
+            if (d < 3) {
+                int n = 0;
+                for (Object item : col) { if (n++ >= 32) break; items.add(summarizeDVal(item, d + 1)); }
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "seq"); m.put("t", val.getClass().getSimpleName()); m.put("len", col.size()); m.put("items", items);
+            return m;
+        }
+        if (val.getClass().isArray()) {
+            int len = Array.getLength(val);
+            List<Object> items = new ArrayList<>();
+            if (d < 3) {
+                for (int i = 0; i < Math.min(len, 32); i++) items.add(summarizeDVal(Array.get(val, i), d + 1));
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "seq"); m.put("t", val.getClass().getComponentType().getSimpleName() + "[]"); m.put("len", len); m.put("items", items);
+            return m;
+        }
+        String s = String.valueOf(val);
+        if (s.length() > 160) s = s.substring(0, 160) + "...";
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("k", "raw"); m.put("t", val.getClass().getSimpleName()); m.put("text", s);
+        return m;
+    }
+
     public static Object summarize(Object val, int d) {
         if (val == null || val instanceof Boolean || val instanceof Number) return val;
         if (val instanceof Character) return String.valueOf(val);
@@ -238,7 +328,7 @@ public class LcKotlinDaemon {
             String k = String.valueOf(kv[i]);
             Object v = kv[i + 1];
             locals.put(k, v);
-            summ.put(k, summarize(v, 0));
+            summ.put(k, summarizeDVal(v, 0));
         }
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("event", "stopped");
@@ -270,7 +360,7 @@ public class LcKotlinDaemon {
                         String expr = String.valueOf(cmsg.get("expr")).trim();
                         Map<String, Object> res = new LinkedHashMap<>();
                         res.put("event", "evalResult");
-                        if (locals.containsKey(expr)) res.put("value", summarize(locals.get(expr), 0));
+                        if (locals.containsKey(expr)) res.put("value", summarizeDVal(locals.get(expr), 0));
                         else res.put("error", "Identifier not in scope: " + expr);
                         emit(res);
                         break;

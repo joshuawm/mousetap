@@ -44,6 +44,7 @@
       ],
       "js": [
         "content.js",
+        "value_view.js",
         "native_ui.js"
       ],
       "run_at": "document_idle"

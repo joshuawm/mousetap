@@ -236,7 +236,7 @@ const rv = (r) => r.returnValue;
   });
   assertOk("breakpoint inside callback hit", stops.length >= 4, `stops=${JSON.stringify(stops.map((x) => ({ l: x.line, f: x.fn })))}`);
   assertOk("callback frames have the callback param", stops.slice(1).every((x) => "x" in x.locals), JSON.stringify(stops.map((x) => Object.keys(x.locals || {}))));
-  assertOk("eval inside callback", evalResult && !evalResult.error && evalResult.result === 11,
+  assertOk("eval inside callback", evalResult && !evalResult.error && evalResult.result?.k === "int" && evalResult.result?.v === "11",
     JSON.stringify(evalResult));
   assertEq("callback result after step", r.returnValue, [10, 20, 30]);
 }
@@ -1276,7 +1276,7 @@ var f = function() { const it = g(); return [it.next().value, it.next().value]; 
       });
       s.run();
     });
-    assertOk("eval at breakpoint", r.evals.length > 0 && r.evals.every((e) => !e.error) && r.evals.some((e) => typeof e.result === "number"),
+    assertOk("eval at breakpoint", r.evals.length > 0 && r.evals.every((e) => !e.error) && r.evals.some((e) => e.result?.k === "int" || e.result?.k === "float"),
       JSON.stringify(r.evals));
   }
 }

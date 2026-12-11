@@ -260,7 +260,7 @@
       (define ksym (car kv))
       (define kstr (symbol->string ksym))
       (unless (string-prefix? kstr "_")
-        (hash-set! locals-ht kstr (summarize (cdr kv) 0 (hasheq)))))
+        (hash-set! locals-ht kstr (summarize-dval (cdr kv) 0 (hasheq)))))
 
     (emit (hasheq 'event "stopped"
                   'line line
@@ -322,7 +322,7 @@
         (define vals (map cdr locals-alist))
         (define fn (eval `(lambda ,vars ,expr-datum) dbg-user-ns))
         (define res (apply fn vals))
-        (hasheq 'event "evalResult" 'result (summarize res 0 (hasheq))))))
+        (hasheq 'event "evalResult" 'result (summarize-dval res 0 (hasheq))))))
 
 ;;; --- Generic Struct Inspection & Value Summarization ---
 
@@ -387,6 +387,80 @@
                  [else
                   (loop rest-q (+ cnt 1) (cons (summarize cur 1 seen) acc))])])))
         (reverse (dropf (reverse raw) (lambda (x) (eq? x 'null)))))))
+
+(define (summarize-dval v depth seen)
+  (cond
+    [(or (eq? v 'null) (void? v)) (hasheq 'k "null")]
+    [(boolean? v) (hasheq 'k "bool" 'v v)]
+    [(exact-integer? v) (hasheq 'k "int" 'v (number->string v))]
+    [(real? v)
+     (define f (exact->inexact v))
+     (cond
+       [(nan? f) (hasheq 'k "float" 'v "NaN")]
+       [(infinite? f) (hasheq 'k "float" 'v (if (> f 0) "Inf" "-Inf"))]
+       [else (hasheq 'k "float" 'v f)])]
+    [(char? v) (hasheq 'k "char" 'v (string v) 'code (char->integer v))]
+    [(string? v)
+     (if (> (string-length v) 256)
+         (hasheq 'k "str" 'v (substring v 0 256) 'len (string-length v) 'trunc #t)
+         (hasheq 'k "str" 'v v))]
+    [(symbol? v) (hasheq 'k "raw" 't "symbol" 'text (format "'~a" v))]
+    [(list-node-obj? v)
+     (define fs (struct-fields v))
+     (define nodes (map (lambda (x) (summarize-dval x 1 seen)) (serialize-list v 64)))
+     (hasheq 'k "list" 'val (summarize-dval (first fs) (+ depth 1) seen) 'nodes nodes)]
+    [(tree-node-obj? v)
+     (define fs (struct-fields v))
+     (define nodes (map (lambda (x) (if (eq? x 'null) 'null (summarize-dval x 1 seen))) (serialize-tree v 64)))
+     (hasheq 'k "tree" 'val (summarize-dval (first fs) (+ depth 1) seen) 'nodes nodes)]
+    [(hash-has-key? seen v) (hasheq 'k "raw" 'text "<cycle>")]
+    [(list? v)
+     (define len (length v))
+     (define items
+       (if (< depth 3)
+           (let ([seen1 (hash-set seen v #t)])
+             (map (lambda (x) (summarize-dval x (+ depth 1) seen1)) (if (> len 32) (take v 32) v)))
+           '()))
+     (hasheq 'k "seq" 't "list" 'len len 'items items)]
+    [(pair? v)
+     (hasheq 'k "seq" 'sub "tuple" 't "pair" 'len 2
+             'items (if (< depth 3)
+                        (list (summarize-dval (car v) (+ depth 1) seen)
+                              (summarize-dval (cdr v) (+ depth 1) seen))
+                        '()))]
+    [(vector? v)
+     (define lst (vector->list v))
+     (define len (length lst))
+     (define items
+       (if (< depth 3)
+           (let ([seen1 (hash-set seen v #t)])
+             (map (lambda (x) (summarize-dval x (+ depth 1) seen1)) (if (> len 32) (take lst 32) lst)))
+           '()))
+     (hasheq 'k "seq" 't "vector" 'len len 'items items)]
+    [(hash? v)
+     (define len (hash-count v))
+     (define entries
+       (if (< depth 3)
+           (let ([seen1 (hash-set seen v #t)] [acc '()] [n 0])
+             (for ([(k val) (in-hash v)] #:break (>= n 32))
+               (set! acc (cons (list (summarize-dval k (+ depth 1) seen1)
+                                     (summarize-dval val (+ depth 1) seen1)) acc))
+               (set! n (+ n 1)))
+             (reverse acc))
+           '()))
+     (hasheq 'k "map" 't "hash" 'len len 'entries entries)]
+    [(set? v)
+     (define lst (set->list v))
+     (define len (length lst))
+     (define items
+       (if (< depth 3)
+           (let ([seen1 (hash-set seen v #t)])
+             (map (lambda (x) (summarize-dval x (+ depth 1) seen1)) (if (> len 32) (take lst 32) lst)))
+           '()))
+     (hasheq 'k "set" 't "set" 'len len 'items items)]
+    [else
+     (define s (format "~s" v))
+     (hasheq 'k "raw" 'text (if (> (string-length s) 160) (string-append (substring s 0 160) "...") s))]))
 
 (define (summarize v depth seen)
   (cond

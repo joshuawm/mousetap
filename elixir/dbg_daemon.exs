@@ -284,7 +284,7 @@ defmodule LcDbg do
   defp eval_expr(expr, bindings) do
     try do
       {val, _} = Code.eval_string(expr, bindings, file: "eval.exs")
-      %{"event" => "evalResult", "result" => summarize(val, 0)}
+      %{"event" => "evalResult", "result" => summarize_dval(val, 0)}
     rescue
       e ->
         %{"event" => "evalResult", "result" => nil, "error" => Exception.message(e)}
@@ -300,7 +300,7 @@ defmodule LcDbg do
       if String.starts_with?(ks, "_") do
         acc
       else
-        Map.put(acc, ks, summarize(v, 0))
+        Map.put(acc, ks, summarize_dval(v, 0))
       end
     end)
   end
@@ -314,6 +314,62 @@ defmodule LcDbg do
       delta = binary_part(out_buf, cursor, len - cursor)
       if byte_size(delta) > 65536, do: binary_part(delta, 0, 65536), else: delta
     end
+  end
+
+  def summarize_dval(nil, _), do: %{"k" => "null", "t" => "nil"}
+  def summarize_dval(b, _) when is_boolean(b), do: %{"k" => "bool", "v" => b}
+  def summarize_dval(i, _) when is_integer(i), do: %{"k" => "int", "v" => Integer.to_string(i)}
+  def summarize_dval(f, _) when is_float(f), do: %{"k" => "float", "v" => f}
+  def summarize_dval(s, _) when is_binary(s) do
+    if String.length(s) > 256 do
+      %{"k" => "str", "v" => String.slice(s, 0, 256), "len" => String.length(s), "trunc" => true}
+    else
+      %{"k" => "str", "v" => s}
+    end
+  end
+  def summarize_dval(a, _) when is_atom(a), do: %{"k" => "raw", "t" => "atom", "text" => ":" <> Atom.to_string(a)}
+  def summarize_dval(%{__struct__: ListNode} = head, _) do
+    nodes = serialize_list(head, 64) |> Enum.map(&summarize_dval(&1, 1))
+    %{"k" => "list", "val" => summarize_dval(head.val, 1), "nodes" => nodes}
+  end
+  def summarize_dval(%{__struct__: TreeNode} = root, _) do
+    nodes = serialize_tree(root, 64) |> Enum.map(fn nil -> nil; x -> summarize_dval(x, 1) end)
+    %{"k" => "tree", "val" => summarize_dval(root.val, 1), "nodes" => nodes}
+  end
+  def summarize_dval(l, d) when is_list(l) do
+    items = if d < 3, do: Enum.take(l, 32) |> Enum.map(&summarize_dval(&1, d + 1)), else: []
+    %{"k" => "seq", "t" => "List", "len" => length(l), "items" => items}
+  end
+  def summarize_dval(%MapSet{} = set, d) do
+    lst = MapSet.to_list(set)
+    items = if d < 3, do: Enum.take(lst, 32) |> Enum.map(&summarize_dval(&1, d + 1)), else: []
+    %{"k" => "set", "t" => "MapSet", "len" => MapSet.size(set), "items" => items}
+  end
+  def summarize_dval(%{__struct__: mod} = st, d) do
+    fields = if d < 3 do
+      Map.from_struct(st) |> Enum.take(32) |> Enum.map(fn {k, v} -> [Atom.to_string(k), summarize_dval(v, d + 1)] end)
+    else
+      []
+    end
+    %{"k" => "struct", "t" => inspect(mod), "fields" => fields}
+  end
+  def summarize_dval(m, d) when is_map(m) do
+    entries = if d < 3 do
+      Enum.take(m, 32) |> Enum.map(fn {k, v} -> [summarize_dval(k, d + 1), summarize_dval(v, d + 1)] end)
+    else
+      []
+    end
+    %{"k" => "map", "t" => "Map", "len" => map_size(m), "entries" => entries}
+  end
+  def summarize_dval(t, d) when is_tuple(t) do
+    lst = Tuple.to_list(t)
+    items = if d < 3, do: Enum.take(lst, 32) |> Enum.map(&summarize_dval(&1, d + 1)), else: []
+    %{"k" => "seq", "sub" => "tuple", "t" => "Tuple", "len" => length(lst), "items" => items}
+  end
+  def summarize_dval(other, _) do
+    s = inspect(other)
+    text = if String.length(s) > 160, do: String.slice(s, 0, 160) <> "...", else: s
+    %{"k" => "raw", "text" => text}
   end
 
   def summarize(nil, _), do: nil

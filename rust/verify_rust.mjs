@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import { compileWasiModule, createKernel, openDisk, serveWasiPrograms, nodeFs } from "/data/unkernel/js/node.ts";
 
+import { validateDVal, validateLocals } from "../extension/dval.js";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 class JsonLineClient {
@@ -310,16 +312,19 @@ async function main() {
 		assert.equal(tsStop1.event, "stopped", JSON.stringify(tsStop1).slice(0, 400));
 		assert.equal(tsStop1.line, 9);
 		assert.equal(tsStop1.function, "two_sum");
-		assert.deepEqual(tsStop1.locals.nums, [2, 7, 11, 15]);
-		assert.deepEqual(tsStop1.locals.map, {});
-		assert.equal(tsStop1.locals.i, 0);
-		assert.equal(tsStop1.locals.target, 9);
+		assert.deepEqual(validateLocals(tsStop1.locals), []);
+		assert.deepEqual(tsStop1.locals.nums.items.map((x) => x.v), ["2", "7", "11", "15"]);
+		assert.equal(tsStop1.locals.map.k, "map");
+		assert.equal(tsStop1.locals.map.len, 0);
+		assert.equal(tsStop1.locals.i.v, "0");
+		assert.equal(tsStop1.locals.target.v, "9");
 
 		await client.send({ cmd: "eval", expr: "target - num" });
 		const tsEval = await client.recv();
 		console.log("  eval 'target - num':", JSON.stringify(tsEval));
 		assert.equal(tsEval.event, "evalResult");
-		assert.equal(tsEval.result, 7);
+		assert.deepEqual(validateDVal(tsEval.result), []);
+		assert.equal(tsEval.result.v, "7");
 
 		const tStep = performance.now();
 		await client.send({ cmd: "stepOver" });
@@ -333,9 +338,9 @@ async function main() {
 		// At the `for` head (line 4, rustc 1.83 line table) the loop variable
 		// may not be in scope yet; the advanced `map` proves the iteration.
 		if (tsStep.locals.i !== undefined) {
-			assert.equal(tsStep.locals.i, 1);
+			assert.equal(tsStep.locals.i.v, "1");
 		}
-		assert.deepEqual(tsStep.locals.map, { "2": 0 });
+		assert.deepEqual(tsStep.locals.map.entries, [[{ k: "int", v: "2" }, { k: "int", v: "0" }]]);
 
 		// i=1 finds the answer and returns: run to exit.
 		await client.send({ cmd: "continue" });
@@ -366,18 +371,18 @@ async function main() {
 		// the user function counts; the root shape below is the real check.
 		assert.ok(invStop1.line >= 4 && invStop1.line <= 9, `stop line ${invStop1.line}`);
 		assert.equal(invStop1.function, "invert_tree");
-		assert.deepEqual(invStop1.locals.root, {
-			$type: "TreeNode",
-			val: 4,
-			tree: [4, 2, 7, 1, 3, 6, 9],
-		});
+		assert.deepEqual(validateLocals(invStop1.locals), []);
+		assert.equal(invStop1.locals.root.k, "tree");
+		assert.equal(invStop1.locals.root.val.v, "4");
+		assert.deepEqual(invStop1.locals.root.nodes.map((x) => x?.v), ["4", "2", "7", "1", "3", "6", "9"]);
 
 		await client.send({ cmd: "eval", expr: "rc" });
 		const invEval = await client.recv();
 		console.log("  eval 'rc':", JSON.stringify(invEval).slice(0, 200));
 		assert.equal(invEval.event, "evalResult");
-		assert.equal(invEval.result?.$type, "TreeNode");
-		assert.equal(invEval.result.val, 4);
+		assert.deepEqual(validateDVal(invEval.result), []);
+		assert.equal(invEval.result?.k, "tree");
+		assert.equal(invEval.result.val.v, "4");
 
 		// Continue through the recursion to the exit.
 		let invExit;
@@ -411,7 +416,10 @@ async function main() {
 		assert.equal(revStop.event, "stopped");
 		assert.ok(revStop.line >= 3 && revStop.line <= 7, `stop line ${revStop.line}`);
 		assert.equal(revStop.function, "reverse_list");
-		assert.deepEqual(revStop.locals.head, { $type: "ListNode", val: 1, list: [1, 2, 3, 4, 5] });
+		assert.deepEqual(validateLocals(revStop.locals), []);
+		assert.equal(revStop.locals.head.k, "list");
+		assert.equal(revStop.locals.head.val.v, "1");
+		assert.deepEqual(revStop.locals.head.nodes.map((x) => x.v), ["1", "2", "3", "4", "5"]);
 		let revExit;
 		for (let guard = 0; guard < 40; guard++) {
 			await client.send({ cmd: "continue" });

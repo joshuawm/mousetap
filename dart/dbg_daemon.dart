@@ -199,17 +199,25 @@ Future<VmServiceClient> getVmServiceClient() async {
   return client;
 }
 
-Future<dynamic> summarizeVmValue(VmServiceClient client, String isolateId, Map<String, dynamic>? val, [int depth = 0]) async {
-  if (val == null) return null;
+Future<Map<String, dynamic>> summarizeVmValue(VmServiceClient client, String isolateId, Map<String, dynamic>? val, [int depth = 0]) async {
+  if (val == null) return {'k': 'null'};
   final kind = val['kind'] as String?;
   final vs = val['valueAsString'] as String?;
+  final cls = (val['class'] as Map?)?['name'] as String?;
   switch (kind) {
-    case 'Null': return null;
-    case 'Bool': return vs == 'true';
-    case 'Int': return int.tryParse(vs ?? '') ?? vs;
-    case 'Double': return double.tryParse(vs ?? '') ?? vs;
-    case 'String': return vs ?? '';
+    case 'Null': return {'k': 'null'};
+    case 'Bool': return {'k': 'bool', 'v': vs == 'true'};
+    case 'Int': return {'k': 'int', 'v': vs ?? '0'};
+    case 'Double':
+      if (vs == 'NaN') return {'k': 'float', 'v': 'NaN'};
+      if (vs == 'Infinity') return {'k': 'float', 'v': 'Inf'};
+      if (vs == '-Infinity') return {'k': 'float', 'v': '-Inf'};
+      return {'k': 'float', 'v': double.tryParse(vs ?? '') ?? 0.0};
+    case 'String':
+      final s = vs ?? '';
+      return s.length > 256 ? {'k': 'str', 'v': s.substring(0, 256), 'len': s.length, 'trunc': true} : {'k': 'str', 'v': s};
     case 'List':
+      final totalLen = (val['length'] as num?)?.toInt() ?? 0;
       if (depth < 3 && val['id'] is String) {
         try {
           final obj = await client.call('getObject', {
@@ -224,12 +232,12 @@ Future<dynamic> summarizeVmValue(VmServiceClient client, String isolateId, Map<S
             out.add(await summarizeVmValue(client, isolateId, (e as Map?)?.cast<String, dynamic>(), depth + 1));
           }
           final len = (obj['length'] as num?)?.toInt() ?? out.length;
-          if (len > 32) out.add('...');
-          return out;
+          return {'k': 'seq', 't': cls ?? 'List', 'len': len, 'items': out};
         } catch (_) {}
       }
-      return '<List length=${val['length'] ?? '?'}>';
+      return {'k': 'seq', 't': cls ?? 'List', 'len': totalLen, 'items': []};
     case 'Map':
+      final totalLen = (val['length'] as num?)?.toInt() ?? 0;
       if (depth < 3 && val['id'] is String) {
         try {
           final obj = await client.call('getObject', {
@@ -239,23 +247,58 @@ Future<dynamic> summarizeVmValue(VmServiceClient client, String isolateId, Map<S
             'count': 32,
           });
           final assoc = (obj['associations'] as List?) ?? [];
-          final out = <String, dynamic>{};
+          final entries = <dynamic>[];
           for (final pair in assoc) {
             final pm = (pair as Map).cast<String, dynamic>();
             final k = await summarizeVmValue(client, isolateId, (pm['key'] as Map?)?.cast<String, dynamic>(), depth + 1);
             final v = await summarizeVmValue(client, isolateId, (pm['value'] as Map?)?.cast<String, dynamic>(), depth + 1);
-            out[k.toString()] = v;
+            entries.add([k, v]);
           }
-          return out;
+          final len = (obj['length'] as num?)?.toInt() ?? entries.length;
+          return {'k': 'map', 't': cls ?? 'Map', 'len': len, 'entries': entries};
         } catch (_) {}
       }
-      return '<Map length=${val['length'] ?? '?'}>';
+      return {'k': 'map', 't': cls ?? 'Map', 'len': totalLen, 'entries': []};
+    case 'Set':
+      final totalLen = (val['length'] as num?)?.toInt() ?? 0;
+      if (depth < 3 && val['id'] is String) {
+        try {
+          final obj = await client.call('getObject', {
+            'isolateId': isolateId,
+            'objectId': val['id'],
+            'offset': 0,
+            'count': 32,
+          });
+          final elems = (obj['elements'] as List?) ?? [];
+          final out = <dynamic>[];
+          for (final e in elems) {
+            out.add(await summarizeVmValue(client, isolateId, (e as Map?)?.cast<String, dynamic>(), depth + 1));
+          }
+          final len = (obj['length'] as num?)?.toInt() ?? out.length;
+          return {'k': 'set', 't': cls ?? 'Set', 'len': len, 'items': out};
+        } catch (_) {}
+      }
+      return {'k': 'set', 't': cls ?? 'Set', 'len': totalLen, 'items': []};
     default:
-      final cls = (val['class'] as Map?)?['name'] as String?;
-      if (vs != null) return vs;
+      if (depth < 3 && val['id'] is String && kind == 'PlainInstance') {
+        try {
+          final obj = await client.call('getObject', {'isolateId': isolateId, 'objectId': val['id']});
+          final rawFields = (obj['fields'] as List?) ?? [];
+          final fields = <dynamic>[];
+          for (final f in rawFields) {
+            if (fields.length >= 32) break;
+            final fm = (f as Map).cast<String, dynamic>();
+            final fname = ((fm['decl'] as Map?)?['name'] as String?) ?? '?';
+            final fval = await summarizeVmValue(client, isolateId, (fm['value'] as Map?)?.cast<String, dynamic>(), depth + 1);
+            fields.add([fname, fval]);
+          }
+          if (fields.isNotEmpty) return {'k': 'struct', 't': cls ?? 'Object', 'fields': fields};
+        } catch (_) {}
+      }
+      if (vs != null) return {'k': 'raw', 't': cls ?? kind ?? 'Object', 'text': vs};
       final len = val['length'];
-      if (len != null) return '<${cls ?? kind} length=$len>';
-      return '<${cls ?? kind ?? 'Object'}>';
+      if (len != null) return {'k': 'raw', 't': cls ?? kind ?? 'Object', 'text': '<${cls ?? kind} length=$len>'};
+      return {'k': 'raw', 't': cls ?? kind ?? 'Object', 'text': '<${cls ?? kind ?? 'Object'}>'};
   }
 }
 

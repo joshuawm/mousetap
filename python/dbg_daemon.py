@@ -8,9 +8,11 @@ Events:   ready, stopped, evalResult, exited, error.
 """
 
 import bdb
+import collections
 import io
 import json
 import linecache
+import math
 import sys
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
@@ -41,7 +43,7 @@ class _TimeLimitExceeded(Exception):
     """Internal: raised inside traced user code when a run limit trips."""
 
 
-def _serialize_tree_summary(node: Any, max_nodes: int = 64) -> List[Any]:
+def _serialize_tree_summary(node: Any, tree_cls: Any = None, list_cls: Any = None, max_nodes: int = 64) -> List[Any]:
     out: List[Any] = []
     q = [node]
     seen = set()
@@ -54,10 +56,10 @@ def _serialize_tree_summary(node: Any, max_nodes: int = 64) -> List[Any]:
             out.append(None)
         else:
             if id(cur) in seen:
-                out.append("<cycle>")
+                out.append({"k": "raw", "text": "<cycle>"})
                 continue
             seen.add(id(cur))
-            out.append(cur.val)
+            out.append(summarize_value(cur.val, tree_cls, list_cls))
             count += 1
             q.append(cur.left)
             q.append(cur.right)
@@ -66,20 +68,20 @@ def _serialize_tree_summary(node: Any, max_nodes: int = 64) -> List[Any]:
     return out
 
 
-def _serialize_list_summary(node: Any, max_nodes: int = 64) -> List[Any]:
+def _serialize_list_summary(node: Any, tree_cls: Any = None, list_cls: Any = None, max_nodes: int = 64) -> Tuple[List[Any], Optional[int]]:
     out: List[Any] = []
-    seen = set()
+    seen: Dict[int, int] = {}
     cur = node
+    cycle_to: Optional[int] = None
     while cur is not None and len(out) < max_nodes:
-        if id(cur) in seen:
-            out.append("<cycle>")
+        oid = id(cur)
+        if oid in seen:
+            cycle_to = seen[oid]
             break
-        seen.add(id(cur))
-        out.append(cur.val)
+        seen[oid] = len(out)
+        out.append(summarize_value(cur.val, tree_cls, list_cls))
         cur = cur.next
-    if cur is not None and len(out) >= max_nodes:
-        out.append("...")
-    return out
+    return out, cycle_to
 
 
 def summarize_value(
@@ -90,79 +92,154 @@ def summarize_value(
     max_depth: int = 3,
     max_items: int = 32,
     seen: Optional[set] = None,
-) -> Any:
-    """Safely convert any Python value into a JSON-serializable summary."""
-    if val is None or isinstance(val, (bool, int, float, str)):
-        if isinstance(val, str) and len(val) > 256:
-            return val[:256] + "..."
-        return val
+) -> Dict[str, Any]:
+    """Convert any Python value into a canonical DVal object."""
+    if val is None:
+        return {"k": "null", "t": "None"}
+    if isinstance(val, bool):
+        return {"k": "bool", "v": val}
+    if isinstance(val, int):
+        return {"k": "int", "v": str(val)}
+    if isinstance(val, float):
+        if math.isnan(val):
+            return {"k": "float", "v": "NaN"}
+        if math.isinf(val):
+            return {"k": "float", "v": "Inf" if val > 0 else "-Inf"}
+        return {"k": "float", "v": val}
+    if isinstance(val, str):
+        if len(val) > 256:
+            return {"k": "str", "v": val[:256], "len": len(val), "trunc": True}
+        return {"k": "str", "v": val}
+    if isinstance(val, (bytes, bytearray)):
+        return {"k": "bytes", "v": bytes(val[:32]).hex(), "len": len(val), "t": type(val).__name__}
 
     if tree_cls is not None and isinstance(val, tree_cls):
         return {
-            "$type": "TreeNode",
-            "val": val.val,
-            "tree": _serialize_tree_summary(val),
+            "k": "tree",
+            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen),
+            "nodes": _serialize_tree_summary(val, tree_cls, list_cls),
         }
 
     if list_cls is not None and isinstance(val, list_cls):
-        return {
-            "$type": "ListNode",
-            "val": val.val,
-            "list": _serialize_list_summary(val),
+        nodes, cycle_to = _serialize_list_summary(val, tree_cls, list_cls)
+        res: Dict[str, Any] = {
+            "k": "list",
+            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen),
+            "nodes": nodes,
         }
+        if cycle_to is not None:
+            res["cycleTo"] = cycle_to
+        return res
 
-    if depth >= max_depth:
-        try:
-            r = repr(val)
-            return r[:120] + "..." if len(r) > 120 else r
-        except Exception:
-            return f"<{type(val).__name__}>"
+    if callable(val) and not hasattr(val, "__dict__"):
+        return {"k": "fn", "name": getattr(val, "__name__", type(val).__name__)}
 
     if seen is None:
         seen = set()
     obj_id = id(val)
     if obj_id in seen:
-        return "<cycle>"
+        return {"k": "raw", "text": "<cycle>"}
 
-    if isinstance(val, (list, tuple)):
+    if isinstance(val, list):
+        if depth >= max_depth:
+            return {"k": "seq", "t": "list", "len": len(val), "items": []}
         seen.add(obj_id)
         try:
             items = [
                 summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen)
                 for x in val[:max_items]
             ]
-            if len(val) > max_items:
-                items.append(f"... ({len(val) - max_items} more)")
-            return items
+            return {"k": "seq", "t": "list", "len": len(val), "items": items}
         finally:
             seen.discard(obj_id)
 
-    if isinstance(val, set):
+    if isinstance(val, tuple):
+        tname = type(val).__name__
+        if depth >= max_depth:
+            return {"k": "seq", "sub": "tuple", "t": tname, "len": len(val), "items": []}
         seen.add(obj_id)
         try:
-            lst = list(val)
             items = [
                 summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen)
-                for x in lst[:max_items]
+                for x in val[:max_items]
             ]
-            if len(lst) > max_items:
-                items.append(f"... ({len(lst) - max_items} more)")
-            return {"$type": "set", "items": items}
+            return {"k": "seq", "sub": "tuple", "t": tname, "len": len(val), "items": items}
+        finally:
+            seen.discard(obj_id)
+
+    if isinstance(val, collections.deque):
+        if depth >= max_depth:
+            return {"k": "seq", "sub": "deque", "t": "deque", "len": len(val), "items": []}
+        seen.add(obj_id)
+        try:
+            items = []
+            for i, x in enumerate(val):
+                if i >= max_items:
+                    break
+                items.append(summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen))
+            return {"k": "seq", "sub": "deque", "t": "deque", "len": len(val), "items": items}
+        finally:
+            seen.discard(obj_id)
+
+    if isinstance(val, (set, frozenset)):
+        tname = type(val).__name__
+        if depth >= max_depth:
+            return {"k": "set", "t": tname, "len": len(val), "items": []}
+        seen.add(obj_id)
+        try:
+            items = []
+            for i, x in enumerate(val):
+                if i >= max_items:
+                    break
+                items.append(summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen))
+            return {"k": "set", "t": tname, "len": len(val), "items": items}
         finally:
             seen.discard(obj_id)
 
     if isinstance(val, dict):
+        tname = type(val).__name__
+        if depth >= max_depth:
+            return {"k": "map", "t": tname, "len": len(val), "entries": []}
         seen.add(obj_id)
         try:
-            out: Dict[str, Any] = {}
+            entries = []
             for i, (k, v) in enumerate(val.items()):
                 if i >= max_items:
-                    out["..."] = f"({len(val) - max_items} more)"
                     break
-                out[str(k)] = summarize_value(
-                    v, tree_cls, list_cls, depth + 1, max_depth, max_items, seen
-                )
-            return out
+                entries.append([
+                    summarize_value(k, tree_cls, list_cls, depth + 1, max_depth, max_items, seen),
+                    summarize_value(v, tree_cls, list_cls, depth + 1, max_depth, max_items, seen),
+                ])
+            return {"k": "map", "t": tname, "len": len(val), "entries": entries}
+        finally:
+            seen.discard(obj_id)
+
+    if callable(val):
+        return {"k": "fn", "name": getattr(val, "__name__", type(val).__name__)}
+
+    # Custom class instances (__dict__ or __slots__)
+    tname = type(val).__name__
+    attr_names: Optional[List[str]] = None
+    if hasattr(val, "__dict__") and isinstance(val.__dict__, dict):
+        attr_names = [k for k in val.__dict__.keys() if not k.startswith("__")]
+    elif hasattr(type(val), "__slots__"):
+        slots = type(val).__slots__
+        if isinstance(slots, str):
+            slots = [slots]
+        attr_names = [s for s in slots if hasattr(val, s) and not s.startswith("__")]
+    if attr_names is not None:
+        if depth >= max_depth:
+            return {"k": "struct", "t": tname, "fields": []}
+        seen.add(obj_id)
+        try:
+            fields = []
+            for fname in attr_names[:max_items]:
+                try:
+                    fv = getattr(val, fname)
+                    fields.append([fname, summarize_value(fv, tree_cls, list_cls, depth + 1, max_depth, max_items, seen)])
+                except Exception:
+                    fields.append([fname, {"k": "unavail"}])
+            return {"k": "struct", "t": tname, "fields": fields}
         finally:
             seen.discard(obj_id)
 
@@ -170,9 +247,9 @@ def summarize_value(
         r = repr(val)
         if len(r) > 160:
             r = r[:160] + "..."
-        return r
+        return {"k": "raw", "t": tname, "text": r}
     except Exception:
-        return f"<{type(val).__name__}>"
+        return {"k": "raw", "t": tname, "text": f"<{tname}>"}
 
 
 def _cap_stdout(text: str, limit: int) -> Tuple[str, bool]:

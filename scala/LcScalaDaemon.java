@@ -206,17 +206,18 @@ public class LcScalaDaemon {
         }
     }
 
-    static List<Object> serializeListNode(Object head, int maxNodes) {
+    static List<Object> serializeListNode(Object head, int maxNodes, boolean asDVal) {
         List<Object> out = new ArrayList<>();
         Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         Object cur = head;
         while (cur != null && out.size() < maxNodes) {
             if (!seen.add(cur)) {
-                out.add("<cycle>");
+                out.add(asDVal ? dRaw("<cycle>") : "<cycle>");
                 break;
             }
             try {
-                out.add(summarize(getProp(cur, "x"), 1));
+                Object v = getProp(cur, "x");
+                out.add(asDVal ? summarize(v, 1) : summarizePlain(v, 1));
                 cur = getProp(cur, "next");
             } catch (Throwable t) {
                 break;
@@ -225,7 +226,7 @@ public class LcScalaDaemon {
         return out;
     }
 
-    static List<Object> serializeTreeNode(Object root, int maxNodes) {
+    static List<Object> serializeTreeNode(Object root, int maxNodes, boolean asDVal) {
         List<Object> out = new ArrayList<>();
         if (root == null) return out;
         Deque<Object> q = new ArrayDeque<>();
@@ -238,17 +239,18 @@ public class LcScalaDaemon {
             if (cur == NULL_SENTINEL) {
                 out.add(null);
             } else if (!seen.add(cur)) {
-                out.add("<cycle>");
+                out.add(asDVal ? dRaw("<cycle>") : "<cycle>");
             } else {
                 try {
-                    out.add(summarize(getProp(cur, "value"), 1));
+                    Object v = getProp(cur, "value");
+                    out.add(asDVal ? summarize(v, 1) : summarizePlain(v, 1));
                     count++;
                     Object l = getProp(cur, "left");
                     Object r = getProp(cur, "right");
                     q.add(l == null ? NULL_SENTINEL : l);
                     q.add(r == null ? NULL_SENTINEL : r);
                 } catch (Throwable t) {
-                    out.add(String.valueOf(cur));
+                    out.add(asDVal ? dRaw(String.valueOf(cur)) : String.valueOf(cur));
                     count++;
                 }
             }
@@ -259,100 +261,204 @@ public class LcScalaDaemon {
         return out;
     }
 
-    public static Object summarize(Object val, int d) {
+    private static Map<String, Object> dRaw(String text) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("k", "raw"); m.put("text", text);
+        return m;
+    }
+
+    static Object summarizePlain(Object val, int d) {
         if (val == null || val instanceof Boolean || val instanceof Number) return val;
         if (val instanceof Character) return String.valueOf(val);
+        if (val instanceof String) return val;
+        if (d >= 4) return String.valueOf(val);
+        if (val instanceof scala.Option) {
+            scala.Option<?> opt = (scala.Option<?>) val;
+            return opt.isDefined() ? summarizePlain(opt.get(), d) : null;
+        }
+        if (val instanceof scala.collection.IterableOnce) {
+            List<Object> out = new ArrayList<>();
+            scala.collection.Iterator<?> it = ((scala.collection.IterableOnce<?>) val).iterator();
+            while (it.hasNext()) out.add(summarizePlain(it.next(), d + 1));
+            return out;
+        }
+        if (val instanceof Collection) {
+            List<Object> out = new ArrayList<>();
+            for (Object item : (Collection<?>) val) out.add(summarizePlain(item, d + 1));
+            return out;
+        }
+        if (val.getClass().isArray()) {
+            int len = Array.getLength(val);
+            List<Object> out = new ArrayList<>(len);
+            for (int i = 0; i < len; i++) out.add(summarizePlain(Array.get(val, i), d + 1));
+            return out;
+        }
+        return String.valueOf(val);
+    }
+
+    private static Map<String, Object> dInt(long n) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("k", "int"); m.put("v", Long.toString(n));
+        return m;
+    }
+
+    public static Object summarize(Object val, int d) {
+        if (val == null) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "null");
+            return m;
+        }
+        if (val instanceof Boolean) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "bool"); m.put("v", val);
+            return m;
+        }
+        if (val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte) {
+            return dInt(((Number) val).longValue());
+        }
+        if (val instanceof Float || val instanceof Double) {
+            double f = ((Number) val).doubleValue();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "float");
+            m.put("v", Double.isNaN(f) ? "NaN" : Double.isInfinite(f) ? (f > 0 ? "Inf" : "-Inf") : f);
+            return m;
+        }
+        if (val instanceof Character) {
+            char c = (Character) val;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "char"); m.put("v", String.valueOf(c)); m.put("code", (int) c);
+            return m;
+        }
         if (val instanceof String) {
             String s = (String) val;
-            return s.length() > 256 ? s.substring(0, 256) + "..." : s;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "str");
+            if (s.length() > 256) { m.put("v", s.substring(0, 256)); m.put("len", s.length()); m.put("trunc", true); }
+            else m.put("v", s);
+            return m;
         }
         String clsName = val.getClass().getName();
         if ("ListNode".equals(clsName)) {
             Map<String, Object> m = new LinkedHashMap<>();
             try {
-                m.put("$type", "ListNode");
-                m.put("val", getProp(val, "x"));
-                m.put("list", serializeListNode(val, 64));
+                m.put("k", "list");
+                m.put("val", summarize(getProp(val, "x"), d + 1));
+                List<Object> raw = serializeListNode(val, 64, true);
+                m.put("nodes", raw);
                 return m;
             } catch (Throwable ignored) {}
         }
         if ("TreeNode".equals(clsName)) {
             Map<String, Object> m = new LinkedHashMap<>();
             try {
-                m.put("$type", "TreeNode");
-                m.put("val", getProp(val, "value"));
-                m.put("tree", serializeTreeNode(val, 64));
+                m.put("k", "tree");
+                m.put("val", summarize(getProp(val, "value"), d + 1));
+                List<Object> raw = serializeTreeNode(val, 64, true);
+                m.put("nodes", raw);
                 return m;
             } catch (Throwable ignored) {}
         }
         if (val instanceof scala.Option) {
             scala.Option<?> opt = (scala.Option<?>) val;
-            return opt.isDefined() ? summarize(opt.get(), d) : null;
-        }
-        if (d >= 3) {
-            String s = String.valueOf(val);
-            return s.length() > 120 ? s.substring(0, 120) + "..." : s;
+            if (!opt.isDefined()) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("k", "null"); m.put("t", "None");
+                return m;
+            }
+            return summarize(opt.get(), d);
         }
         if (val instanceof scala.collection.Map) {
             scala.collection.Map<?, ?> sm = (scala.collection.Map<?, ?>) val;
-            Map<String, Object> out = new LinkedHashMap<>();
-            scala.collection.Iterator<?> it = sm.iterator();
-            int n = 0;
-            while (it.hasNext()) {
-                if (n++ >= 32) {
-                    out.put("...", "(" + sm.size() + " items)");
-                    break;
+            List<Object> entries = new ArrayList<>();
+            if (d < 3) {
+                scala.collection.Iterator<?> it = sm.iterator();
+                int n = 0;
+                while (it.hasNext() && n++ < 32) {
+                    scala.Tuple2<?, ?> kv = (scala.Tuple2<?, ?>) it.next();
+                    entries.add(Arrays.asList(summarize(kv._1(), d + 1), summarize(kv._2(), d + 1)));
                 }
-                scala.Tuple2<?, ?> kv = (scala.Tuple2<?, ?>) it.next();
-                out.put(String.valueOf(kv._1()), summarize(kv._2(), d + 1));
             }
-            return out;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "map"); m.put("t", val.getClass().getSimpleName()); m.put("len", sm.size()); m.put("entries", entries);
+            return m;
+        }
+        if (val instanceof scala.collection.Set) {
+            scala.collection.Set<?> ss = (scala.collection.Set<?>) val;
+            List<Object> items = new ArrayList<>();
+            if (d < 3) {
+                scala.collection.Iterator<?> it = ss.iterator();
+                int n = 0;
+                while (it.hasNext() && n++ < 32) items.add(summarize(it.next(), d + 1));
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "set"); m.put("t", val.getClass().getSimpleName()); m.put("len", ss.size()); m.put("items", items);
+            return m;
         }
         if (val instanceof scala.collection.IterableOnce) {
             scala.collection.IterableOnce<?> itOnce = (scala.collection.IterableOnce<?>) val;
-            List<Object> out = new ArrayList<>();
+            List<Object> items = new ArrayList<>();
+            int total = 0;
             scala.collection.Iterator<?> it = itOnce.iterator();
-            int n = 0;
             while (it.hasNext()) {
-                if (n++ >= 32) { out.add("..."); break; }
-                out.add(summarize(it.next(), d + 1));
+                Object elem = it.next();
+                if (d < 3 && items.size() < 32) items.add(summarize(elem, d + 1));
+                total++;
             }
-            return out;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "seq"); m.put("t", val.getClass().getSimpleName()); m.put("len", total); m.put("items", items);
+            return m;
         }
         if (val instanceof Map) {
-            Map<String, Object> out = new LinkedHashMap<>();
-            int n = 0;
-            for (Map.Entry<?, ?> e : ((Map<?, ?>) val).entrySet()) {
-                if (n++ >= 32) { out.put("...", "(" + ((Map<?, ?>) val).size() + " items)"); break; }
-                out.put(String.valueOf(e.getKey()), summarize(e.getValue(), d + 1));
+            Map<?, ?> mp = (Map<?, ?>) val;
+            List<Object> entries = new ArrayList<>();
+            if (d < 3) {
+                int n = 0;
+                for (Map.Entry<?, ?> e : mp.entrySet()) {
+                    if (n++ >= 32) break;
+                    entries.add(Arrays.asList(summarize(e.getKey(), d + 1), summarize(e.getValue(), d + 1)));
+                }
             }
-            return out;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "map"); m.put("t", val.getClass().getSimpleName()); m.put("len", mp.size()); m.put("entries", entries);
+            return m;
         }
         if (val instanceof Collection) {
-            List<Object> out = new ArrayList<>();
-            int n = 0;
-            for (Object item : (Collection<?>) val) {
-                if (n++ >= 32) { out.add("..."); break; }
-                out.add(summarize(item, d + 1));
+            Collection<?> col = (Collection<?>) val;
+            List<Object> items = new ArrayList<>();
+            if (d < 3) {
+                int n = 0;
+                for (Object item : col) { if (n++ >= 32) break; items.add(summarize(item, d + 1)); }
             }
-            return out;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", val instanceof Set ? "set" : "seq"); m.put("t", val.getClass().getSimpleName()); m.put("len", col.size()); m.put("items", items);
+            return m;
         }
         if (val.getClass().isArray()) {
-            List<Object> out = new ArrayList<>();
             int len = Array.getLength(val);
-            for (int i = 0; i < Math.min(len, 32); i++) out.add(summarize(Array.get(val, i), d + 1));
-            if (len > 32) out.add("...");
-            return out;
+            List<Object> items = new ArrayList<>();
+            if (d < 3) {
+                for (int i = 0; i < Math.min(len, 32); i++) items.add(summarize(Array.get(val, i), d + 1));
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "seq"); m.put("t", val.getClass().getComponentType().getSimpleName() + "[]"); m.put("len", len); m.put("items", items);
+            return m;
         }
         if (val instanceof scala.Product && clsName.startsWith("scala.Tuple")) {
             scala.Product prod = (scala.Product) val;
-            List<Object> out = new ArrayList<>();
             int arity = prod.productArity();
-            for (int i = 0; i < Math.min(arity, 32); i++) out.add(summarize(prod.productElement(i), d + 1));
-            return out;
+            List<Object> items = new ArrayList<>();
+            if (d < 3) {
+                for (int i = 0; i < Math.min(arity, 32); i++) items.add(summarize(prod.productElement(i), d + 1));
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("k", "seq"); m.put("sub", "tuple"); m.put("t", "Tuple" + arity); m.put("len", arity); m.put("items", items);
+            return m;
         }
         String s = String.valueOf(val);
-        return s.length() > 120 ? s.substring(0, 120) + "..." : s;
+        if (s.length() > 160) s = s.substring(0, 160) + "...";
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("k", "raw"); m.put("t", val.getClass().getSimpleName()); m.put("text", s);
+        return m;
     }
 
     @SuppressWarnings("unchecked")
@@ -872,12 +978,12 @@ public class LcScalaDaemon {
     static Object serializeReturn(String retType, Object rawRes) {
         if ("void".equals(retType) || rawRes == null) return null;
         if ("ListNode".equals(retType) || "ListNode".equals(rawRes.getClass().getName())) {
-            return serializeListNode(rawRes, 64);
+            return serializeListNode(rawRes, 64, false);
         }
         if ("TreeNode".equals(retType) || "TreeNode".equals(rawRes.getClass().getName())) {
-            return serializeTreeNode(rawRes, 64);
+            return serializeTreeNode(rawRes, 64, false);
         }
-        return summarize(rawRes, 0);
+        return summarizePlain(rawRes, 0);
     }
 
     @SuppressWarnings("unchecked")
