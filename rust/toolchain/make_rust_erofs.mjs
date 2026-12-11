@@ -193,9 +193,9 @@ async function main() {
 		try { await vm.stop?.(); } catch {}
 	}
 
-	console.log("=== Building lang-rust.erofs with mkfs.erofs (-zzstd -L kwroot) ===");
+	console.log("=== Building lang-rust.erofs with mkfs.erofs (-zzstd,19 -C65536 -L kwroot) ===");
 	if (fs.existsSync(EROFS_PATH)) fs.unlinkSync(EROFS_PATH);
-	execFileSync(MKFS_EROFS, ["--quiet", "--tar=f", "-zzstd", "-L", "kwroot", EROFS_PATH, TAR_PATH], { stdio: "inherit" });
+	execFileSync(MKFS_EROFS, ["--quiet", "--tar=f", "-zzstd,19", "-C65536", "-L", "kwroot", EROFS_PATH, TAR_PATH], { stdio: "inherit" });
 	fs.unlinkSync(TAR_PATH);
 
 	if (process.env.LC_KEEP_FULL_WASI !== "1") {

@@ -16,7 +16,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createKernel, openDisk, serveWasiPrograms, nodeFs } from "/data/unkernel/js/node.ts";
+import zlib from "node:zlib";
+import { compileWasiModule, createKernel, openDisk, serveWasiPrograms, nodeFs } from "/data/unkernel/js/node.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -234,9 +235,24 @@ async function main() {
 		"/mnt/live-cpp": { fs: nodeFs(CPP_DIR), readOnly: true },
 		"/work": { fs: nodeFs(LIVE_WORK), readOnly: false },
 	};
+	const ASSETS = path.resolve(__dirname, "../assets");
+	const rustcDr = path.join(ASSETS, "rustc.wasm.dr");
+	const llvmDr = path.join(ASSETS, "llvm.wasm.dr");
+	const [hostRustc, hostLlvm] = await Promise.all([
+		fs.existsSync(rustcDr) ? compileWasiModule(zlib.inflateRawSync(fs.readFileSync(rustcDr))) : null,
+		fs.existsSync(llvmDr) ? compileWasiModule(zlib.inflateRawSync(fs.readFileSync(llvmDr))) : null,
+	]);
 	const distro = await openDisk(erofsPath, { readOnly: true });
 	const vm = await createKernel({ distro, mounts });
-	const wasi = serveWasiPrograms(vm.vsock);
+	const wasi = serveWasiPrograms(vm.vsock, {
+		resolveModule: ({ name, size }) => {
+			if (size !== 8) return null;
+			const base = (name || "").split("/").pop() || "";
+			if (base.includes("rustc") && hostRustc) return hostRustc;
+			if ((base.includes("llvm") || base.includes("clang") || base.includes("ld.lld")) && hostLlvm) return hostLlvm;
+			return null;
+		},
+	});
 	const stderrPromise = { text: "" };
 
 	try {
