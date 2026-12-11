@@ -58,6 +58,14 @@ func runDebugLoop(rt *DebugRuntime) {
 				"result": nil,
 				"error":  "No active debug session.",
 			})
+		case "expand":
+			rt.emitFn(map[string]any{
+				"event": "expandResult",
+				"reqId": cmd.ReqID,
+				"ref":   cmd.Ref,
+				"value": nil,
+				"error": "No active debug session.",
+			})
 		case "setBreakpoints":
 			// Ignore or store if not running.
 		default:

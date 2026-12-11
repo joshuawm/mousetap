@@ -303,9 +303,28 @@ if (VV && typeof document !== "undefined" && !document.getElementById("lc-dval-s
   document.head.appendChild(st);
 }
 
+let nextExpandReqId = 1;
+const pendingExpands = new Map();
+
+function clearPendingExpands(reason = "Session advanced") {
+  for (const { reject } of pendingExpands.values()) reject(new Error(reason));
+  pendingExpands.clear();
+}
+
+function requestExpand(ref, start = 0, count = 32) {
+  if (state.sessionState !== "paused" || !state.adapter) {
+    return Promise.reject(new Error("Not paused"));
+  }
+  const reqId = nextExpandReqId++;
+  return new Promise((resolve, reject) => {
+    pendingExpands.set(reqId, { resolve, reject });
+    state.adapter.send({ cmd: "expand", reqId, ref, start, count });
+  });
+}
+
 const renderTreeSvg = (arr) => VV.renderTreeSvg(arr);
 const renderListDiagram = (arr, cycleTo) => VV.renderListDiagram(arr, cycleTo);
-const renderValueElement = (val, opts) => VV.renderValue(val, opts);
+const renderValueElement = (val, opts) => VV.renderValue(val, { onExpand: requestExpand, ...opts });
 
 let prevLocalsSnapshot = null;
 
@@ -329,7 +348,7 @@ function renderVariables(locals) {
     const nameEl = document.createElement("span");
     nameEl.className = "var-name";
     nameEl.textContent = name;
-    card.appendChild(VV.renderNode(val, { changed }, nameEl));
+    card.appendChild(VV.renderNode(val, { changed, onExpand: requestExpand }, nameEl));
     ui.varList.appendChild(card);
   }
   prevLocalsSnapshot = locals || {};
@@ -463,6 +482,7 @@ function handleAdapterEvent(ev) {
       break;
 
     case "stopped":
+      clearPendingExpands("Stepped");
       state.sessionState = "paused";
       state.activeLine = ev.line ?? null;
       state.activeFunction = ev.function || "";
@@ -483,7 +503,18 @@ function handleAdapterEvent(ev) {
       break;
     }
 
+    case "expandResult": {
+      const p = pendingExpands.get(ev.reqId);
+      if (p) {
+        pendingExpands.delete(ev.reqId);
+        if (ev.error) p.reject(new Error(ev.error));
+        else p.resolve(ev.value);
+      }
+      break;
+    }
+
     case "exited":
+      clearPendingExpands("Exited");
       prevLocalsSnapshot = null;
       state.sessionState = "idle";
       state.activeLine = null;

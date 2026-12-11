@@ -631,6 +631,8 @@
     } else if (v.k === "ptr") {
       if (v.target !== undefined) {
         appendChildRow(childrenBox, makeKeyLabel("*target", "dv-field"), v.target, opts);
+      } else if (v.ref !== undefined && typeof opts.onExpand === "function") {
+        addMoreBtn(0, 1);
       }
     }
   }
@@ -777,12 +779,35 @@
       childrenBox.style.display = "none";
       wrap.appendChild(childrenBox);
 
-      line.addEventListener("click", () => {
+      line.addEventListener("click", async () => {
         expanded = !expanded;
         if (chev) chev.textContent = expanded ? "▾" : "▸";
         childrenBox.style.display = expanded ? "block" : "none";
         if (expanded && childrenBox.childElementCount === 0) {
+          const needsInitialFetch =
+            v.ref !== undefined &&
+            typeof opts.onExpand === "function" &&
+            (((v.k === "seq" || v.k === "set") && v.items.length === 0 && v.len > 0) ||
+              (v.k === "map" && v.entries.length === 0 && v.len > 0) ||
+              (v.k === "struct" && v.fields.length === 0) ||
+              (v.k === "ptr" && v.target === undefined));
+          if (needsInitialFetch) {
+            childrenBox.innerHTML = `<div class="dv-more">Loading…</div>`;
+            try {
+              const extra = await opts.onExpand(v.ref, 0, 32);
+              if (isDVal(extra)) {
+                if ((v.k === "seq" || v.k === "set") && Array.isArray(extra.items)) v.items = extra.items;
+                else if (v.k === "map" && Array.isArray(extra.entries)) v.entries = extra.entries;
+                else if (v.k === "struct" && Array.isArray(extra.fields)) v.fields = extra.fields;
+                else if (v.k === "ptr" && extra.target !== undefined) v.target = extra.target;
+              }
+            } catch (e) {
+              childrenBox.innerHTML = `<div class="dv-more">Error: ${e?.message || e}</div>`;
+              return;
+            }
+          }
           if (gridMode && canGrid) {
+            childrenBox.innerHTML = "";
             childrenBox.appendChild(renderGrid2D(v));
           } else {
             populateChildren(childrenBox, v, { ...opts, changed: false, childSep: ":" });

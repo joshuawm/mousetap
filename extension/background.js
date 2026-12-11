@@ -304,6 +304,12 @@ async function handleClientMessage(session, msg) {
           gen: session.gen,
           event: { event: "evalResult", result: null, error: "No active debug session." },
         });
+      } else if (cmd === "expand") {
+        sendToClient(session, {
+          type: "EVENT",
+          gen: session.gen,
+          event: { event: "expandResult", reqId: payload?.reqId, ref: payload?.ref, value: null, error: "No active debug session." },
+        });
       }
       return;
     }
@@ -318,6 +324,12 @@ async function handleClientMessage(session, msg) {
           type: "EVENT",
           gen: session.gen,
           event: { event: "evalResult", result: null, error: "Offscreen runtime is not running." },
+        });
+      } else if (cmd === "expand") {
+        sendToClient(session, {
+          type: "EVENT",
+          gen: session.gen,
+          event: { event: "expandResult", reqId: payload?.reqId, ref: payload?.ref, value: null, error: "Offscreen runtime is not running." },
         });
       }
       return;

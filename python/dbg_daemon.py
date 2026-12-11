@@ -92,6 +92,8 @@ def summarize_value(
     max_depth: int = 3,
     max_items: int = 32,
     seen: Optional[set] = None,
+    alloc_ref: Any = None,
+    start: int = 0,
 ) -> Dict[str, Any]:
     """Convert any Python value into a canonical DVal object."""
     if val is None:
@@ -116,7 +118,7 @@ def summarize_value(
     if tree_cls is not None and isinstance(val, tree_cls):
         return {
             "k": "tree",
-            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen),
+            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
             "nodes": _serialize_tree_summary(val, tree_cls, list_cls),
         }
 
@@ -124,7 +126,7 @@ def summarize_value(
         nodes, cycle_to = _serialize_list_summary(val, tree_cls, list_cls)
         res: Dict[str, Any] = {
             "k": "list",
-            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen),
+            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
             "nodes": nodes,
         }
         if cycle_to is not None:
@@ -140,77 +142,95 @@ def summarize_value(
     if obj_id in seen:
         return {"k": "raw", "text": "<cycle>"}
 
+    def _with_ref(d: Dict[str, Any], trunc: bool) -> Dict[str, Any]:
+        if trunc and alloc_ref is not None:
+            d["ref"] = alloc_ref(val)
+        return d
+
     if isinstance(val, list):
+        n = len(val)
         if depth >= max_depth:
-            return {"k": "seq", "t": "list", "len": len(val), "items": []}
+            return _with_ref({"k": "seq", "t": "list", "len": n, "items": []}, n > 0)
         seen.add(obj_id)
         try:
+            end = min(n, start + max_items)
             items = [
-                summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen)
-                for x in val[:max_items]
+                summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)
+                for x in val[start:end]
             ]
-            return {"k": "seq", "t": "list", "len": len(val), "items": items}
+            return _with_ref({"k": "seq", "t": "list", "len": n, "items": items}, end < n)
         finally:
             seen.discard(obj_id)
 
     if isinstance(val, tuple):
         tname = type(val).__name__
+        n = len(val)
         if depth >= max_depth:
-            return {"k": "seq", "sub": "tuple", "t": tname, "len": len(val), "items": []}
+            return _with_ref({"k": "seq", "sub": "tuple", "t": tname, "len": n, "items": []}, n > 0)
         seen.add(obj_id)
         try:
+            end = min(n, start + max_items)
             items = [
-                summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen)
-                for x in val[:max_items]
+                summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)
+                for x in val[start:end]
             ]
-            return {"k": "seq", "sub": "tuple", "t": tname, "len": len(val), "items": items}
+            return _with_ref({"k": "seq", "sub": "tuple", "t": tname, "len": n, "items": items}, end < n)
         finally:
             seen.discard(obj_id)
 
     if isinstance(val, collections.deque):
+        n = len(val)
         if depth >= max_depth:
-            return {"k": "seq", "sub": "deque", "t": "deque", "len": len(val), "items": []}
+            return _with_ref({"k": "seq", "sub": "deque", "t": "deque", "len": n, "items": []}, n > 0)
         seen.add(obj_id)
         try:
+            end = min(n, start + max_items)
             items = []
             for i, x in enumerate(val):
-                if i >= max_items:
+                if i >= end:
                     break
-                items.append(summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen))
-            return {"k": "seq", "sub": "deque", "t": "deque", "len": len(val), "items": items}
+                if i >= start:
+                    items.append(summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref))
+            return _with_ref({"k": "seq", "sub": "deque", "t": "deque", "len": n, "items": items}, end < n)
         finally:
             seen.discard(obj_id)
 
     if isinstance(val, (set, frozenset)):
         tname = type(val).__name__
+        n = len(val)
         if depth >= max_depth:
-            return {"k": "set", "t": tname, "len": len(val), "items": []}
+            return _with_ref({"k": "set", "t": tname, "len": n, "items": []}, n > 0)
         seen.add(obj_id)
         try:
+            end = min(n, start + max_items)
             items = []
             for i, x in enumerate(val):
-                if i >= max_items:
+                if i >= end:
                     break
-                items.append(summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen))
-            return {"k": "set", "t": tname, "len": len(val), "items": items}
+                if i >= start:
+                    items.append(summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref))
+            return _with_ref({"k": "set", "t": tname, "len": n, "items": items}, end < n)
         finally:
             seen.discard(obj_id)
 
     if isinstance(val, dict):
         tname = type(val).__name__
+        n = len(val)
         if depth >= max_depth:
-            return {"k": "map", "t": tname, "len": len(val), "entries": []}
+            return _with_ref({"k": "map", "t": tname, "len": n, "entries": []}, n > 0)
         seen.add(obj_id)
         try:
+            end = min(n, start + max_items)
             entries = []
             for i, (k, v) in enumerate(val.items()):
-                if i >= max_items:
+                if i >= end:
                     break
-                entries.append([
-                    summarize_value(k, tree_cls, list_cls, depth + 1, max_depth, max_items, seen),
-                    summarize_value(v, tree_cls, list_cls, depth + 1, max_depth, max_items, seen),
-                ])
-            return {"k": "map", "t": tname, "len": len(val), "entries": entries}
+                if i >= start:
+                    entries.append([
+                        summarize_value(k, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
+                        summarize_value(v, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
+                    ])
+            return _with_ref({"k": "map", "t": tname, "len": n, "entries": entries}, end < n)
         finally:
             seen.discard(obj_id)
 
@@ -228,18 +248,20 @@ def summarize_value(
             slots = [slots]
         attr_names = [s for s in slots if hasattr(val, s) and not s.startswith("__")]
     if attr_names is not None:
+        n = len(attr_names)
         if depth >= max_depth:
-            return {"k": "struct", "t": tname, "fields": []}
+            return _with_ref({"k": "struct", "t": tname, "fields": []}, n > 0)
         seen.add(obj_id)
         try:
+            end = min(n, start + max_items)
             fields = []
-            for fname in attr_names[:max_items]:
+            for fname in attr_names[start:end]:
                 try:
                     fv = getattr(val, fname)
-                    fields.append([fname, summarize_value(fv, tree_cls, list_cls, depth + 1, max_depth, max_items, seen)])
+                    fields.append([fname, summarize_value(fv, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)])
                 except Exception:
                     fields.append([fname, {"k": "unavail"}])
-            return {"k": "struct", "t": tname, "fields": fields}
+            return _with_ref({"k": "struct", "t": tname, "fields": fields}, end < n)
         finally:
             seen.discard(obj_id)
 
@@ -281,6 +303,7 @@ class LeetCodeDebugger(bdb.Bdb):
         self._steps = 0
         self._deadline = 0.0
         self._in_run = False
+        self._refs: List[Any] = [None]
 
     def _poll_stdin_nonblocking(self) -> None:
         """Non-blocking stdin poll from the tracers (single-threaded daemon)."""
@@ -437,14 +460,19 @@ class LeetCodeDebugger(bdb.Bdb):
             eff = self._effective_break_line(bp)
             self.set_break(VIRTUAL_FILENAME, eff + self.line_offset)
 
+    def _alloc_ref(self, v: Any) -> int:
+        self._refs.append(v)
+        return len(self._refs) - 1
+
     def _capture_locals(self, frame: Any) -> Dict[str, Any]:
+        self._refs = [None]
         result: Dict[str, Any] = {}
         for k, v in frame.f_locals.items():
             if k.startswith("__") and k.endswith("__"):
                 continue
             if k == "self" and type(v).__name__ == "Solution":
                 continue
-            result[k] = summarize_value(v, self.tree_cls, self.list_cls)
+            result[k] = summarize_value(v, self.tree_cls, self.list_cls, alloc_ref=self._alloc_ref)
         return result
 
     # ------------------------------------------------------------------
@@ -554,11 +582,32 @@ class LeetCodeDebugger(bdb.Bdb):
                     self.emit(
                         {
                             "event": "evalResult",
-                            "result": summarize_value(val, self.tree_cls, self.list_cls),
+                            "result": summarize_value(val, self.tree_cls, self.list_cls, alloc_ref=self._alloc_ref),
                         }
                     )
                 except BaseException as e:
                     self.emit({"event": "evalResult", "error": f"{type(e).__name__}: {e}"})
+            elif cmd == "expand":
+                req_id = msg.get("reqId")
+                ref = msg.get("ref")
+                start = max(0, int(msg.get("start") or 0))
+                count = min(128, max(1, int(msg.get("count") or 32)))
+                if not isinstance(ref, int) or ref <= 0 or ref >= len(self._refs):
+                    self.emit({"event": "expandResult", "reqId": req_id, "ref": ref, "value": None, "error": "Invalid or expired ref."})
+                else:
+                    target = self._refs[ref]
+                    self.emit(
+                        {
+                            "event": "expandResult",
+                            "reqId": req_id,
+                            "ref": ref,
+                            "value": summarize_value(
+                                target, self.tree_cls, self.list_cls,
+                                depth=0, max_depth=2, max_items=count,
+                                alloc_ref=self._alloc_ref, start=start,
+                            ),
+                        }
+                    )
             elif cmd == "quit":
                 self.daemon_quitting = True
                 self.set_quit()
@@ -724,6 +773,7 @@ class LeetCodeDebugger(bdb.Bdb):
             sys.stdout = old_stdout
             sys.stderr = old_stderr
             self._in_run = False
+        self._refs: List[Any] = [None]
 
         if aborted and (self.abort_reason is not None or self.daemon_quitting):
             # Aborted by quit/start: no exited event (matches previous protocol).

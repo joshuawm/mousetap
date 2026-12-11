@@ -201,6 +201,13 @@ async function handleCommand(msg) {
         gen: s.gen,
         event: { event: "evalResult", result: null, error: "No active debug session." },
       });
+    } else if (cmd === "expand") {
+      post({
+        type: "ADAPTER_EVENT",
+        sessionId,
+        gen: s.gen,
+        event: { event: "expandResult", reqId: payload?.reqId, ref: payload?.ref, value: null, error: "No active debug session." },
+      });
     }
     return;
   }

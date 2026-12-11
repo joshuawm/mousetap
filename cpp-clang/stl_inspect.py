@@ -160,8 +160,22 @@ def _serialize_list_node_ptr(ptr, max_nodes=64):
     return res
 
 
-def _serialize_val(val, depth=0, max_items=32):
-    if depth > 4:
+_REF_TABLE = [None]
+
+
+def _alloc_ref(val):
+    _REF_TABLE.append(val)
+    return len(_REF_TABLE) - 1
+
+
+def _with_ref(d, val, trunc):
+    if trunc:
+        d["ref"] = _alloc_ref(val)
+    return d
+
+
+def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
+    if depth >= max_depth:
         return {"k": "raw", "text": "…"}
     try:
         val_type = val.type.strip_typedefs()
@@ -237,8 +251,10 @@ def _serialize_val(val, depth=0, max_items=32):
         try:
             lo, hi = val_type.range()
             total = hi - lo + 1
-            items = [_serialize_val(val[i], depth + 1, max_items) for i in range(lo, lo + min(total, max_items))]
-            return {"k": "seq", "t": _short_cpp_type(val_type), "len": total, "items": items}
+            s = min(start, total)
+            end = min(total, s + max_items)
+            items = [_serialize_val(val[lo + i], depth + 1, max_items, max_depth) for i in range(s, end)]
+            return _with_ref({"k": "seq", "t": _short_cpp_type(val_type), "len": total, "items": items}, val, end < total)
         except Exception:
             pass
 
@@ -250,7 +266,7 @@ def _serialize_val(val, depth=0, max_items=32):
         if prefix in tname:
             try:
                 c = val["c"]
-                inner = _serialize_val(c, depth, max_items)
+                inner = _serialize_val(c, depth, max_items, max_depth, start)
                 if inner.get("k") == "seq":
                     inner["sub"] = sub
                     inner["t"] = short_t
@@ -274,30 +290,39 @@ def _serialize_val(val, depth=0, max_items=32):
                 children = list(pp.children())
                 if "unordered_map" in tname or "std::map" in tname or "std::__cxx11::map" in tname:
                     total = len(children) // 2
+                    s = min(start, total)
+                    end = min(total, s + max_items)
                     entries = []
-                    i = 0
-                    while i + 1 < len(children) and len(entries) < max_items:
-                        k = _serialize_val(children[i][1], depth + 1, max_items)
-                        v = _serialize_val(children[i + 1][1], depth + 1, max_items)
+                    for idx in range(s, end):
+                        k = _serialize_val(children[idx * 2][1], depth + 1, max_items, max_depth)
+                        v = _serialize_val(children[idx * 2 + 1][1], depth + 1, max_items, max_depth)
                         entries.append([k, v])
-                        i += 2
-                    return {"k": "map", "t": short_t, "len": total, "entries": entries}
+                    return _with_ref({"k": "map", "t": short_t, "len": total, "entries": entries}, val, end < total)
                 if "unordered_set" in tname or "std::set" in tname:
-                    items = [_serialize_val(c[1], depth + 1, max_items) for c in children[:max_items]]
-                    return {"k": "set", "t": short_t, "len": len(children), "items": items}
+                    total = len(children)
+                    s = min(start, total)
+                    end = min(total, s + max_items)
+                    items = [_serialize_val(c[1], depth + 1, max_items, max_depth) for c in children[s:end]]
+                    return _with_ref({"k": "set", "t": short_t, "len": total, "items": items}, val, end < total)
                 if "vector" in tname or "deque" in tname or "std::list" in tname or "std::__cxx11::list" in tname:
-                    items = [_serialize_val(c[1], depth + 1, max_items) for c in children[:max_items]]
-                    out = {"k": "seq", "t": short_t, "len": len(children), "items": items}
+                    total = len(children)
+                    s = min(start, total)
+                    end = min(total, s + max_items)
+                    items = [_serialize_val(c[1], depth + 1, max_items, max_depth) for c in children[s:end]]
+                    out = {"k": "seq", "t": short_t, "len": total, "items": items}
                     if "deque" in tname:
                         out["sub"] = "deque"
-                    return out
+                    return _with_ref(out, val, end < total)
                 if "std::tuple<" in tname:
-                    items = [_serialize_val(c[1], depth + 1, max_items) for c in children[:max_items]]
+                    items = [_serialize_val(c[1], depth + 1, max_items, max_depth) for c in children[:max_items]]
                     return {"k": "seq", "sub": "tuple", "t": short_t, "len": len(children), "items": items}
                 summary = pp.to_string() if hasattr(pp, "to_string") else None
                 if summary is None and children:
-                    fields = [[str(name), _serialize_val(child, depth + 1, max_items)] for name, child in children[:max_items]]
-                    return {"k": "struct", "t": short_t, "fields": fields}
+                    total = len(children)
+                    s = min(start, total)
+                    end = min(total, s + max_items)
+                    fields = [[str(name), _serialize_val(child, depth + 1, max_items, max_depth)] for name, child in children[s:end]]
+                    return _with_ref({"k": "struct", "t": short_t, "fields": fields}, val, end < total)
             except Exception:
                 pass
         if hasattr(pp, "to_string"):
@@ -312,9 +337,12 @@ def _serialize_val(val, depth=0, max_items=32):
     if val_type.code == gdb.TYPE_CODE_STRUCT:
         try:
             fields = [f for f in val_type.fields() if f.name and not f.is_base_class and not getattr(f, "artificial", False)]
-            if 0 < len(fields) <= max_items:
-                f_out = [[f.name, _serialize_val(val[f.name], depth + 1, max_items)] for f in fields]
-                return {"k": "struct", "t": short_t or "struct", "fields": f_out}
+            if fields:
+                total = len(fields)
+                s = min(start, total)
+                end = min(total, s + max_items)
+                f_out = [[f.name, _serialize_val(val[f.name], depth + 1, max_items, max_depth)] for f in fields[s:end]]
+                return _with_ref({"k": "struct", "t": short_t or "struct", "fields": f_out}, val, end < total)
         except Exception:
             pass
 
@@ -322,13 +350,14 @@ def _serialize_val(val, depth=0, max_items=32):
     if "std::vector<" in tname:
         try:
             impl = val["_M_impl"]
-            start = impl["_M_start"]
+            vstart = impl["_M_start"]
             finish = impl["_M_finish"]
-            n = int(finish - start)
+            n = int(finish - vstart)
             if 0 <= n <= 10000:
-                limit = min(n, max_items)
-                items = [_serialize_val((start + i).dereference(), depth + 1, max_items) for i in range(limit)]
-                return {"k": "seq", "t": short_t, "len": n, "items": items}
+                s = min(start, n)
+                end = min(n, s + max_items)
+                items = [_serialize_val((vstart + i).dereference(), depth + 1, max_items, max_depth) for i in range(s, end)]
+                return _with_ref({"k": "seq", "t": short_t, "len": n, "items": items}, val, end < n)
         except Exception:
             pass
 
@@ -353,6 +382,8 @@ class LcLocalsCommand(gdb.Command):
         super().__init__("lc-locals", gdb.COMMAND_DATA)
 
     def invoke(self, arg, from_tty):
+        global _REF_TABLE
+        _REF_TABLE = [None]
         frame = gdb.selected_frame()
         sal = frame.find_sal()
         block = frame.block()
@@ -405,5 +436,27 @@ class LcEvalCommand(gdb.Command):
             gdb.write("LC_EVAL_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
 
 
+class LcExpandCommand(gdb.Command):
+    """Expand a truncated DVal ref: lc-expand <ref> <start> <count>."""
+
+    def __init__(self):
+        super().__init__("lc-expand", gdb.COMMAND_DATA)
+
+    def invoke(self, arg, from_tty):
+        parts = arg.strip().split()
+        try:
+            ref = int(parts[0])
+            start = max(0, int(parts[1])) if len(parts) > 1 else 0
+            count = min(128, max(1, int(parts[2]))) if len(parts) > 2 else 32
+            if ref <= 0 or ref >= len(_REF_TABLE):
+                gdb.write("LC_EXPAND_ERR:" + json.dumps("Invalid or expired ref.", separators=(",", ":")) + "\n")
+                return
+            res = _serialize_val(_REF_TABLE[ref], depth=0, max_items=count, max_depth=3, start=start)
+            gdb.write("LC_EXPAND:" + json.dumps(res, separators=(",", ":")) + "\n")
+        except Exception as e:
+            gdb.write("LC_EXPAND_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
+
+
 LcLocalsCommand()
 LcEvalCommand()
+LcExpandCommand()

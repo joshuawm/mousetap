@@ -287,34 +287,50 @@ def _vec_ptr_len(vec):
     return ptr, length
 
 
-def _read_vec(val, depth, max_items, max_depth, sub=None, t_label=None):
+_REF_TABLE = [None]
+
+
+def _alloc_ref(val):
+    _REF_TABLE.append(val)
+    return len(_REF_TABLE) - 1
+
+
+def _with_ref(d, val, trunc):
+    if trunc:
+        d["ref"] = _alloc_ref(val)
+    return d
+
+
+def _read_vec(val, depth, max_items, max_depth, sub=None, t_label=None, start=0):
     """Serialize Vec<T>/VecDeque/BinaryHeap(inner)/slices to a DVal seq."""
     pp = gdb.default_visualizer(val)
     if pp is not None and hasattr(pp, "children"):
         try:
             children = list(pp.children())
-            items = [_serialize(v, depth + 1, max_items, max_depth) for _k, v in children[:max_items]]
-            out = {"k": "seq", "len": len(children), "items": items}
+            total = len(children)
+            s = min(start, total)
+            end = min(total, s + max_items)
+            items = [_serialize(v, depth + 1, max_items, max_depth) for _k, v in children[s:end]]
+            out = {"k": "seq", "len": total, "items": items}
             if sub:
                 out["sub"] = sub
             if t_label:
                 out["t"] = t_label
-            return out
+            return _with_ref(out, val, end < total)
         except Exception:
             pass
     # Raw fallback for Vec<T>
     try:
         ptr, length = _vec_ptr_len(val)
-        items = []
-        n = min(length, max_items)
-        for i in range(n):
-            items.append(_serialize((ptr + i).dereference(), depth + 1, max_items, max_depth))
+        s = min(start, length)
+        end = min(length, s + max_items)
+        items = [_serialize((ptr + i).dereference(), depth + 1, max_items, max_depth) for i in range(s, end)]
         out = {"k": "seq", "len": length, "items": items}
         if sub:
             out["sub"] = sub
         if t_label:
             out["t"] = t_label
-        return out
+        return _with_ref(out, val, end < length)
     except Exception:
         return {"k": "raw", "t": t_label or "Vec", "text": str(val)}
 
@@ -559,7 +575,7 @@ def _serialize_list(val, depth=0):
 # Collections via printers (HashMap / HashSet / BTreeMap / BTreeSet / VecDeque)
 # ---------------------------------------------------------------------------
 
-def _serialize_maplike(val, depth, max_items, max_depth, kind, t_label):
+def _serialize_maplike(val, depth, max_items, max_depth, kind, t_label, start=0):
     pp = gdb.default_visualizer(val)
     if pp is None or not hasattr(pp, "children"):
         return {"k": "raw", "t": t_label, "text": str(val)}
@@ -569,23 +585,26 @@ def _serialize_maplike(val, depth, max_items, max_depth, kind, t_label):
         return {"k": "raw", "t": t_label, "text": str(val)}
     if kind == "map":
         total = len(children) // 2
+        s = min(start, total)
+        end = min(total, s + max_items)
         entries = []
-        i = 0
-        while i + 1 < len(children) and len(entries) < max_items:
-            k = _serialize(children[i][1], depth + 1, max_items, max_depth)
-            v = _serialize(children[i + 1][1], depth + 1, max_items, max_depth)
+        for idx in range(s, end):
+            k = _serialize(children[idx * 2][1], depth + 1, max_items, max_depth)
+            v = _serialize(children[idx * 2 + 1][1], depth + 1, max_items, max_depth)
             entries.append([k, v])
-            i += 2
-        return {"k": "map", "t": t_label, "len": total, "entries": entries}
-    items = [_serialize(c[1], depth + 1, max_items, max_depth) for c in children[:max_items]]
-    return {"k": "set", "t": t_label, "len": len(children), "items": items}
+        return _with_ref({"k": "map", "t": t_label, "len": total, "entries": entries}, val, end < total)
+    total = len(children)
+    s = min(start, total)
+    end = min(total, s + max_items)
+    items = [_serialize(c[1], depth + 1, max_items, max_depth) for c in children[s:end]]
+    return _with_ref({"k": "set", "t": t_label, "len": total, "items": items}, val, end < total)
 
 
-def _serialize_heap(val, depth, max_items, max_depth):
+def _serialize_heap(val, depth, max_items, max_depth, start=0):
     """BinaryHeap<T>: inner Vec<T> (heap order)."""
     try:
         inner = val["data"]
-        return _read_vec(inner, depth, max_items, max_depth, sub="heap", t_label="BinaryHeap")
+        return _read_vec(inner, depth, max_items, max_depth, sub="heap", t_label="BinaryHeap", start=start)
     except Exception:
         return {"k": "raw", "t": "BinaryHeap", "text": str(val)}
 
@@ -594,7 +613,7 @@ def _serialize_heap(val, depth, max_items, max_depth):
 # The main serializer
 # ---------------------------------------------------------------------------
 
-def _serialize(val, depth=0, max_items=32, max_depth=4):
+def _serialize(val, depth=0, max_items=32, max_depth=4, start=0):
     if depth > max_depth:
         return {"k": "raw", "text": "…"}
     try:
@@ -637,23 +656,23 @@ def _serialize(val, depth=0, max_items=32, max_depth=4):
 
     # --- Vec / VecDeque ---
     if tname.startswith("Vec<"):
-        return _read_vec(val, depth, max_items, max_depth, t_label="Vec")
+        return _read_vec(val, depth, max_items, max_depth, t_label="Vec", start=start)
     if tname.startswith("VecDeque<"):
-        return _read_vec(val, depth, max_items, max_depth, sub="deque", t_label="VecDeque")
+        return _read_vec(val, depth, max_items, max_depth, sub="deque", t_label="VecDeque", start=start)
 
     # --- HashMap / HashSet / BTreeMap / BTreeSet ---
     if tname.startswith("HashMap<"):
-        return _serialize_maplike(val, depth, max_items, max_depth, "map", "HashMap")
+        return _serialize_maplike(val, depth, max_items, max_depth, "map", "HashMap", start=start)
     if tname.startswith("HashSet<"):
-        return _serialize_maplike(val, depth, max_items, max_depth, "set", "HashSet")
+        return _serialize_maplike(val, depth, max_items, max_depth, "set", "HashSet", start=start)
     if tname.startswith("BTreeMap<"):
-        return _serialize_maplike(val, depth, max_items, max_depth, "map", "BTreeMap")
+        return _serialize_maplike(val, depth, max_items, max_depth, "map", "BTreeMap", start=start)
     if tname.startswith("BTreeSet<"):
-        return _serialize_maplike(val, depth, max_items, max_depth, "set", "BTreeSet")
+        return _serialize_maplike(val, depth, max_items, max_depth, "set", "BTreeSet", start=start)
 
     # --- BinaryHeap ---
     if tname.startswith("BinaryHeap<"):
-        return _serialize_heap(val, depth, max_items, max_depth)
+        return _serialize_heap(val, depth, max_items, max_depth, start=start)
 
     # --- refs: &, &mut (fat or thin) ---
     if tname.startswith("&"):
@@ -830,6 +849,8 @@ class LcLocalsCommand(gdb.Command):
         super().__init__("lc-locals", gdb.COMMAND_DATA)
 
     def invoke(self, arg, from_tty):
+        global _REF_TABLE
+        _REF_TABLE = [None]
         frame = gdb.selected_frame()
         sal = frame.find_sal()
         try:
@@ -862,5 +883,27 @@ class LcEvalCommand(gdb.Command):
             gdb.write("LC_EVAL_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
 
 
+class LcExpandCommand(gdb.Command):
+    """Expand a truncated DVal ref: lc-expand <ref> <start> <count>."""
+
+    def __init__(self):
+        super().__init__("lc-expand", gdb.COMMAND_DATA)
+
+    def invoke(self, arg, from_tty):
+        parts = arg.strip().split()
+        try:
+            ref = int(parts[0])
+            start = max(0, int(parts[1])) if len(parts) > 1 else 0
+            count = min(128, max(1, int(parts[2]))) if len(parts) > 2 else 32
+            if ref <= 0 or ref >= len(_REF_TABLE):
+                gdb.write("LC_EXPAND_ERR:" + json.dumps("Invalid or expired ref.", separators=(",", ":")) + "\n")
+                return
+            res = _serialize(_REF_TABLE[ref], depth=0, max_items=count, max_depth=3, start=start)
+            gdb.write("LC_EXPAND:" + json.dumps(res, separators=(",", ":")) + "\n")
+        except Exception as e:
+            gdb.write("LC_EXPAND_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
+
+
 LcLocalsCommand()
 LcEvalCommand()
+LcExpandCommand()

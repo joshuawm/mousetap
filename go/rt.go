@@ -50,6 +50,10 @@ type protoCmd struct {
 	TestCase    string          `json:"testCase,omitempty"`
 	Breakpoints []int           `json:"breakpoints,omitempty"`
 	Expr        string          `json:"expr,omitempty"`
+	ReqID       any             `json:"reqId,omitempty"`
+	Ref         int             `json:"ref,omitempty"`
+	Start       int             `json:"start,omitempty"`
+	Count       int             `json:"count,omitempty"`
 }
 
 type metaParam struct {
@@ -311,12 +315,18 @@ func rtPause(line int, fnName string, locals map[string]any) {
 	stdoutSnap := rt.stdout.String()
 	rt.mu.Unlock()
 
+	refTable := []any{nil}
+	allocRef := func(v any) int {
+		refTable = append(refTable, v)
+		return len(refTable) - 1
+	}
+
 	summarized := make(map[string]any, len(locals))
 	for k, v := range locals {
 		if strings.HasPrefix(k, "__dbg") || k == "_" {
 			continue
 		}
-		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{})
+		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{}, allocRef, 0)
 	}
 
 	rt.emitFn(map[string]any{
@@ -371,7 +381,35 @@ func rtPause(line int, fnName string, locals map[string]any) {
 			} else {
 				rt.emitFn(map[string]any{
 					"event":  "evalResult",
-					"result": summarizeValue(val, 0, 3, 32, map[uintptr]bool{}),
+					"result": summarizeValue(val, 0, 3, 32, map[uintptr]bool{}, allocRef, 0),
+				})
+			}
+		case "expand":
+			if cmd.Ref <= 0 || cmd.Ref >= len(refTable) {
+				rt.emitFn(map[string]any{
+					"event": "expandResult",
+					"reqId": cmd.ReqID,
+					"ref":   cmd.Ref,
+					"value": nil,
+					"error": "Invalid or expired ref.",
+				})
+			} else {
+				start := cmd.Start
+				if start < 0 {
+					start = 0
+				}
+				count := cmd.Count
+				if count <= 0 {
+					count = 32
+				}
+				if count > 128 {
+					count = 128
+				}
+				rt.emitFn(map[string]any{
+					"event": "expandResult",
+					"reqId": cmd.ReqID,
+					"ref":   cmd.Ref,
+					"value": summarizeValue(refTable[cmd.Ref], 0, 2, count, map[uintptr]bool{}, allocRef, start),
 				})
 			}
 		case "quit":
@@ -516,7 +554,7 @@ func serializeListDVal(head *ListNode, maxNodes int) ([]any, int) {
 	return out, cycleTo
 }
 
-func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]bool) any {
+func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]bool, allocRef func(any) int, start int) any {
 	if val == nil {
 		return map[string]any{"k": "null", "t": "nil"}
 	}
@@ -596,6 +634,13 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 		return map[string]any{"k": "null", "t": "nil"}
 	}
 
+	attachRef := func(m map[string]any, trunc bool) map[string]any {
+		if trunc && allocRef != nil {
+			m["ref"] = allocRef(val)
+		}
+		return m
+	}
+
 	switch rv.Kind() {
 	case reflect.Pointer:
 		if rv.IsNil() {
@@ -606,11 +651,11 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 			return map[string]any{"k": "raw", "text": "<cycle>"}
 		}
 		if depth >= maxDepth {
-			return map[string]any{"k": "ptr", "t": rv.Type().String(), "addr": fmt.Sprintf("0x%x", ptr)}
+			return attachRef(map[string]any{"k": "ptr", "t": rv.Type().String(), "addr": fmt.Sprintf("0x%x", ptr)}, true)
 		}
 		seen[ptr] = true
 		defer delete(seen, ptr)
-		return summarizeValue(rv.Elem().Interface(), depth+1, maxDepth, maxItems, seen)
+		return summarizeValue(rv.Elem().Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0)
 
 	case reflect.Slice, reflect.Array:
 		tName := rv.Type().String()
@@ -629,17 +674,20 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 		}
 		n := rv.Len()
 		if depth >= maxDepth {
-			return map[string]any{"k": "seq", "t": tName, "len": n, "items": []any{}}
+			return attachRef(map[string]any{"k": "seq", "t": tName, "len": n, "items": []any{}}, n > 0)
 		}
-		limit := n
-		if limit > maxItems {
-			limit = maxItems
+		if start > n {
+			start = n
 		}
-		items := make([]any, 0, limit)
-		for i := 0; i < limit; i++ {
-			items = append(items, summarizeValue(rv.Index(i).Interface(), depth+1, maxDepth, maxItems, seen))
+		end := start + maxItems
+		if end > n {
+			end = n
 		}
-		return map[string]any{"k": "seq", "t": tName, "len": n, "items": items}
+		items := make([]any, 0, end-start)
+		for i := start; i < end; i++ {
+			items = append(items, summarizeValue(rv.Index(i).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0))
+		}
+		return attachRef(map[string]any{"k": "seq", "t": tName, "len": n, "items": items}, end < n)
 
 	case reflect.Map:
 		tName := rv.Type().String()
@@ -652,24 +700,27 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 		}
 		n := rv.Len()
 		if depth >= maxDepth {
-			return map[string]any{"k": "map", "t": tName, "len": n, "entries": []any{}}
+			return attachRef(map[string]any{"k": "map", "t": tName, "len": n, "entries": []any{}}, n > 0)
 		}
 		seen[ptr] = true
 		defer delete(seen, ptr)
 		keys := rv.MapKeys()
-		limit := len(keys)
-		if limit > maxItems {
-			limit = maxItems
+		if start > len(keys) {
+			start = len(keys)
 		}
-		entries := make([]any, 0, limit)
-		for i := 0; i < limit; i++ {
+		end := start + maxItems
+		if end > len(keys) {
+			end = len(keys)
+		}
+		entries := make([]any, 0, end-start)
+		for i := start; i < end; i++ {
 			k := keys[i]
 			entries = append(entries, []any{
-				summarizeValue(k.Interface(), depth+1, maxDepth, maxItems, seen),
-				summarizeValue(rv.MapIndex(k).Interface(), depth+1, maxDepth, maxItems, seen),
+				summarizeValue(k.Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0),
+				summarizeValue(rv.MapIndex(k).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0),
 			})
 		}
-		return map[string]any{"k": "map", "t": tName, "len": n, "entries": entries}
+		return attachRef(map[string]any{"k": "map", "t": tName, "len": n, "entries": entries}, end < len(keys))
 
 	case reflect.Struct:
 		rt := rv.Type()
@@ -678,7 +729,7 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 			tName = rt.String()
 		}
 		if depth >= maxDepth {
-			return map[string]any{"k": "struct", "t": tName, "fields": []any{}}
+			return attachRef(map[string]any{"k": "struct", "t": tName, "fields": []any{}}, rv.NumField() > 0)
 		}
 		fields := make([]any, 0, rv.NumField())
 		for i := 0; i < rv.NumField(); i++ {
@@ -686,7 +737,7 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 			if !f.IsExported() {
 				continue
 			}
-			fields = append(fields, []any{f.Name, summarizeValue(rv.Field(i).Interface(), depth+1, maxDepth, maxItems, seen)})
+			fields = append(fields, []any{f.Name, summarizeValue(rv.Field(i).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0)})
 		}
 		return map[string]any{"k": "struct", "t": tName, "fields": fields}
 

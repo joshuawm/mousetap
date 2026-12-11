@@ -143,6 +143,8 @@ export class BrowserJsAdapter extends DebugAdapter {
     if (!this.#session) {
       if (cmdObj.cmd === "eval") {
         this.emit({ event: "evalResult", result: null, error: "No active debug session." });
+      } else if (cmdObj.cmd === "expand") {
+        this.emit({ event: "expandResult", reqId: cmdObj.reqId, ref: cmdObj.ref, value: null, error: "No active debug session." });
       }
       return;
     }

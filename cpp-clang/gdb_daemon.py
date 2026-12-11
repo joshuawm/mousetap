@@ -889,6 +889,23 @@ class GdbMiSession:
             "locals": locals_out,
         }
 
+    def expand_ref(self, ref: int, start: int = 0, count: int = 32) -> Tuple[bool, Any]:
+        escaped = _escape_mi_arg(f"lc-expand {int(ref)} {int(start)} {int(count)}")
+        res, lines = self.cmd(f'-interpreter-exec console "{escaped}"', timeout=60.0)
+        ok_payload = self._extract_tagged_console_payload(lines, "LC_EXPAND:")
+        if ok_payload is not None:
+            try:
+                return True, json.loads(ok_payload)
+            except Exception as e:
+                return False, f"LC_EXPAND parse failed: {e}"
+        err_payload = self._extract_tagged_console_payload(lines, "LC_EXPAND_ERR:")
+        if err_payload is not None:
+            try:
+                return False, json.loads(err_payload)
+            except Exception:
+                return False, err_payload
+        return False, "Expand not supported or failed"
+
     def eval_expr(self, expr: str) -> Tuple[bool, Any]:
         escaped = _escape_mi_arg(f"lc-eval {expr}")
         res, lines = self.cmd(f'-interpreter-exec console "{escaped}"', timeout=60.0)
@@ -2153,6 +2170,21 @@ class CppDebugDaemon:
                         self.emit({"event": "evalResult", "error": str(val)})
                     continue
 
+                if kind == "expand":
+                    req_id = msg.get("reqId")
+                    ref = msg.get("ref")
+                    start = max(0, int(msg.get("start") or 0))
+                    count = min(128, max(1, int(msg.get("count") or 32)))
+                    if not isinstance(ref, int) or ref <= 0:
+                        self.emit({"event": "expandResult", "reqId": req_id, "ref": ref, "value": None, "error": "Invalid ref."})
+                    else:
+                        ok, val = self.gdb.expand_ref(ref, start, count)
+                        if ok:
+                            self.emit({"event": "expandResult", "reqId": req_id, "ref": ref, "value": val})
+                        else:
+                            self.emit({"event": "expandResult", "reqId": req_id, "ref": ref, "value": None, "error": str(val)})
+                    continue
+
                 if kind == "setBreakpoints":
                     bps = msg.get("breakpoints") or []
                     self._apply_breakpoints(bps, src_name, line_offset, user_line_count)
@@ -2326,6 +2358,12 @@ class CppDebugDaemon:
                 self._resume_queue.put(("eval", msg))
             else:
                 self.emit({"event": "evalResult", "error": "Program is running; pause before evaluating."})
+            return
+        if cmd == "expand":
+            if self._paused:
+                self._resume_queue.put(("expand", msg))
+            else:
+                self.emit({"event": "expandResult", "reqId": msg.get("reqId"), "ref": msg.get("ref"), "value": None, "error": "Program is running; pause before expanding."})
             return
         if cmd == "setBreakpoints":
             bps = msg.get("breakpoints") or []

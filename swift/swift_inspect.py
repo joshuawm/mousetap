@@ -84,33 +84,48 @@ def _decode_swift_string_dval(addr):
     return _d_str(s)
 
 
-def _decode_swift_array_storage(storage, elem_kind):
+_REF_TABLE = [None]
+
+
+def _alloc_ref(entry):
+    _REF_TABLE.append(entry)
+    return len(_REF_TABLE) - 1
+
+
+def _decode_swift_array_storage(storage, elem_kind, start=0, max_items=MAX_ITEMS):
     if storage == 0:
         return {"k": "seq", "t": f"[{elem_kind}]", "len": 0, "items": []}
     count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
     if count < 0 or count > 4096:
         return {"k": "seq", "t": f"[{elem_kind}]", "len": 0, "items": []}
-    n = min(count, MAX_ITEMS)
+    s = min(start, count)
+    end = min(count, s + max_items)
+    n = end - s
+    res = None
     if elem_kind == "Int":
-        raw = _read_bytes(storage + 32, n * 8)
+        raw = _read_bytes(storage + 32 + s * 8, n * 8)
         items = [_d_int(x) for x in struct.unpack(f"<{n}q", raw)]
-        return {"k": "seq", "t": "[Int]", "len": count, "items": items}
-    if elem_kind == "Double":
-        raw = _read_bytes(storage + 32, n * 8)
+        res = {"k": "seq", "t": "[Int]", "len": count, "items": items}
+    elif elem_kind == "Double":
+        raw = _read_bytes(storage + 32 + s * 8, n * 8)
         items = [_d_float(x) for x in struct.unpack(f"<{n}d", raw)]
-        return {"k": "seq", "t": "[Double]", "len": count, "items": items}
-    if elem_kind == "String":
-        items = [_decode_swift_string_dval(storage + 32 + i * 16) for i in range(n)]
-        return {"k": "seq", "t": "[String]", "len": count, "items": items}
-    if elem_kind == "[Int]":
-        ptrs = struct.unpack(f"<{n}Q", _read_bytes(storage + 32, n * 8))
+        res = {"k": "seq", "t": "[Double]", "len": count, "items": items}
+    elif elem_kind == "String":
+        items = [_decode_swift_string_dval(storage + 32 + i * 16) for i in range(s, end)]
+        res = {"k": "seq", "t": "[String]", "len": count, "items": items}
+    elif elem_kind == "[Int]":
+        ptrs = struct.unpack(f"<{n}Q", _read_bytes(storage + 32 + s * 8, n * 8))
         items = [_decode_swift_array_storage(p, "Int") for p in ptrs]
-        return {"k": "seq", "t": "[[Int]]", "len": count, "items": items}
-    if elem_kind == "[String]":
-        ptrs = struct.unpack(f"<{n}Q", _read_bytes(storage + 32, n * 8))
+        res = {"k": "seq", "t": "[[Int]]", "len": count, "items": items}
+    elif elem_kind == "[String]":
+        ptrs = struct.unpack(f"<{n}Q", _read_bytes(storage + 32 + s * 8, n * 8))
         items = [_decode_swift_array_storage(p, "String") for p in ptrs]
-        return {"k": "seq", "t": "[[String]]", "len": count, "items": items}
-    return {"k": "seq", "t": "Array", "len": count, "items": []}
+        res = {"k": "seq", "t": "[[String]]", "len": count, "items": items}
+    else:
+        return {"k": "seq", "t": "Array", "len": count, "items": []}
+    if end < count:
+        res["ref"] = _alloc_ref(("arr", storage, elem_kind))
+    return res
 
 
 def _decode_swift_dict(storage, mangled):
@@ -328,6 +343,8 @@ class LcLocalsCmd(gdb.Command):
         super().__init__("lc-locals", gdb.COMMAND_DATA)
 
     def invoke(self, arg, from_tty):
+        global _REF_TABLE
+        _REF_TABLE = [None]
         frame = gdb.selected_frame()
         sal = frame.find_sal()
         block = frame.block()
@@ -365,5 +382,29 @@ class LcEvalCmd(gdb.Command):
             gdb.write("LC_EVAL_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
 
 
+class LcExpandCmd(gdb.Command):
+    def __init__(self):
+        super().__init__("lc-expand", gdb.COMMAND_DATA)
+
+    def invoke(self, arg, from_tty):
+        parts = arg.strip().split()
+        try:
+            ref = int(parts[0])
+            start = max(0, int(parts[1])) if len(parts) > 1 else 0
+            count = min(128, max(1, int(parts[2]))) if len(parts) > 2 else 32
+            if ref <= 0 or ref >= len(_REF_TABLE):
+                gdb.write("LC_EXPAND_ERR:" + json.dumps("Invalid or expired ref.", separators=(",", ":")) + "\n")
+                return
+            tag, storage, elem_kind = _REF_TABLE[ref]
+            if tag == "arr":
+                res = _decode_swift_array_storage(storage, elem_kind, start=start, max_items=count)
+                gdb.write("LC_EXPAND:" + json.dumps(res, separators=(",", ":")) + "\n")
+            else:
+                gdb.write("LC_EXPAND_ERR:" + json.dumps("Unsupported ref kind.", separators=(",", ":")) + "\n")
+        except Exception as e:
+            gdb.write("LC_EXPAND_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
+
+
 LcLocalsCmd()
 LcEvalCmd()
+LcExpandCmd()
