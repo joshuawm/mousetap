@@ -38,7 +38,7 @@ const lcDir = process.argv[2];
 const erofsOut = process.argv[3];
 const updateOnly = process.argv[4] === "1";
 
-const distro = updateOnly ? erofsOut : await fetchDistro("alpine");
+const distro = updateOnly ? erofsOut : process.env.ALPINE_EROFS || await fetchDistro("alpine");
 const vm = await createKernel({
 	kernel,
 	distro,
@@ -63,7 +63,7 @@ JVM_DIR=/usr/lib/jvm/java-21-openjdk
 rm -rf /opt/lc-debug/jre
 "$JVM_DIR/bin/jlink" \
     -J-XX:TieredStopAtLevel=1 -J-XX:CICompilerCount=1 \
-    --add-modules java.base,java.compiler,jdk.compiler,java.management${erofsOut.endsWith("kotlin-base.erofs") ? ",java.desktop,jdk.unsupported" : ""} \
+    --add-modules java.base,java.compiler,jdk.compiler,java.management${erofsOut.endsWith("kotlin-base.erofs") ? ",java.desktop,java.logging,java.naming,jdk.unsupported,jdk.zipfs" : ""} \
     --strip-java-debug-attributes \
     --no-header-files \
     --no-man-pages \

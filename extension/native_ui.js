@@ -787,8 +787,11 @@
           let vizEl = null;
           if (retType === "TreeNode" && Array.isArray(ev.returnValue)) vizEl = renderTreeSvg(ev.returnValue);
           else if (retType === "ListNode" && Array.isArray(ev.returnValue)) vizEl = renderListDiagram(ev.returnValue);
-          showResult(true, JSON.stringify(ev.returnValue), vizEl);
-          setStatus("done", `Return = ${JSON.stringify(ev.returnValue)}`);
+          const value = ev.returnValue;
+          const text = value?.k === "int" && typeof value.v === "string" && /^-?\d+$/.test(value.v)
+            ? value.v : JSON.stringify(value);
+          showResult(true, text, vizEl);
+          setStatus("done", `Return = ${text}`);
         }
         break;
       case "error":

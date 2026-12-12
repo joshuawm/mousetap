@@ -219,7 +219,6 @@ export class UnkernelProvider extends DebugAdapter {
   #encoder = new TextEncoder();
   #decoder = new TextDecoder();
   #readLoopActive = false;
-  #dropReplayedUntilStart = false;
   #assetObjectUrls = [];
 
   constructor(onEvent, { language }) {
@@ -307,9 +306,8 @@ export class UnkernelProvider extends DebugAdapter {
         if (needsWasi && typeof sdk.serveWasiPrograms === "function" && this.#vm.vsock) {
           this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock, wasiOpts);
         }
-        this.#tty = await this.#vm.attach(snapshot.ttys[0].id);
+        this.#tty = await this.#vm.attach(snapshot.ttys[0].id, { replay: false });
         this.#reader = this.#tty.output.getReader();
-        this.#dropReplayedUntilStart = true;
         this.ready = true;
         this.emit({ event: "ready" });
         this.#startReadLoop();
@@ -488,9 +486,6 @@ export class UnkernelProvider extends DebugAdapter {
       this.emit({ event: "error", message: "unkernel daemon is not running." });
       return;
     }
-    if (payload.cmd === "start") {
-      this.#dropReplayedUntilStart = false;
-    }
     const line = JSON.stringify(payload) + "\n";
     if (this.#tty) {
       await this.#tty.write(line);
@@ -517,7 +512,6 @@ export class UnkernelProvider extends DebugAdapter {
           if (!line) continue;
           try {
             const ev = JSON.parse(line);
-            if (this.#dropReplayedUntilStart) continue;
             if (ev.event === "ready") {
               if (this.ready) continue;
               this.ready = true;

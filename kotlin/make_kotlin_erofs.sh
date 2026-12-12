@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Build /data/lc-debug/assets/lang-kotlin.erofs on top of lang-java.erofs (reuses trimmed OpenJDK 21!).
+# Build the Kotlin compiler and daemon on a dedicated OpenJDK 21 runtime.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -10,7 +10,7 @@ MKFS_EROFS="${MKFS_EROFS:-mkfs.erofs}"
 TAR_OUT="$ASSETS_DIR/lang-kotlin.tar"
 EROFS_OUT="$ASSETS_DIR/lang-kotlin.erofs"
 JAVA_EROFS="$ASSETS_DIR/kotlin-base.erofs"
-if [ ! -f "$JAVA_EROFS" ]; then
+if [ ! -f "$JAVA_EROFS" ] || [ "$LC_DIR/java/make_java_erofs.sh" -nt "$JAVA_EROFS" ]; then
     sh "$LC_DIR/java/make_java_erofs.sh" --kotlin-base
 fi
 BUILD_DATA="/tmp/lc-kotlin-build-data.img"
@@ -31,7 +31,7 @@ unzip -q -j "$HOST_DL/kt.zip" \
     -d "$HOST_DL/jars"
 rm -f "$HOST_DL/kt.zip"
 
-echo "[make_kotlin_erofs] Booting lang-java.erofs in unkernel to add trimmed Kotlin 2.1.20 + LcKotlinDaemon..."
+echo "[make_kotlin_erofs] Booting kotlin-base.erofs in unkernel to add trimmed Kotlin 2.1.20 + LcKotlinDaemon..."
 
 node --experimental-wasm-jspi - "$LC_DIR" "$JAVA_EROFS" "$BUILD_DATA" "$HOST_DL/jars" <<'EOF'
 const { sdk, kernel: kernelPath } = await import(`${process.argv[2]}/scripts/sdk.mjs`);
@@ -58,7 +58,10 @@ const vm = await createKernel({
 
 const guestScript = `
 set -eu
-java --list-modules | grep '^java.desktop@'
+modules=$(java --list-modules)
+for module in java.desktop java.logging java.naming jdk.unsupported jdk.zipfs; do
+    echo "$modules" | grep -F "$module@"
+done
 mkdir -p /opt/lc-debug/kotlin
 cp /mnt/jars/*.jar /opt/lc-debug/kotlin/
 chmod 644 /opt/lc-debug/kotlin/*.jar
