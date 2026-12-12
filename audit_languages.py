@@ -75,7 +75,7 @@ def probe_watch(panel, expression):
     return value.text_content().strip() == "41" and not row.locator(".val-err").count()
 
 
-def audit(page, language, report, deep=False):
+def audit(page, language, report, deep=False, pause_seconds=0):
     code = CASES[language]
     line = next(index for index, text in enumerate(code.splitlines(), 1) if "+" in text)
     panel, toolbar, start = start_case(page, language, code, line)
@@ -95,6 +95,9 @@ def audit(page, language, report, deep=False):
                 raise AssertionError(status)
             report["breakpoint"] = True
             report["first_pause_ms"] = round((monotonic() - start) * 1000)
+            if pause_seconds:
+                page.wait_for_timeout(pause_seconds * 1000)
+                report["pause_seconds"] = pause_seconds
             report["locals"] = panel.locator("#p-vars").inner_text()[:120]
             if deep:
                 name = {"php": "$x", "erlang": "X"}.get(language, "x")
@@ -290,6 +293,7 @@ def expansion_case(page, language, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pause-seconds", type=int, default=0, help="Wait at the first breakpoint before stepping")
     parser.add_argument("languages", nargs="*")
     parser.add_argument("--profile", choices=["store", "full"], default="full")
     parser.add_argument("--expand", action="store_true", help="Verify a 96-element array on Expand-capable runtimes")
@@ -324,7 +328,7 @@ def main():
                         report = {"language": language, "expanded": False}
                         report["expanded"] = expansion_case(page, language, report)
                     else:
-                        audit(page, language, report, args.deep)
+                        audit(page, language, report, args.deep, args.pause_seconds)
                     if args.deep:
                         for kind in structures:
                             page.close()

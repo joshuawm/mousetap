@@ -308,6 +308,7 @@
   }
 
   function toggleBreakpoint(lineNumber) {
+    if (!isProblemPage()) return;
     if (!Number.isInteger(lineNumber) || lineNumber < 1) return;
     if (breakpoints.has(lineNumber)) {
       breakpoints.delete(lineNumber);
@@ -379,7 +380,12 @@
     );
   }
 
+  function isProblemPage() {
+    return /^\/problems\/[^/]+/.test(location.pathname);
+  }
+
   function tryAttachMonaco() {
+    if (!isProblemPage()) return;
     ensureStyles();
     bindDomGutterFallback();
     const model = pickBestModel();
@@ -416,6 +422,22 @@
     if (event.source !== window) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
+    if (!isProblemPage()) {
+      if (msg.type === "LC_DEBUG_RESET") {
+        breakpoints.clear();
+        activeLine = null;
+        clearTimeout(contentNotifyTimer);
+        watchModelContent(null);
+        try { editorMouseDisposable?.dispose(); } catch {}
+        try { boundEditor?.deltaDecorations(decorationIds, []); } catch {}
+        try { boundModel?.deltaDecorations(modelDecorationIds, []); } catch {}
+        editorMouseDisposable = boundEditor = boundModel = null;
+        decorationIds = [];
+        modelDecorationIds = [];
+        document.getElementById(STYLE_ID)?.remove();
+      }
+      return;
+    }
 
     if (msg.type === "LC_DEBUG_READ_MONACO") {
       const result = readMonacoState();

@@ -2232,6 +2232,7 @@ class CppDebugDaemon:
                         # No stop record (e.g. program exited without one in
                         # some sync flows): fall back to waiting.
                         pass
+                stop_deadline = time.monotonic() + STOP_WAIT_TIMEOUT
                 break  # resume the stop-wait loop
 
     # -- Rust panic reporting -------------------------------------------------

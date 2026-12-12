@@ -14,6 +14,7 @@ import json
 import linecache
 import math
 import sys
+import time
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -350,8 +351,6 @@ class LeetCodeDebugger(bdb.Bdb):
                 # (single-threaded daemon; works under cooperative scheduling).
                 self._poll_stdin_nonblocking()
             if MAX_SECONDS and (self._steps & _TIME_CHECK_MASK) == 0:
-                import time
-
                 if time.monotonic() >= self._deadline:
                     raise _TimeLimitExceeded
         return self._run_tracer
@@ -390,8 +389,6 @@ class LeetCodeDebugger(bdb.Bdb):
             if self._steps >= MAX_STEPS:
                 raise _TimeLimitExceeded
         if MAX_SECONDS and (self._steps & _TIME_CHECK_MASK) == 0:
-            import time
-
             if time.monotonic() >= self._deadline:
                 raise _TimeLimitExceeded
         if (self._steps & 0x3FF) == 0:
@@ -486,7 +483,12 @@ class LeetCodeDebugger(bdb.Bdb):
             if self.stopframe is None:
                 self._set_stopinfo(None, None)
             return
-        self._pause(frame)
+        paused_at = time.monotonic()
+        try:
+            self._pause(frame)
+        finally:
+            if self._deadline:
+                self._deadline += time.monotonic() - paused_at
 
     def user_return(self, frame: Any, return_value: Any) -> None:
         self._check_run_limits()
@@ -681,8 +683,6 @@ class LeetCodeDebugger(bdb.Bdb):
         self._steps = 0
         self._deadline = 0.0
         if MAX_SECONDS:
-            import time
-
             self._deadline = time.monotonic() + MAX_SECONDS
 
         # Populate linecache so bdb.set_break() and tracebacks see the virtual source.
