@@ -198,6 +198,9 @@ public:
 };
 `;
 
+const integer = value => ({ k: "int", v: String(value) });
+const tree = (...values) => ({ k: "tree", val: integer(values[0]), nodes: values.map(integer) });
+
 async function main() {
 	const t0 = performance.now();
 	const erofsPath = process.env.LANG_CPP_EROFS || path.resolve(__dirname, "../assets/lang-cpp.erofs");
@@ -269,16 +272,18 @@ async function main() {
 		assert.equal(tsStop1.event, "stopped");
 		assert.equal(tsStop1.line, 7);
 		assert.equal(tsStop1.function, "twoSum");
-		assert.equal(tsStop1.locals.i, 0);
-		assert.deepEqual(tsStop1.locals.nums, [2, 7, 11, 15]);
-		assert.deepEqual(tsStop1.locals.seen, {});
+		assert.deepEqual(tsStop1.locals.i, integer(0));
+		assert.equal(tsStop1.locals.nums.k, "seq");
+		assert.deepEqual(tsStop1.locals.nums.items, [2, 7, 11, 15].map(integer));
+		assert.equal(tsStop1.locals.seen.k, "map");
+		assert.deepEqual(tsStop1.locals.seen.entries, []);
 		assert.equal(tsStop1.stdout, "checking 0:2\n");
 
 		await client.send({ cmd: "eval", expr: "target - nums[i]" });
 		const tsEval = await client.recv();
 		console.log("  eval 'target - nums[i]':", JSON.stringify(tsEval));
 		assert.equal(tsEval.event, "evalResult");
-		assert.equal(tsEval.result, 7);
+		assert.deepEqual(tsEval.result, integer(7));
 
 		const tStep = performance.now();
 		await client.send({ cmd: "stepOver" });
@@ -286,15 +291,15 @@ async function main() {
 		console.log(`  stepOver (${(performance.now() - tStep).toFixed(0)} ms):`, JSON.stringify(tsStep));
 		assert.equal(tsStep.event, "stopped");
 		assert.equal(tsStep.line, 8);
-		assert.equal(tsStep.locals.need, 7);
+		assert.deepEqual(tsStep.locals.need, integer(7));
 
 		await client.send({ cmd: "continue" });
 		const tsStop2 = await client.recv();
 		console.log("  stop2 (iter 2):", JSON.stringify(tsStop2));
 		assert.equal(tsStop2.event, "stopped");
 		assert.equal(tsStop2.line, 7);
-		assert.equal(tsStop2.locals.i, 1);
-		assert.deepEqual(tsStop2.locals.seen, { "2": 0 });
+		assert.deepEqual(tsStop2.locals.i, integer(1));
+		assert.deepEqual(tsStop2.locals.seen.entries, [[integer(2), integer(0)]]);
 		assert.equal(tsStop2.stdout, "checking 0:2\nchecking 1:7\n");
 
 		await client.send({ cmd: "continue" });
@@ -322,21 +327,13 @@ async function main() {
 		assert.equal(invStop1.event, "stopped");
 		assert.equal(invStop1.line, 5);
 		assert.equal(invStop1.function, "invertTree");
-		assert.deepEqual(invStop1.locals.root, {
-			$type: "TreeNode",
-			val: 4,
-			tree: [4, 2, 7, 1, 3, 6, 9],
-		});
+		assert.partialDeepStrictEqual(invStop1.locals.root, tree(4, 2, 7, 1, 3, 6, 9));
 
 		await client.send({ cmd: "eval", expr: "root->left" });
 		const invEval = await client.recv();
 		console.log("  eval 'root->left':", JSON.stringify(invEval));
 		assert.equal(invEval.event, "evalResult");
-		assert.deepEqual(invEval.result, {
-			$type: "TreeNode",
-			val: 2,
-			tree: [2, 1, 3],
-		});
+		assert.partialDeepStrictEqual(invEval.result, tree(2, 1, 3));
 
 		// Step into recursive call on root->left (val=2)
 		await client.send({ cmd: "continue" });
@@ -344,11 +341,7 @@ async function main() {
 		console.log("  stop2 (recursive left):", JSON.stringify(invStop2));
 		assert.equal(invStop2.event, "stopped");
 		assert.equal(invStop2.line, 5);
-		assert.deepEqual(invStop2.locals.root, {
-			$type: "TreeNode",
-			val: 2,
-			tree: [2, 1, 3],
-		});
+		assert.partialDeepStrictEqual(invStop2.locals.root, tree(2, 1, 3));
 
 		// Continue through remaining recursive calls until exited
 		let invExit;
@@ -423,13 +416,13 @@ async function main() {
 		assert.equal(dblStop.event, "stopped");
 		assert.equal(dblStop.line, 4);
 		// Line 4 is `double r = a * b;` — r is not initialized yet at the stop.
-		assert.equal(dblStop.locals.a, 0.1);
-		assert.equal(dblStop.locals.b, 3);
+		assert.deepEqual(dblStop.locals.a, { k: "float", v: 0.1 });
+		assert.deepEqual(dblStop.locals.b, { k: "float", v: 3 });
 		await client.send({ cmd: "eval", expr: "a * b" });
 		const dblEval = await client.recv();
 		console.log("  eval 'a * b':", JSON.stringify(dblEval));
 		assert.equal(dblEval.event, "evalResult");
-		assert.equal(dblEval.result, 0.30000000000000004);
+		assert.deepEqual(dblEval.result, { k: "float", v: 0.30000000000000004 });
 		await client.send({ cmd: "continue" });
 		const dblExit = await client.recv();
 		console.log("  exited:", JSON.stringify(dblExit));

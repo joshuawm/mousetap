@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sdk, kernel as KERNEL_WASM } from "./sdk.mjs";
+import { languages } from "../core/registry.ts";
 import zlib from "node:zlib";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -23,19 +24,11 @@ const { createKernel, decodeSnapshot, encodeSnapshot, serveWasiPrograms } = sdk;
 // fallback so snapshot and fallback paths behave identically. Untouched zero
 // pages are omitted by encodeSnapshot(), so larger memoryMiB adds ~0 MB to the
 // compressed snapshot file.
-const TARGETS = {
+const fixtures = {
   python: {
-    distro: path.join(ASSETS, "base-thin.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "python3 -u /opt/lc-debug/dbg_daemon.py",
-    wasi: false,
     warmup: null,
   },
   java: {
-    distro: path.join(ASSETS, "lang-java.erofs"),
-    memoryMiB: 384,
-    daemonCmd: "java -Xmx256m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/java LcJavaDaemon",
-    wasi: false,
     // Run one tiny compile+exec so jdk.compiler (javac) and AST instrumentor
     // classes are loaded and C1-JITted before the snapshot is taken.
     warmup: {
@@ -52,38 +45,18 @@ const TARGETS = {
   },
   // Shared snapshot for both C and C++ (gdb_daemon.py switches dynamically via start.language).
   cpp: {
-    distro: path.join(ASSETS, "lang-cpp.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py",
-    wasi: true,
     warmup: null,
   },
   rust: {
-    distro: path.join(ASSETS, "lang-rust.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang rust",
-    wasi: true,
     warmup: null,
   },
   php: {
-    distro: path.join(ASSETS, "lang-php.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "php /opt/lc-debug/php/dbg_daemon.php",
-    wasi: false,
     warmup: null,
   },
   ruby: {
-    distro: path.join(ASSETS, "lang-ruby.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "ruby --disable-gems /opt/lc-debug/ruby/dbg_daemon.rb",
-    wasi: false,
     warmup: null,
   },
   csharp: {
-    distro: path.join(ASSETS, "lang-csharp.erofs"),
-    memoryMiB: 384,
-    daemonCmd: "env DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_NOLOGO=1 dotnet /opt/lc-debug/csharp/LcCSharpDaemon.dll",
-    wasi: false,
     // Pre-warm Roslyn + AST rewriter in RAM before snapshot so user runs compile in ~0.85 s instead of ~25 s.
     warmup: {
       cmd: "start",
@@ -98,10 +71,6 @@ const TARGETS = {
     },
   },
   kotlin: {
-    distro: path.join(ASSETS, "lang-kotlin.erofs"),
-    memoryMiB: 512,
-    daemonCmd: "java -Xmx384m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/kotlin:/opt/lc-debug/kotlin/* LcKotlinDaemon",
-    wasi: false,
     // Pre-warm K2JVMCompiler + pinned KotlinCoreEnvironment in RAM before snapshot (2 runs: ~133 s cold -> ~16 s warm).
     warmup: [
       {
@@ -129,10 +98,6 @@ const TARGETS = {
     ],
   },
   dart: {
-    distro: path.join(ASSETS, "lang-dart.erofs"),
-    memoryMiB: 384,
-    daemonCmd: "/opt/dart/dart-sdk/bin/dartvm --enable-vm-service=0 --disable-service-auth-codes --no-dds /opt/lc-debug/dart/dbg_daemon.dart",
-    wasi: false,
     // Pre-warm kernel_service, vm_platform_strong.dill, VM Service WS, and Isolate.spawnUri JIT before snapshot.
     warmup: [
       {
@@ -160,17 +125,9 @@ const TARGETS = {
     ],
   },
   swift: {
-    distro: path.join(ASSETS, "lang-swift.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "python3 -u /opt/lc-debug/gdb_daemon.py --lang swift",
-    wasi: true,
     warmup: null,
   },
   erlang: {
-    distro: path.join(ASSETS, "lang-beam.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "erl -noshell -pa /opt/lc-debug/erlang -s lc_dbg_daemon main",
-    wasi: false,
     warmup: {
       cmd: "start",
       metaData: {
@@ -184,10 +141,6 @@ const TARGETS = {
     },
   },
   elixir: {
-    distro: path.join(ASSETS, "lang-beam.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "elixir /opt/lc-debug/elixir/dbg_daemon.exs",
-    wasi: false,
     warmup: {
       cmd: "start",
       metaData: {
@@ -201,10 +154,6 @@ const TARGETS = {
     },
   },
   racket: {
-    distro: path.join(ASSETS, "lang-racket.erofs"),
-    memoryMiB: 256,
-    daemonCmd: "/opt/racket/bin/racket /opt/lc-debug/racket/dbg_daemon.rkt",
-    wasi: false,
     warmup: {
       cmd: "start",
       metaData: {
@@ -218,10 +167,6 @@ const TARGETS = {
     },
   },
   scala: {
-    distro: path.join(ASSETS, "lang-scala.erofs"),
-    memoryMiB: 512,
-    daemonCmd: "java -Xmx384m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp /opt/lc-debug/scala/classes:/opt/lc-debug/scala/* LcScalaDaemon",
-    wasi: false,
     warmup: [
       {
         cmd: "start",
@@ -268,6 +213,15 @@ async function readUntilJsonEvent(reader, dec, carryRef, eventName) {
     carryRef.buf += dec.decode(value, { stream: true });
   }
 }
+
+const TARGETS = Object.fromEntries(languages.filter(spec => spec.guest && spec.group === spec.id)
+  .map(({ id, guest }) => [id, {
+    distro: path.join(ASSETS, guest.image),
+    memoryMiB: guest.memoryMiB,
+    daemonCmd: guest.daemon.join(" "),
+    warmup: fixtures[id]?.warmup,
+    wasi: guest.hostModules.length > 0,
+  }]));
 
 async function buildOne(lang) {
   const spec = TARGETS[lang];
