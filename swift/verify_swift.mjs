@@ -3,7 +3,7 @@
 //
 // End-to-end verification of WASI Swift 6.3.3 debugging in unkernel:
 //   - Restores assets/snap-swift.kwsnap.dr on assets/lang-swift.erofs (256 MiB)
-//   - Serves host WASI modules via serveWasiPrograms({ resolveModule }) from
+//   - Serves host WASI modules via serveWasiPrograms({ hostModules }) from
 //     assets/swift-frontend.wasm.dr and assets/llvm.wasm.dr (exact browser stub path)
 //   - Tests: twoSum (cold compile+stop, locals, eval, stepOver, continue -> [0,1]),
 //     hot-edit twoSum recompile latency, compile error user-line remapping,
@@ -17,22 +17,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
-import {
-  compileWasiModule,
+import { sdk, kernel as KERNEL_WASM } from "../scripts/sdk.mjs";
+const {
+  prepareWasiModule,
   createKernel,
   decodeSnapshot,
   openDistroDisk,
   serveWasiPrograms,
-} from "/data/unkernel/js/node.ts";
+} = sdk;
 
 import { validateDVal, validateLocals } from "../extension/dval.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const ASSETS = path.join(ROOT, "assets");
-const KERNEL_WASM = fs.existsSync(path.join(ROOT, "extension/vendor/unkernel/unkernel.wasm"))
-  ? path.join(ROOT, "extension/vendor/unkernel/unkernel.wasm")
-  : "/data/unkernel/vendor/build/bundle/unkernel.wasm";
 
 class TtyJsonClient {
   #tty;
@@ -218,8 +216,8 @@ async function main() {
 
   const tCompileWasi0 = performance.now();
   const [hostSwiftFrontend, hostLlvm, kernelBytes] = await Promise.all([
-    compileWasiModule(zlib.inflateRawSync(fs.readFileSync(swiftWasmPath))),
-    compileWasiModule(zlib.inflateRawSync(fs.readFileSync(llvmWasmPath))),
+    prepareWasiModule(zlib.inflateRawSync(fs.readFileSync(swiftWasmPath))),
+    prepareWasiModule(zlib.inflateRawSync(fs.readFileSync(llvmWasmPath))),
     Promise.resolve(fs.readFileSync(KERNEL_WASM)),
   ]);
   const wasiCompileMs = performance.now() - tCompileWasi0;
@@ -243,13 +241,7 @@ async function main() {
   const wasiLogs = [];
   const wasi = serveWasiPrograms(vm.vsock, {
     log: (m) => wasiLogs.push(m),
-    resolveModule: ({ name, size }) => {
-      if (size !== 8) return null;
-      const base = (name || "").split("/").pop() || "";
-      if (base.includes("swift-frontend")) return hostSwiftFrontend;
-      if (base.includes("llvm") || base.includes("clang") || base.includes("ld.lld")) return hostLlvm;
-      return null;
-    },
+    hostModules: { llvm: hostLlvm, "swift-frontend": hostSwiftFrontend },
   });
 
   const tty = await vm.attach(snapshot.ttys[0].id);

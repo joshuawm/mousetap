@@ -248,8 +248,8 @@ function loadCompiledWasiModule(sdk, url, expectedSha256 = null) {
   if (!url) {
     return Promise.reject(new Error("Host WASI compiler URL is not configured."));
   }
-  if (typeof sdk?.compileWasiModule !== "function") {
-    return Promise.reject(new Error("unkernel SDK does not export compileWasiModule(). Run scripts/sync_vendor.sh."));
+  if (typeof sdk?.prepareWasiModule !== "function") {
+    return Promise.reject(new Error("unkernel SDK does not export prepareWasiModule(). Run scripts/sync_vendor.sh."));
   }
   const cacheKey = `${url}#${expectedSha256 || ""}`;
   let p = compiledWasiCache.get(cacheKey);
@@ -280,17 +280,17 @@ function loadCompiledWasiModule(sdk, url, expectedSha256 = null) {
       if (isCompressed) {
         const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
         const stream = new Blob([drBytes]).stream().pipeThrough(new DecompressionStream(fmt));
-        return await sdk.compileWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
+        return await sdk.prepareWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
       }
-      return await sdk.compileWasiModule(drBytes);
+      return await sdk.prepareWasiModule(drBytes);
     }
     if (isCompressed) {
       if (!resp.body) throw new Error(`Response body missing for '${url}'.`);
       const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
       const stream = resp.body.pipeThrough(new DecompressionStream(fmt));
-      return await sdk.compileWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
+      return await sdk.prepareWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
     }
-    return await sdk.compileWasiModule(resp);
+    return await sdk.prepareWasiModule(resp);
   })();
   p.catch(() => {
     if (compiledWasiCache.get(cacheKey) === p) compiledWasiCache.delete(cacheKey);
@@ -503,27 +503,11 @@ export class UnkernelAdapter extends DebugAdapter {
       throw err;
     }
 
-    const wasiOpts =
-      hostLlvm || hostRustc || hostSwiftFrontend
-        ? {
-            // Only substitute the 8-byte \0asm stubs installed in the slim EROFS
-            // images; real user WASI binaries of other sizes pass through untouched.
-            resolveModule: ({ name, size }) => {
-              if (size !== 8) return null;
-              const base = (name || "").split("/").pop() || "";
-              if (hostLlvm && (base.includes("llvm") || base.includes("clang") || base.includes("ld.lld"))) {
-                return hostLlvm;
-              }
-              if (hostRustc && base.includes("rustc")) {
-                return hostRustc;
-              }
-              if (hostSwiftFrontend && base.includes("swift-frontend")) {
-                return hostSwiftFrontend;
-              }
-              return null;
-            },
-          }
-        : undefined;
+    const hostModules = {};
+    if (hostLlvm) hostModules.llvm = hostLlvm;
+    if (hostRustc) hostModules.rustc = hostRustc;
+    if (hostSwiftFrontend) hostModules["swift-frontend"] = hostSwiftFrontend;
+    const wasiOpts = { hostModules };
 
     const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512, swift: 256, erlang: 256, elixir: 256, racket: 256, scala: 512 };
     const guestMemoryMiB = memMap[this.#language] || 256;

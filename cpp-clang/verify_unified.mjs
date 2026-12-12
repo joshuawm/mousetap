@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { compileWasiModule, createKernel, openDisk, serveWasiPrograms, nodeFs } from "/data/unkernel/js/node.ts";
+import { sdk, kernel } from "../scripts/sdk.mjs";
+const { prepareWasiModule, createKernel, openDisk, serveWasiPrograms, nodeFs } = sdk;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -206,6 +207,7 @@ async function main() {
 		: {};
 	const distro = await openDisk(erofsPath, { readOnly: true });
 	const vm = await createKernel({
+		kernel,
 		distro,
 		mounts,
 	});
@@ -214,19 +216,11 @@ async function main() {
 	const fsMod = await import("node:fs");
 	if (fsMod.existsSync(llvmDrPath)) {
 		const { inflateRawSync } = await import("node:zlib");
-		hostLlvm = await compileWasiModule(inflateRawSync(fsMod.readFileSync(llvmDrPath)));
+		hostLlvm = await prepareWasiModule(inflateRawSync(fsMod.readFileSync(llvmDrPath)));
 	}
 	const wasi = serveWasiPrograms(
 		vm.vsock,
-		hostLlvm
-			? {
-				resolveModule: ({ name, size }) => {
-					if (size !== 8) return null;
-					const base = (name || "").split("/").pop() || "";
-					return (base.includes("llvm") || base.includes("clang") || base.includes("ld.lld")) ? hostLlvm : null;
-				},
-			}
-			: undefined,
+		{ hostModules: { llvm: hostLlvm } },
 	);
 
 	try {

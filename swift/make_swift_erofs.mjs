@@ -18,7 +18,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import {
+import { sdk, guestReference, kernel as KERNEL_WASM } from "../scripts/sdk.mjs";
+const {
   bundledBoot,
   createImageFromKwsparse,
   createKernel,
@@ -27,13 +28,12 @@ import {
   nodeFs,
   openDisk,
   serveWasiPrograms,
-} from "/data/unkernel/js/node.ts";
+} = sdk;
 
 const SWIFT_DIR = path.resolve(import.meta.dirname);
 const LC_DIR = path.resolve(SWIFT_DIR, "..");
 const ASSETS_DIR = path.join(LC_DIR, "assets");
-const MKFS_EROFS = "/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs";
-const KERNEL_WASM = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
+const MKFS_EROFS = process.env.MKFS_EROFS || "mkfs.erofs";
 const TAR_PATH = path.join(ASSETS_DIR, "lang-swift.tar");
 const EROFS_PATH = path.join(ASSETS_DIR, "lang-swift.erofs");
 const BUILD_DATA = path.join(SWIFT_DIR, ".build-data.img");
@@ -160,9 +160,8 @@ gdb -q -nx -batch -x /opt/lc-debug/swift/swift_inspect.py \
 rm -rf /tmp/hi.swift /tmp/hi_swift /tmp/swift-modcache
 
 if [ "\${LC_KEEP_FULL_WASI:-0}" != "1" ]; then
-  echo "[make_swift_erofs] Replacing swift-frontend.wasm & llvm.wasm with 8-byte WASI stubs..."
-  printf "\\000asm\\001\\000\\000\\000" > /usr/local/bin/swift-frontend.wasm
-  printf "\\000asm\\001\\000\\000\\000" > /usr/local/bin/llvm.wasm
+  echo ${guestReference("swift-frontend")} | base64 -d > /usr/local/bin/swift-frontend.wasm
+  echo ${guestReference("llvm")} | base64 -d > /usr/local/bin/llvm.wasm
   chmod 755 /usr/local/bin/swift-frontend.wasm /usr/local/bin/llvm.wasm
 fi
 

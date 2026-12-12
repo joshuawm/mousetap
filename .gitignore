@@ -11,3 +11,6 @@ extension/vendor/
 cpp-clang/build-clang-wasm/
 test_cdp_shots/
 dist/
+assets/*.stage-*/
+dogfood-output/
+node_modules/

@@ -7,11 +7,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { createKernel, decodeSnapshot, openDistroDisk } from "/data/unkernel/js/node.ts";
+import { sdk, kernel as KERNEL_WASM } from "./sdk.mjs";
+const { createKernel, decodeSnapshot, openDistroDisk } = sdk;
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const ASSETS = path.join(ROOT, "assets");
-const KERNEL_WASM = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
 
 class DaemonClient {
   constructor(tty) {

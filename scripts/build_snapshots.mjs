@@ -11,18 +11,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { sdk, kernel as KERNEL_WASM } from "./sdk.mjs";
 import zlib from "node:zlib";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const ASSETS = path.join(ROOT, "assets");
-const UNKERNEL_DIR = process.env.UNKERNEL_DIR || "/data/unkernel";
-const { createKernel, decodeSnapshot, encodeSnapshot, serveWasiPrograms } = await import(
-  pathToFileURL(path.join(UNKERNEL_DIR, "js/node.ts")).href
-);
-const KERNEL_WASM = fs.existsSync(path.join(ROOT, "extension/vendor/unkernel/unkernel.wasm"))
-  ? path.join(ROOT, "extension/vendor/unkernel/unkernel.wasm")
-  : path.join(UNKERNEL_DIR, "vendor/build/bundle/unkernel.wasm");
+const { createKernel, decodeSnapshot, encodeSnapshot, serveWasiPrograms } = sdk;
 
 // Guest memory sizes match LeetCode's realistic problem limits (e.g. 5000x5000
 // int DP tables = ~100 MB) and are mirrored by UnkernelAdapter's cold-boot
@@ -279,8 +273,7 @@ async function buildOne(lang) {
   const spec = TARGETS[lang];
   if (!spec) throw new Error(`Unknown language: ${lang}`);
   if (!fs.existsSync(spec.distro)) {
-    console.warn(`[snap:${lang}] skipping: missing ${spec.distro}`);
-    return;
+    throw new Error(`Missing ${spec.distro}`);
   }
 
   const outPath = path.join(ASSETS, `snap-${lang}.kwsnap.dr`);

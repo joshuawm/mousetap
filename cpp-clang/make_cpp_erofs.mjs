@@ -10,13 +10,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { createKernel, directBackend, fetchDistro, NetStack, nodeFs, serveWasiPrograms } from "/data/unkernel/js/node.ts";
+import { sdk, guestReference, kernel } from "../scripts/sdk.mjs";
+const { createKernel, directBackend, fetchDistro, NetStack, nodeFs, serveWasiPrograms } = sdk;
 
 const CPP_DIR = path.resolve(import.meta.dirname);
 const ASSETS_DIR = path.resolve(CPP_DIR, "../assets");
 const LLVM_WASM_PATH = path.join(CPP_DIR, "build-clang-wasm/out/llvm.wasm");
 const CLANG_RES_DIR = path.join(CPP_DIR, "build-clang-wasm/build-wasi/lib/clang/22");
-const MKFS_EROFS = "/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs";
+const MKFS_EROFS = process.env.MKFS_EROFS || "mkfs.erofs";
 const TAR_PATH = path.join(ASSETS_DIR, "lang-cpp.tar");
 const EROFS_PATH = path.join(ASSETS_DIR, "lang-cpp.erofs");
 
@@ -276,8 +277,7 @@ PRUNEPY
 rm -f /tmp/py_keep_1.txt /tmp/py_keep_2.txt /tmp/py_keep.txt
 
 if [ "\${LC_KEEP_FULL_WASI:-0}" != "1" ]; then
-  echo "=== Replacing /usr/local/bin/llvm.wasm with 8-byte WASI stub (resolved on host via llvm.wasm.dr) ==="
-  sudo sh -c 'printf "\\000asm\\001\\000\\000\\000" > /usr/local/bin/llvm.wasm'
+  sudo sh -c 'echo ${guestReference("llvm")} | base64 -d > /usr/local/bin/llvm.wasm'
   sudo chmod 755 /usr/local/bin/llvm.wasm
 fi
 
@@ -333,6 +333,7 @@ async function main() {
   const t0 = performance.now();
   const distro = await fetchDistro("alpine");
   const vm = await createKernel({
+    kernel,
     distro,
     net: new NetStack({ backend: directBackend() }),
     mounts: {

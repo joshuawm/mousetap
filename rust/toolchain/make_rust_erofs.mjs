@@ -17,11 +17,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { createKernel, directBackend, fetchDistro, NetStack, nodeFs, serveWasiPrograms } from "/data/unkernel/js/node.ts";
+import { sdk, guestReference, kernel } from "../../scripts/sdk.mjs";
+const { createKernel, directBackend, fetchDistro, NetStack, nodeFs, serveWasiPrograms } = sdk;
 
 const TOOLCHAIN_DIR = path.resolve(import.meta.dirname);
 const ASSETS_DIR = path.resolve(TOOLCHAIN_DIR, "../../assets");
-const MKFS_EROFS = "/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs";
+const MKFS_EROFS = process.env.MKFS_EROFS || "mkfs.erofs";
 const TAR_PATH = path.join(ASSETS_DIR, "lang-rust.tar");
 const EROFS_PATH = path.join(ASSETS_DIR, "lang-rust.erofs");
 
@@ -148,9 +149,8 @@ PYTHONPATH=/usr/share/rust/etc gdb -q -batch -nx \\
 echo "PRINTER_SMOKE_OK"
 
 if [ "\${LC_KEEP_FULL_WASI:-0}" != "1" ]; then
-  echo "=== Replacing llvm.wasm & rustc.wasm with 8-byte WASI stubs (resolved on host via *.wasm.dr) ==="
-  sudo sh -c 'printf "\\000asm\\001\\000\\000\\000" > /usr/local/bin/llvm.wasm'
-  sudo sh -c 'printf "\\000asm\\001\\000\\000\\000" > /usr/local/bin/rustc.wasm'
+  sudo sh -c 'echo ${guestReference("llvm")} | base64 -d > /usr/local/bin/llvm.wasm'
+  sudo sh -c 'echo ${guestReference("rustc")} | base64 -d > /usr/local/bin/rustc.wasm'
   sudo chmod 755 /usr/local/bin/llvm.wasm /usr/local/bin/rustc.wasm
 fi
 
@@ -166,6 +166,7 @@ async function main() {
 	const t0 = performance.now();
 	const distro = await fetchDistro("alpine");
 	const vm = await createKernel({
+		kernel,
 		distro,
 		net: new NetStack({ backend: directBackend() }),
 		mounts: {
