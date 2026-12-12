@@ -208,7 +208,7 @@ MOCK_LEETCODE_HTML = f"""<!DOCTYPE html>
     const CODE = {json.dumps(INVERT_TREE_JS)};
     const lines = CODE.split("\\n");
     const editorRoot = document.getElementById("mock-monaco");
-    const mouseListeners = [];
+    const mouseListeners = new Set();
     let currentDecorations = [];
     window.__mockEditorState = {{
       glyphMarginEnabled: false,
@@ -273,8 +273,8 @@ MOCK_LEETCODE_HTML = f"""<!DOCTYPE html>
         if (opts && opts.glyphMargin) window.__mockEditorState.glyphMarginEnabled = true;
       }},
       onMouseDown: (fn) => {{
-        mouseListeners.push(fn);
-        return {{ dispose: () => {{}} }};
+        mouseListeners.add(fn);
+        return {{ dispose: () => mouseListeners.delete(fn) }};
       }},
       deltaDecorations: (_old, next) => {{
         currentDecorations = next || [];
@@ -362,7 +362,25 @@ def run_test():
             page.route("https://leetcode.cn/problems/invert-binary-tree/**", handle_route)
             page.route("https://leetcode.cn/graphql", handle_route)
 
-            page.goto("https://leetcode.cn/problems/invert-binary-tree/", wait_until="domcontentloaded")
+            page.route("https://leetcode.cn/problemset/", handle_route)
+            page.goto("https://leetcode.cn/problemset/", wait_until="load")
+            assert not page.locator("#lc-debug-native-btn").count()
+            page.evaluate("history.pushState({}, '', '/problems/invert-binary-tree/')")
+            page.wait_for_selector("#lc-debug-native-btn", timeout=5000)
+            page.wait_for_function("() => window.__mockEditorState.glyphMarginEnabled")
+            page.locator('.mock-line[data-line="5"] .mock-glyph').click()
+            page.wait_for_function("() => window.__mockEditorState.decorations.length > 0")
+            page.go_back()
+            page.wait_for_selector(
+                "#lc-debug-native-btn, #lc-debug-tab-btn, #lc-debug-tab-divider, "
+                "#lc-debug-panel-host, #lc-debug-floating-bar, #lc-debug-monaco-styles",
+                state="detached", timeout=5000,
+            )
+            assert not page.evaluate("window.__mockEditorState.decorations.length")
+            page.go_forward()
+            page.wait_for_selector("#lc-debug-native-btn", timeout=5000)
+            assert page.locator("#lc-debug-native-btn").count() == 1
+            print("[PASS] SPA problem entry, back cleanup and forward remount.")
 
             # 1. Verify native top Debug button and bottom "调试" tab are injected automatically.
             page.wait_for_selector("#lc-debug-native-btn", timeout=10000)

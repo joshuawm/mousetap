@@ -32,8 +32,8 @@
   "content_scripts": [
     {
       "matches": [
-        "https://leetcode.com/problems/*",
-        "https://leetcode.cn/problems/*"
+        "https://leetcode.com/*",
+        "https://leetcode.cn/*"
       ],
       "js": [
         "registry.js",

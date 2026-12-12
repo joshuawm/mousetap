@@ -192,6 +192,7 @@
   let floatDom = null;
   let dom = null;
   let observedTabbar = null;
+  let tabbarEvents = null;
   let floatCustomPos = null; // { left, top } once user drags the floating bar
 
   // ==========================================================================
@@ -1772,7 +1773,7 @@
   }
 
   chrome.runtime.onMessage.addListener(message => {
-    if (message.type === "OPEN_DEBUG") {
+    if (message.type === "OPEN_DEBUG" && state.slug) {
       ensureMounted();
       openDebugPanel();
     }
@@ -1834,6 +1835,8 @@
       }
 
       if (observedTabbar !== bottomAnchor.tabbar) {
+        tabbarEvents?.abort();
+        tabbarEvents = new AbortController();
         observedTabbar = bottomAnchor.tabbar;
         const isDebugTabTarget = (target) =>
           Boolean(target && target.closest && target.closest("#lc-debug-tab-btn, #lc-debug-tab-divider"));
@@ -1841,9 +1844,9 @@
           if (isDebugTabTarget(e.target)) return;
           closeDebugPanel();
         };
-        bottomAnchor.tabbar.addEventListener("pointerdown", onTabbarInteract, true);
-        bottomAnchor.tabbar.addEventListener("mousedown", onTabbarInteract, true);
-        bottomAnchor.tabbar.addEventListener("click", onTabbarInteract, true);
+        for (const type of ["pointerdown", "mousedown", "click"]) {
+          observedTabbar.addEventListener(type, onTabbarInteract, { capture: true, signal: tabbarEvents.signal });
+        }
       }
 
       const containerStyle = getComputedStyle(bottomAnchor.contentContainer);
@@ -1890,13 +1893,29 @@
 
   function checkRouteChange() {
     const slug = window.__LC_DEBUG_CONTENT__?.getProblemSlug?.() || "";
-    if (slug && slug !== state.slug) {
-      if (state.slug) {
-        if (state.sessionState !== "idle") sendStepCommand("quit");
-        resetMonacoBridge();
-        state.metaData = null;
-      }
-      state.slug = slug;
+    if (slug === state.slug) return;
+    if (state.slug) {
+      observer.disconnect();
+      clearTimeout(mountTimer);
+      mountTimer = null;
+      if (state.sessionState !== "idle") sendStepCommand("quit");
+      resetMonacoBridge();
+      state.metaData = null;
+      closeDebugPanel();
+      tabbarEvents?.abort();
+      observedTabbar = null;
+      topBtnEl?.remove();
+      tabBtnEl?.remove();
+      panelHostEl?.remove();
+      floatingBarEl?.remove();
+      document.getElementById("lc-debug-tab-divider")?.remove();
+      document.getElementById("lc-debug-native-host-css")?.remove();
+      topBtnEl = tabBtnEl = panelHostEl = dom = null;
+    }
+    state.slug = slug;
+    if (slug) {
+      observer.observe(document.body, { childList: true, subtree: true });
+      scheduleMount();
     }
   }
 
@@ -1905,7 +1924,6 @@
     if (mountTimer) return;
     mountTimer = setTimeout(() => {
       mountTimer = null;
-      checkRouteChange();
       ensureMounted();
     }, 250);
   }
@@ -1917,10 +1935,7 @@
   });
 
   const observer = new MutationObserver(scheduleMount);
-  if (document.body) {
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
+  window.navigation.addEventListener("currententrychange", checkRouteChange);
   checkRouteChange();
   ensureMounted();
   setTimeout(ensureMounted, 1200);

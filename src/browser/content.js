@@ -179,6 +179,10 @@
       throw new Error("Question not found in GraphQL response");
     }
 
+    return normalizeQuestion(q, titleSlug);
+  }
+
+  function normalizeQuestion(q, titleSlug) {
     let metaData = null;
     if (typeof q.metaData === "string" && q.metaData.trim()) {
       try {
@@ -199,6 +203,23 @@
     };
   }
 
+  function readPageQuestion(slug) {
+    const data = document.getElementById("__NEXT_DATA__")?.textContent;
+    if (!data) return null;
+    try {
+      const queries = JSON.parse(data).props.pageProps.dehydratedState.queries;
+      for (const query of queries) {
+        const question = query.state?.data?.question;
+        if (question?.titleSlug !== slug || !question.metaData) continue;
+        const normalized = normalizeQuestion(question, slug);
+        if (normalized.metaData) return normalized;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   async function getProblemState() {
     const slug = getProblemSlug();
     if (!slug) {
@@ -216,6 +237,14 @@
       warnings.push(`GraphQL fetch failed: ${err.message}`);
     }
 
+    if (!gqlData?.metaData) gqlData = readPageQuestion(slug);
+    if (!gqlData) {
+      const reason = warnings[0] || "GraphQL returned no metadata";
+      const message = location.hostname.endsWith(".cn")
+        ? "无法读取题目信息，请刷新题目后重试。"
+        : "Cannot read problem metadata. Reload the problem and retry.";
+      return { ok: false, error: `${message} (${reason})` };
+    }
     const monaco = await requestMonacoFromBridge();
     if (slug !== getProblemSlug()) return { ok: false, error: "Problem changed. Start Debug again." };
     if (!monaco.found || !monaco.code?.trim()) {
