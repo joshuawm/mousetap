@@ -275,6 +275,8 @@ public class LcKotlinDaemon {
     }
 
     public static Object summarize(Object val, int d) {
+        if (val instanceof ListNode node) return LcJavaDaemon.Summarizer.serializeList(node, 1024);
+        if (val instanceof TreeNode node) return LcJavaDaemon.Summarizer.serializeTree(node, 1024);
         if (val == null || val instanceof Boolean || val instanceof Number) return val;
         if (val instanceof Character) return String.valueOf(val);
         if (val instanceof String) {
@@ -480,6 +482,8 @@ public class LcKotlinDaemon {
     static Object deserializeParam(String type, String raw) {
         Object v = new JsonParser(raw).parse();
         switch (type) {
+            case "ListNode": return v == null ? null : LcJavaDaemon.Harness.buildList((List<?>) v);
+            case "TreeNode": return v == null ? null : LcJavaDaemon.Harness.buildTree((List<?>) v);
             case "integer": return ((Number) v).intValue();
             case "long": return ((Number) v).longValue();
             case "double": return ((Number) v).doubleValue();

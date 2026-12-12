@@ -151,8 +151,8 @@ def structure_source(language, kind):
     elixir = ("[hd(x) + 1 | tl(x)]", "update_in(x.next.val, &(&1 + 1))",
               "update_in(x.right.val, &(&1 + 1))")[index]
     racket = ("(cons (+ 1 (car x)) (cdr x))",
-              "(begin (set-list-node-val! (list-node-next x) (+ 1 (list-node-val (list-node-next x)))) x)",
-              "(begin (set-tree-node-val! (tree-node-right x) (+ 1 (tree-node-val (tree-node-right x)))) x)")[index]
+              "(set-list-node-val! (list-node-next x) (+ 1 (list-node-val (list-node-next x))))",
+              "(set-tree-node-val! (tree-node-right x) (+ 1 (tree-node-val (tree-node-right x))))")[index]
     c_signature = ("int* answer(int* x, int xSize, int* returnSize)",
                    "struct ListNode* answer(struct ListNode* x)",
                    "struct TreeNode* answer(struct TreeNode* x)")[index]
@@ -175,7 +175,7 @@ def structure_source(language, kind):
         "dart": f"class Solution {{\n {dart_type} answer({dart_type} x) {{\n  @{nullable} += 1;\n  return x;\n }}\n}}",
         "erlang": f"answer(X) ->\n  @Y = {erlang},\n  Y.",
         "elixir": f"defmodule Solution do\n def answer(x) do\n  @y = {elixir}\n  y\n end\nend",
-        "racket": f"(define (answer x)\n  @(define y {racket})\n  y)",
+        "racket": f"(define (answer x)\n  @{racket}\n  x)" if index else f"(define (answer x)\n  @(define y {racket})\n  y)",
     }
     prefix, body = sources[language].split("@")
     return prefix + body, prefix.count("\n") + 1

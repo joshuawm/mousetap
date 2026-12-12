@@ -13,6 +13,8 @@ PREAMBLE = """#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+struct ListNode { int val; struct ListNode *next; };
+struct TreeNode { int val; struct TreeNode *left, *right; };
 """
 
 LINE_OFFSET = PREAMBLE.count("\n")
@@ -80,6 +82,49 @@ static void _lc_emit_int_array(const int *values, int size) {
     fputc(']', out);
     if (out != stdout) fclose(out);
 }
+
+static void _lc_emit_list(struct ListNode *node) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    fputc('[', out);
+    for (size_t count = 0; node && count < 100000; ++count, node = node->next) {
+        if (count) fputc(',', out);
+        fprintf(out, "%d", node->val);
+    }
+    fputc(']', out);
+    if (out != stdout) fclose(out);
+}
+
+static void _lc_emit_tree(struct TreeNode *root) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    size_t head = 0, tail = 0, missing = 0;
+    struct TreeNode **queue = calloc(100000, sizeof(*queue));
+    if (!queue) exit(1);
+    if (root) queue[tail++] = root;
+    fputc('[', out);
+    while (head < tail) {
+        struct TreeNode *node = queue[head++];
+        if (head > 1) fputc(',', out);
+        while (missing) {
+            fputs("null,", out);
+            --missing;
+        }
+        fprintf(out, "%d", node->val);
+        struct TreeNode *children[] = {node->left, node->right};
+        for (int index = 0; index < 2; ++index) {
+            if (tail >= 100000) exit(1);
+            queue[tail++] = children[index];
+        }
+        while (head < tail && !queue[head]) {
+            ++head;
+            ++missing;
+        }
+    }
+    free(queue);
+    fputc(']', out);
+    if (out != stdout) fclose(out);
+}
 """
 
 
@@ -132,6 +177,30 @@ def _array_decl(name: str, elem_type: str, value: Any) -> List[str]:
     ]
 
 
+def _node_decl(name, kind, values):
+    if values is None or values == []:
+        return [f"    struct {kind} *{name} = NULL;"]
+    if not isinstance(values, list) or values[0] is None:
+        raise ValueError(f"Invalid {kind} input")
+    fields = ("next",) if kind == "ListNode" else ("left", "right")
+    rows = []
+    child = 1
+    for index, value in enumerate(values):
+        if value is None:
+            if kind == "ListNode":
+                raise ValueError("Invalid null list item")
+            continue
+        if index >= child:
+            raise ValueError("Unreachable tree node")
+        links = []
+        for field in fields:
+            if child < len(values) and values[child] is not None:
+                links.append(f".{field} = &{name}[{child}]")
+            child += 1
+        rows.append(f"        [{index}] = {{" + ", ".join([str(int(value)), *links]) + "},")
+    return [f"    static struct {kind} {name}[] = {{", *rows, "    };"]
+
+
 def _emit_call(entry_name: str, params: List[Dict[str, Any]], return_type: str) -> str:
     args: List[str] = []
     for idx, param in enumerate(params):
@@ -149,11 +218,14 @@ def _emit_call(entry_name: str, params: List[Dict[str, Any]], return_type: str) 
         return (
             "    int _returnSize = 0;\n"
             f"    int *_result = {entry_name}({', '.join(args)});\n"
-            "    _lc_emit_int_array(_result, _returnSize);\n"
-            "    free(_result);"
+            "    _lc_emit_int_array(_result, _returnSize);"
         )
 
     call = f"{entry_name}({', '.join(args)})"
+    if return_type == "ListNode":
+        return f"    _lc_emit_list({call});"
+    if return_type == "TreeNode":
+        return f"    _lc_emit_tree({call});"
     if return_type in ("integer", "int", "long", "character", "char"):
         return f"    _lc_emit_int((long long){call});"
     if return_type in ("double", "float"):
@@ -193,7 +265,9 @@ def generate_harness(meta_data: Any, user_code: str, test_case: Any) -> Dict[str
             value = json.loads(raw_lines[idx])
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON testcase value {idx + 1}: {exc}") from exc
-        if type_name.endswith("[]"):
+        if type_name in ("ListNode", "TreeNode"):
+            declarations.extend(_node_decl(name, type_name, value))
+        elif type_name.endswith("[]"):
             declarations.extend(_array_decl(name, type_name[:-2], value))
         else:
             declarations.append(_scalar_decl(name, type_name, value))

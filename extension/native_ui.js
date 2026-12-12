@@ -399,6 +399,18 @@
   }
 
   // LeetCode "Test Result"-style block: coloured label above a fill box.
+  function resultText(value) {
+    if (value?.k === "int" && typeof value.v === "string" && /^-?\d+$/.test(value.v)) return value.v;
+    if (value?.k === "seq" && Array.isArray(value.items)) {
+      const parts = value.items.map(resultText);
+      if (value.len > parts.length) parts.push("…");
+      return `[${parts.join(",")}]`;
+    }
+    if (["bool", "float", "str", "char"].includes(value?.k)) return JSON.stringify(value.v);
+    if (value?.k === "null") return "null";
+    return JSON.stringify(value);
+  }
+
   function showResult(ok, text, vizEl = null) {
     if (!dom) return;
     const b = dom.resultBanner;
@@ -787,9 +799,7 @@
           let vizEl = null;
           if (retType === "TreeNode" && Array.isArray(ev.returnValue)) vizEl = renderTreeSvg(ev.returnValue);
           else if (retType === "ListNode" && Array.isArray(ev.returnValue)) vizEl = renderListDiagram(ev.returnValue);
-          const value = ev.returnValue;
-          const text = value?.k === "int" && typeof value.v === "string" && /^-?\d+$/.test(value.v)
-            ? value.v : JSON.stringify(value);
+          const text = resultText(ev.returnValue);
           showResult(true, text, vizEl);
           setStatus("done", `Return = ${text}`);
         }
