@@ -182,10 +182,37 @@ def structure_source(language, kind):
 
 
 def structure_case(page, language, kind):
+    nested = kind.endswith(":begin")
+    kind = kind.removesuffix(":begin")
     code, line = structure_source(language, kind)
+    if nested:
+        mutation = code.splitlines()[line - 1].strip()
+        code = f"(define (answer x)\n  (define y (begin {mutation} x))\n  y)"
     panel, toolbar, _ = start_case(page, language, code, line, kind=kind, sample="[5,2,7]")
     wait_line(panel, line)
-    toolbar.locator("#f-continue").click()
+    for attempt in range(3 if nested else 1):
+        if nested:
+            panel.locator("#p-status").evaluate("""status => {
+                window.resumeObserved = false;
+                const observer = new MutationObserver(() => {
+                    window.resumeObserved = true;
+                    observer.disconnect();
+                });
+                observer.observe(status, {childList: true, characterData: true, subtree: true});
+            }""")
+        toolbar.locator("#f-continue").click()
+        if not nested:
+            break
+        page.wait_for_function("""() => {
+            const root = document.querySelector('#lc-debug-panel-host').shadowRoot;
+            return root.querySelector('#p-result').getClientRects().length ||
+                (window.resumeObserved && root.querySelector('#p-status').textContent.includes('Paused'));
+        }""", timeout=15000)
+        if panel.locator("#p-result").is_visible():
+            break
+        wait_line(panel, line)
+    else:
+        raise AssertionError("Still paused after three Continue commands")
     return check_result(panel, EXPECTED[kind])
 
 
@@ -240,6 +267,8 @@ def main():
     with sync_playwright() as playwright:
         for language in selected:
             structures = list(EXPECTED)
+            if language == "racket":
+                structures.extend(["ListNode:begin", "TreeNode:begin"])
             if language in ("javascript", "python"):
                 structures.append("recursion")
             report = {"language": language, "breakpoint": False, "step": False, "correct": False}
