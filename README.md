@@ -37,5 +37,14 @@ not a live account. For compiler tests run `node --experimental-wasm-jspi`
 with `cpp-clang/verify_unified.mjs`, `rust/verify_rust.mjs` or `swift/verify_swift.mjs`.
 
 See [architecture](docs/architecture.md) and [contributing](CONTRIBUTING.md).
+
+Run `xvfb-run -a python3 audit_languages.py --deep` against `dist/full` for
+breakpoints, stepping, locals, Watch, array/list/tree mutations and returns.
+This also exercises recursive stepping in JavaScript and Python and nested
+same-line Racket breakpoints. Use `--expand` separately to check all 96
+indices and values in an array on runtimes advertising expansion. The report
+distinguishes initial items from additional pages. Both modes accept
+`--profile store` or explicit language names. They use a mock Monaco page.
+
 Local ZIPs are development artifacts, not a claim of store approval or
 permission to redistribute third-party assets.

@@ -375,6 +375,30 @@ def _is_artificial_symbol(sym):
     return bool(_ARTIFICIAL_LOCAL_RE.match(sym.name or ""))
 
 
+def _input_array(frame, value):
+    try:
+        pointer = value.type.strip_typedefs()
+        if pointer.code != gdb.TYPE_CODE_PTR or not int(value):
+            return value
+        caller = frame.older()
+        if caller is None or caller.name() != "main":
+            return value
+        for symbol in caller.block():
+            if not symbol.is_variable or not symbol.name:
+                continue
+            if not symbol.name.startswith("_arg_") or not symbol.name.endswith("_storage"):
+                continue
+            storage = symbol.value(caller)
+            array = storage.type.strip_typedefs()
+            if array.code != gdb.TYPE_CODE_ARRAY or array.target() != pointer.target():
+                continue
+            if int(storage.address) == int(value):
+                return storage
+    except (gdb.error, ValueError, TypeError, RuntimeError):
+        pass
+    return value
+
+
 class LcLocalsCommand(gdb.Command):
     """Print current frame locals and args as compact JSON prefixed with LC_JSON:"""
 
@@ -403,6 +427,8 @@ class LcLocalsCommand(gdb.Command):
                             pass
                     try:
                         val = sym.value(frame)
+                        if sym.is_argument:
+                            val = _input_array(frame, val)
                         variables[sym.name] = _serialize_val(val)
                     except Exception as e:
                         variables[sym.name] = {"k": "unavail", "reason": str(e)}

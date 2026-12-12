@@ -251,16 +251,58 @@ def recursion_case(page, language):
     return check_result(panel, "1")
 
 
+def expansion_case(page, language, report):
+    code, line = structure_source(language, "integer[]")
+    values = list(range(1000, 1096))
+    panel, toolbar, _ = start_case(page, language, code, line, kind="integer[]", sample=json.dumps(values))
+    wait_line(panel, line)
+    variables = panel.locator("#p-vars")
+    report["preview"] = variables.inner_text()[:120]
+    row = variables.locator(".kv-row").filter(
+        has=page.locator(".var-name").filter(has_text=re.compile(r"^(?:x|X|\$x)$"))
+    ).first
+    row.locator(".dv-expandable").first.click(timeout=3000)
+    indices = row.locator(".dv-idx")
+    indices.first.wait_for(state="attached", timeout=5000)
+    report["initial_items"] = indices.count()
+    report["pages"] = 0
+    while indices.count() < len(values):
+        loaded = indices.count()
+        more = row.locator(".dv-more-btn").first
+        if not more.count():
+            raise AssertionError(f"No page available after {loaded} items")
+        more.click(timeout=3000)
+        indices.nth(loaded).wait_for(state="attached", timeout=5000)
+        report["pages"] += 1
+    pairs = indices.evaluate_all("""labels => labels.map(label => [
+        label.textContent, label.parentElement.innerText
+    ])""")
+    if len(pairs) != len(values):
+        raise AssertionError(f"Expected {len(values)} items, got {len(pairs)}")
+    for index, (label, text) in enumerate(pairs):
+        if label != f"[{index}]" or not re.search(rf"\b{values[index]}\b", text):
+            raise AssertionError(f"Unexpected item {index}: {text}")
+    report["last_item"] = pairs[-1][-1]
+    toolbar.locator("#f-continue").click()
+    values[0] += 1
+    return check_result(panel, json.dumps(values, separators=(",", ":")))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("languages", nargs="*")
     parser.add_argument("--profile", choices=["store", "full"], default="full")
+    parser.add_argument("--expand", action="store_true", help="Verify a 96-element array on Expand-capable runtimes")
     parser.add_argument("--deep", action="store_true", help="Check locals, Watch and structures; also recursion for JS and Python")
     args = parser.parse_args()
     build = ROOT_DIR / "dist" / args.profile
     registry = (build / "registry.js").read_text().split("=", 1)[1].strip().removesuffix(";")
     available = json.loads(registry)
     selected = args.languages or list(available)
+    if args.expand and not args.languages:
+        selected = [name for name in selected if available[name]["capabilities"]["expand"]]
+    if args.expand and args.deep:
+        parser.error("Run --expand separately from --deep")
     if set(selected) - (available.keys() & CASES.keys()):
         parser.error("Missing fixture or language not in build")
     failed = []
@@ -278,7 +320,11 @@ def main():
                 ])
                 try:
                     page = context.new_page()
-                    audit(page, language, report, args.deep)
+                    if args.expand:
+                        report = {"language": language, "expanded": False}
+                        report["expanded"] = expansion_case(page, language, report)
+                    else:
+                        audit(page, language, report, args.deep)
                     if args.deep:
                         for kind in structures:
                             page.close()
@@ -294,7 +340,7 @@ def main():
                 finally:
                     context.close()
             print(json.dumps(report, ensure_ascii=False), flush=True)
-            required = ["breakpoint", "step", "correct"]
+            required = ["expanded"] if args.expand else ["breakpoint", "step", "correct"]
             if args.deep:
                 required.extend(["local", "watch"])
                 required.extend(structures)
