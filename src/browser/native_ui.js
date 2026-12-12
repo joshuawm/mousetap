@@ -1003,6 +1003,59 @@
   // Bottom Shadow DOM Panel Builder (Variables + Watch + Debug Console)
   // ==========================================================================
 
+  function addPanelSplitter(container, vertical, label) {
+    const first = container.firstElementChild;
+    const handle = document.createElement("div");
+    handle.className = "splitter";
+    handle.tabIndex = 0;
+    handle.setAttribute("role", "separator");
+    handle.setAttribute("aria-label", label);
+    handle.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
+    first.after(handle);
+
+    const dimension = vertical ? "width" : "height";
+    const coordinate = vertical ? "clientX" : "clientY";
+    const size = () => first.getBoundingClientRect()[dimension];
+    const available = () => container.getBoundingClientRect()[dimension] - 1;
+    function resize(pixels) {
+      const total = available();
+      if (total <= 0) return;
+      const minimum = Math.min(vertical ? 120 : 56, total * 0.45);
+      const ratio = Math.max(minimum, Math.min(total - minimum, pixels)) / total;
+      first.style.flex = `0 0 calc(${ratio * 100}% - ${ratio}px)`;
+      first.style.maxHeight = "none";
+      handle.setAttribute("aria-valuenow", Math.round(ratio * 100));
+    }
+    function reset() {
+      first.style.removeProperty("flex");
+      first.style.removeProperty("max-height");
+      handle.removeAttribute("aria-valuenow");
+    }
+
+    let offset = 0;
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.preventDefault();
+      event.stopPropagation();
+      offset = event[coordinate] - size();
+      handle.setPointerCapture(event.pointerId);
+      handle.classList.add("dragging");
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (handle.hasPointerCapture(event.pointerId)) resize(event[coordinate] - offset);
+    });
+    handle.addEventListener("lostpointercapture", () => handle.classList.remove("dragging"));
+    handle.addEventListener("dblclick", reset);
+    handle.addEventListener("keydown", (event) => {
+      const keys = vertical ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+      if (event.key === "Enter") reset();
+      else if (keys.includes(event.key)) resize(size() + (event.key === keys[0] ? -12 : 12));
+      else return;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  }
+
   function buildPanelShadowDom(host) {
     const root = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
@@ -1079,6 +1132,7 @@
       }
       .headline {
         display: inline-flex;
+        margin-left: auto;
         align-items: center;
         gap: 6px;
         font-size: 16px;
@@ -1108,10 +1162,9 @@
         text-overflow: ellipsis;
         font-size: 13px;
         min-width: 0;
-        flex: 1;
       }
       /* IDEA-style step toolbar inside the panel header */
-      .toolbar { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-right: -4px; }
+      .toolbar { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: -4px; }
       ${STEP_BUTTON_CSS}
       .close-btn {
         display: none;
@@ -1131,9 +1184,7 @@
 
       /* Body: two columns separated by a LeetCode-style hairline */
       .body {
-        display: grid;
-        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-        grid-template-rows: minmax(0, 1fr);
+        display: flex;
         flex: 1;
         min-height: 0;
         overflow: hidden;
@@ -1141,11 +1192,29 @@
       }
       .col {
         display: flex;
+        flex: 1;
+        min-width: 0;
         flex-direction: column;
         min-height: 0;
         overflow: hidden;
       }
-      .col + .col { border-left: 1px solid var(--divider); }
+      .col:first-child { flex: 1.1; }
+      .splitter {
+        position: relative;
+        z-index: 1;
+        flex: 0 0 1px;
+        background: var(--divider);
+        cursor: row-resize;
+        touch-action: none;
+        user-select: none;
+      }
+      .splitter::before { content: ""; position: absolute; inset: -4px 0; }
+      .body > .splitter { cursor: col-resize; z-index: 2; }
+      .body > .splitter::before { inset: 0 -4px; }
+      .splitter:is(:hover, :focus-visible, .dragging) {
+        background: var(--blue);
+        box-shadow: 0 0 0 1px var(--blue);
+      }
       .pane-section {
         display: flex;
         flex-direction: column;
@@ -1153,9 +1222,9 @@
         overflow: hidden;
       }
       .pane-section.vars-sec { flex: 1.3; }
-      .pane-section.watch-sec { flex: 1; border-top: 1px solid var(--divider); }
+      .pane-section.watch-sec { flex: 1; }
       .pane-section.bp-sec { flex: 0 1 auto; max-height: 40%; }
-      .pane-section.out-sec-wrap { flex: 1; border-top: 1px solid var(--divider); }
+      .pane-section.out-sec-wrap { flex: 1; }
       .bp-sec .scroll { gap: 2px; padding-bottom: 8px; }
       .sec-count { margin-left: 6px; color: var(--label-4); font-variant-numeric: tabular-nums; }
       .sec-title { display: inline-flex; align-items: center; }
@@ -1382,12 +1451,12 @@
     wrap.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;";
     wrap.innerHTML = `
       <div class="infobar">
+        <div class="toolbar" role="toolbar">${stepButtonsHtml("p")}</div>
         <span id="p-headline" class="headline">
           <span id="p-dot" class="status-dot ready"></span>
           <span id="p-headline-text">${L.stateIdle}</span>
         </span>
         <span id="p-status" class="status-msg">${L.idleHint}</span>
-        <div class="toolbar" role="toolbar">${stepButtonsHtml("p")}</div>
         <button id="p-close" class="close-btn" type="button" title="Close" aria-label="Close">✕</button>
       </div>
       <div class="body">
@@ -1439,6 +1508,11 @@
       </div>
     `;
     root.appendChild(wrap);
+    const body = wrap.querySelector(".body");
+    const [left, right] = body.children;
+    addPanelSplitter(body, true, `${L.varsTitle}, ${L.watchTitle}`);
+    addPanelSplitter(left, false, L.varsTitle);
+    addPanelSplitter(right, false, L.bpsTitle);
 
     const $ = (id) => root.getElementById(id);
     dom = {
