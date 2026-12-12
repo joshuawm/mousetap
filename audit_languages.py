@@ -123,27 +123,75 @@ def audit(page, language, report, deep=False):
     report["correct"] = report["output"].split()[-1:] == ["42"]
 
 
+EXPECTED = {"integer[]": "[6,2,7]", "ListNode": "[5,3,7]", "TreeNode": "[5,2,8]"}
+FIELDS = ("x[0]", "x.next.val", "x.right.val")
+
+
+def structure_source(language, kind):
+    index = list(EXPECTED).index(kind)
+    field = FIELDS[index]
+    java_type = ("int[]", "ListNode", "TreeNode")[index]
+    pointer = ("x[0]", "x->next->val", "x->right->val")[index]
+    cpp_type = ("vector<int>", "ListNode*", "TreeNode*")[index]
+    go_type = ("[]int", "*ListNode", "*TreeNode")[index]
+    go_field = ("x[0]", "x.Next.Val", "x.Right.Val")[index]
+    swift_type = ("[Int]", "ListNode?", "TreeNode?")[index]
+    nullable = ("x[0]", "x!.next!.val", "x!.right!.val")[index]
+    rust_type = ("Vec<i32>", "Option<Box<ListNode>>", "Option<Rc<RefCell<TreeNode>>>")[index]
+    rust_field = ("x[0]", "x.as_mut().unwrap().next.as_mut().unwrap().val",
+                  "x.as_ref().unwrap().borrow().right.as_ref().unwrap().borrow_mut().val")[index]
+    scala_type = ("Array[Int]", "ListNode", "TreeNode")[index]
+    scala_field = ("x(0)", "x.next.x", "x.right.value")[index]
+    kotlin_type = ("IntArray", "ListNode?", "TreeNode?")[index]
+    kotlin_field = ("x[0]", "x!!.next!!.`val`", "x!!.right!!.`val`")[index]
+    dart_type = ("List<int>", "ListNode?", "TreeNode?")[index]
+    erlang = ("[hd(X) + 1 | tl(X)]",
+              "X#list_node{next = (X#list_node.next)#list_node{val = (X#list_node.next)#list_node.val + 1}}",
+              "X#tree_node{right = (X#tree_node.right)#tree_node{val = (X#tree_node.right)#tree_node.val + 1}}")[index]
+    elixir = ("[hd(x) + 1 | tl(x)]", "update_in(x.next.val, &(&1 + 1))",
+              "update_in(x.right.val, &(&1 + 1))")[index]
+    racket = ("(cons (+ 1 (car x)) (cdr x))",
+              "(begin (set-list-node-val! (list-node-next x) (+ 1 (list-node-val (list-node-next x)))) x)",
+              "(begin (set-tree-node-val! (tree-node-right x) (+ 1 (tree-node-val (tree-node-right x)))) x)")[index]
+    c_signature = ("int* answer(int* x, int xSize, int* returnSize)",
+                   "struct ListNode* answer(struct ListNode* x)",
+                   "struct TreeNode* answer(struct TreeNode* x)")[index]
+    size = " *returnSize = xSize;\n" if index == 0 else ""
+    sources = {
+        "javascript": f"function answer(x) {{\n @{field} += 1;\n return x;\n}}",
+        "typescript": f"function answer(x: any): any {{\n @{field} += 1;\n return x;\n}}",
+        "python": f"class Solution:\n    def answer(self, x):\n        @{field} += 1\n        return x",
+        "java": f"class Solution {{\n public {java_type} answer({java_type} x) {{\n  @{field} += 1;\n  return x;\n }}\n}}",
+        "csharp": f"public class Solution {{\n public {java_type} Answer({java_type} x) {{\n  @{field} += 1;\n  return x;\n }}\n}}",
+        "cpp": f"class Solution {{\npublic:\n {cpp_type} answer({cpp_type} x) {{\n  @{pointer} += 1;\n  return x;\n }}\n}};",
+        "c": f"{c_signature} {{\n @{pointer} += 1;\n{size} return x;\n}}",
+        "go": f"func answer(x {go_type}) {go_type} {{\n @{go_field} += 1\n return x\n}}",
+        "php": f"class Solution {{\n function answer($x) {{\n  @${pointer} += 1;\n  return $x;\n }}\n}}",
+        "ruby": f"def answer(x)\n  @{field} += 1\n  return x\nend",
+        "swift": f"class Solution {{\n func answer(_ input: {swift_type}) -> {swift_type} {{\n  var x = input\n  @{nullable} += 1\n  return x\n }}\n}}",
+        "rust": f"impl Solution {{\n pub fn answer(mut x: {rust_type}) -> {rust_type} {{\n  @{rust_field} += 1;\n  x\n }}\n}}",
+        "kotlin": f"class Solution {{\n fun answer(x: {kotlin_type}): {kotlin_type} {{\n  @{kotlin_field} += 1\n  return x\n }}\n}}",
+        "scala": f"object Solution {{\n def answer(x: {scala_type}): {scala_type} = {{\n  @{scala_field} += 1\n  x\n }}\n}}",
+        "dart": f"class Solution {{\n {dart_type} answer({dart_type} x) {{\n  @{nullable} += 1;\n  return x;\n }}\n}}",
+        "erlang": f"answer(X) ->\n  @Y = {erlang},\n  Y.",
+        "elixir": f"defmodule Solution do\n def answer(x) do\n  @y = {elixir}\n  y\n end\nend",
+        "racket": f"(define (answer x)\n  @(define y {racket})\n  y)",
+    }
+    prefix, body = sources[language].split("@")
+    return prefix + body, prefix.count("\n") + 1
+
+
 def structure_case(page, language, kind):
-    sample, expected, js, py = {
-        "integer[]": ("[5,2,7]", "[6,2,7]", "x[0] += 1", "x[0] += 1"),
-        "ListNode": ("[5,2,7]", "[5,3,7]", "x.next.val += 1", "x.next.val += 1"),
-        "TreeNode": ("[5,2,7]", "[5,2,8]", "x.right.val += 1", "x.right.val += 1"),
-    }[kind]
-    if language == "javascript":
-        code = f"function answer(x) {{\n  {js};\n  return x;\n}}"
-        line = 2
-    else:
-        code = f"class Solution:\n    def answer(self, x):\n        {py}\n        return x"
-        line = 3
-    panel, toolbar, _ = start_case(page, language, code, line, kind=kind, sample=sample)
+    code, line = structure_source(language, kind)
+    panel, toolbar, _ = start_case(page, language, code, line, kind=kind, sample="[5,2,7]")
     wait_line(panel, line)
     toolbar.locator("#f-continue").click()
-    return check_result(panel, expected)
+    return check_result(panel, EXPECTED[kind])
 
 
 def wait_line(panel, line):
     status = panel.locator("#p-status").filter(has_text=re.compile(rf"Paused .*line {line}$"))
-    status.or_(panel.locator("#p-result")).filter(visible=True).first.wait_for(timeout=15000)
+    status.or_(panel.locator("#p-result")).filter(visible=True).first.wait_for(timeout=90000)
     if not status.count():
         raise AssertionError(panel.locator("#p-result").inner_text()[:200])
 
@@ -180,7 +228,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("languages", nargs="*")
     parser.add_argument("--profile", choices=["store", "full"], default="full")
-    parser.add_argument("--deep", action="store_true", help="Check locals and Watch; also structures and recursion for JS and Python")
+    parser.add_argument("--deep", action="store_true", help="Check locals, Watch and structures; also recursion for JS and Python")
     args = parser.parse_args()
     build = ROOT_DIR / "dist" / args.profile
     registry = (build / "registry.js").read_text().split("=", 1)[1].strip().removesuffix(";")
@@ -191,6 +239,9 @@ def main():
     failed = []
     with sync_playwright() as playwright:
         for language in selected:
+            structures = list(EXPECTED)
+            if language in ("javascript", "python"):
+                structures.append("recursion")
             report = {"language": language, "breakpoint": False, "step": False, "correct": False}
             with tempfile.TemporaryDirectory() as profile:
                 context = playwright.chromium.launch_persistent_context(profile, headless=False, args=[
@@ -199,8 +250,8 @@ def main():
                 try:
                     page = context.new_page()
                     audit(page, language, report, args.deep)
-                    if args.deep and language in ("javascript", "python"):
-                        for kind in ("integer[]", "ListNode", "TreeNode", "recursion"):
+                    if args.deep:
+                        for kind in structures:
                             page.close()
                             page = context.new_page()
                             try:
@@ -217,8 +268,7 @@ def main():
             required = ["breakpoint", "step", "correct"]
             if args.deep:
                 required.extend(["local", "watch"])
-                if language in ("javascript", "python"):
-                    required.extend(["integer[]", "ListNode", "TreeNode", "recursion"])
+                required.extend(structures)
             if "error" in report or not all(report.get(key) for key in required):
                 failed.append(language)
     if failed:
