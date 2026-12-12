@@ -1,52 +1,144 @@
-# Mousetap
+<p align="center">
+  <img src="src/browser/icons/icon128.png" width="112" height="112" alt="Mousetap icon" />
+</p>
 
-An in-page debugger for LeetCode problems on leetcode.com and leetcode.cn.
-Set a breakpoint in the Monaco gutter and click Debug. The extension reads
-the live editor and requests problem metadata from the site's GraphQL endpoint.
-Debugging runs locally without a compiler service.
+<h1 align="center">Mousetap</h1>
 
-## Build
+<p align="center">
+  <strong>In-page local step-by-step debugger for LeetCode</strong><br />
+  Debug directly inside <code>leetcode.com</code> and <code>leetcode.cn</code> — no remote compiler service required.
+</p>
 
-Use Linux, Node 24 with native TypeScript stripping, npm, Git and `zip`.
-The root package has no npm dependencies. Run `npm test` for core tests.
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-1. Place unkernel at `../unkernel` or set `UNKERNEL_DIR`. Check out the exact
-   revision in `runtime.lock.json` (host WASI PR branch). Run
-   `pnpm install --frozen-lockfile` in that checkout for its SDK bundler.
-2. Obtain the matching binary set from the maintainer. There is no public
-   mirror configured. `LC_ASSET_BASE` must point to a flat directory or HTTPS
-   base containing the locked files, including `go_dbg.wasm`.
-   `LC_ASSET_BASE=/path/to/assets npm run assets:fetch -- store` verifies
-   each file before installing it. Omit `-- store` for all languages.
-3. Run `npm run build` and `npm run verify:release`. Load `dist/store` as an
-   unpacked extension. The ZIP has a root manifest.
-4. For Full use `npm run build -- full` and `npm run verify:release -- full`.
-   `npm run dev` emits `dist/dev` without packaging. Load only these build
-   outputs in Chrome. All profiles share `src/browser`, `src/adapters`,
-   `src/protocol` and `src/core`. Node tests live separately in `tests/`.
+---
 
-Store includes JavaScript, TypeScript, Go, Python, Java, C and C++.
-Full also includes Rust, Swift, PHP, Ruby, C#, Kotlin, Scala, Dart, Erlang,
-Elixir and Racket. Capabilities differ; see `src/core/registry.ts`.
-The debugger permission controls a disposable V8 target for JS/TS.
-Offscreen hosts other runtimes. Linux guests require a JSPI-capable browser.
+**Mousetap** (localized as **猫步** on `leetcode.cn`) is a Chrome Manifest V3 extension that turns LeetCode's Monaco editor into a local step-by-step debugger. Set breakpoints in the editor gutter, click **Debug**, and inspect variables, call stacks, watch expressions, and data structures right inside the problem page.
 
-## Verification
+## Features
 
-After building Store, install Python Playwright and its Chromium browser, then
-run `xvfb-run -a npm run test:e2e` on Linux. This uses a mocked LeetCode page,
-not a live account. For compiler tests run `node --experimental-wasm-jspi`
-with `cpp-clang/verify_unified.mjs`, `rust/verify_rust.mjs` or `swift/verify_swift.mjs`.
+- **Native In-Page Workflow** — Injects a **Debug** button next to Run/Submit, a draggable floating debug toolbar, and a resizable bottom **Debug** panel (Shadow DOM isolated) that follows LeetCode SPA navigation.
+- **Monaco Gutter Breakpoints & Stepping** — Click the gutter to toggle breakpoints and control execution with **Continue** (`F8`), **Step Over** (`F10`), **Step Into** (`F11`), **Step Out** (`Shift+F11`), **Restart**, and **Stop**.
+- **Rich Data Structure Visualization** — Automatically renders `TreeNode` as interactive SVG trees, `ListNode` as linked-list diagrams (with cycle detection), and 2D arrays as grids, alongside changed-value highlighting and paginated expansion for large collections.
+- **Watch & Interactive Debug Console** — Pin watch expressions that re-evaluate on every pause, view `stdout` and return/error banners, and evaluate ad-hoc expressions while paused.
+- **100% Local Execution** — Reads the live Monaco buffer and problem metadata (GraphQL with embedded-metadata fallback) and executes entirely inside the browser via three local backends:
+  - **CDP Sandbox** — Disposable V8 target via Chrome DevTools Protocol for JavaScript & TypeScript.
+  - **Go WASM Worker** — In-browser Go debugger (`go_dbg.wasm`) running in a Web Worker.
+  - **`unkernel` Linux Guests** — Snapshot-accelerated Wasm Linux runtimes in an Offscreen document, with host WASI compilers (`llvm`, `rustc`, `swift-frontend`) for compiled languages.
 
-See [architecture](docs/architecture.md) and [contributing](CONTRIBUTING.md).
+## Supported Languages
 
-Run `xvfb-run -a python3 audit_languages.py --deep` against `dist/full` for
-breakpoints, stepping, locals, Watch, array/list/tree mutations and returns.
-This also exercises recursive stepping in JavaScript and Python and nested
-same-line Racket breakpoints. Use `--expand` separately to check all 96
-indices and values in an array on runtimes advertising expansion. The report
-distinguishes initial items from additional pages. Both modes accept
-`--profile store` or explicit language names. They use a mock Monaco page.
+Mousetap builds in two release profiles — **Store** (7 core languages) and **Full** (all 18 languages). Capabilities are defined in [`src/core/registry.ts`](src/core/registry.ts).
 
-Local ZIPs are development artifacts, not a claim of store approval or
-permission to redistribute third-party assets.
+| Language | Profile | Backend | Host WASI Modules | CallPlan | Expand | Warm Reuse |
+| :--- | :--- | :--- | :--- | :---: | :---: | :---: |
+| JavaScript (`js`) | Store, Full | CDP (V8 sandbox) | — | ✓ | ✓ | — |
+| TypeScript (`ts`) | Store, Full | CDP (V8 sandbox) | — | ✓ | ✓ | — |
+| Go (`golang`) | Store, Full | Go WASM Worker | — | — | ✓ | — |
+| Python (`python3`) | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
+| Java | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
+| C++ (`c++`) | Store, Full | `unkernel` + GDB | `llvm` | ✓ | ✓ | ✓ |
+| C | Store, Full | `unkernel` + GDB | `llvm` | — | ✓ | ✓ |
+| Rust | Full | `unkernel` + GDB | `llvm`, `rustc` | — | ✓ | ✓ |
+| Swift | Full | `unkernel` + GDB | `llvm`, `swift-frontend` | — | ✓ | ✓ |
+| PHP | Full | `unkernel` | — | — | — | — |
+| Ruby | Full | `unkernel` | — | — | — | — |
+| C# (`c#`) | Full | `unkernel` (.NET) | — | — | — | — |
+| Kotlin | Full | `unkernel` (JVM) | — | — | — | — |
+| Scala | Full | `unkernel` (JVM) | — | — | — | — |
+| Dart | Full | `unkernel` (Dart VM) | — | — | — | — |
+| Erlang | Full | `unkernel` (BEAM) | — | — | — | — |
+| Elixir | Full | `unkernel` (BEAM) | — | — | — | — |
+| Racket | Full | `unkernel` | — | — | — | — |
+
+> **Browser notes:** The `debugger` permission attaches only to a disposable V8 sandbox target for JS/TS. Other runtimes run in an Offscreen document; `unkernel` Linux guests require a JSPI-capable Chromium browser.
+
+## Project Structure
+
+```text
+src/
+  browser/     # MV3 manifest, background/offscreen/content scripts, page bridge, UI & icons
+  core/        # Language registry (registry.ts) and debug session state machine (session.ts)
+  adapters/    # CDP, unkernel, TS stripping, and package-disk adapters
+  protocol/    # DVal value contract, CallPlan / problem_spec, and runtime helpers
+scripts/       # Build, asset lock/fetch/verify, EROFS packaging, and snapshot builders
+tests/         # Node unit tests (no npm dependencies)
+docs/          # Architecture and runtime upgrade guide
+<lang>/        # Per-language debug daemons, harnesses, and image/toolchain build scripts
+```
+
+## Build from Source
+
+### Prerequisites
+
+- Linux
+- **Node.js >= 24** (uses native TypeScript type stripping; root package has no npm dependencies)
+- `npm`, `git`, and `zip`
+
+### Steps
+
+1. **Check out `unkernel`** at `../unkernel` (or set `UNKERNEL_DIR`) at the exact commit pinned in [`runtime.lock.json`](runtime.lock.json) (host WASI PR branch), then install its SDK bundler dependencies:
+   ```bash
+   pnpm install --frozen-lockfile
+   ```
+
+2. **Fetch verified runtime assets** from your asset mirror or local directory (`LC_ASSET_BASE` must point to a flat directory or HTTPS base containing the locked files, including `go_dbg.wasm`; no public mirror is configured):
+   ```bash
+   # Store profile assets (7 languages)
+   LC_ASSET_BASE=/path/to/assets npm run assets:fetch -- store
+
+   # Or all 18 languages
+   LC_ASSET_BASE=/path/to/assets npm run assets:fetch
+   ```
+
+3. **Build and verify**:
+   ```bash
+   # Store profile -> dist/store + dist/mousetap-store-<version>.zip
+   npm run build
+   npm run verify:release
+
+   # Full profile -> dist/full + dist/mousetap-full-<version>.zip
+   npm run build -- full
+   npm run verify:release -- full
+
+   # Unpacked dev build (no zip) -> dist/dev
+   npm run dev
+   ```
+
+4. **Load in Chrome**: Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `dist/store`, `dist/full`, or `dist/dev`. Only load build outputs from `dist/`.
+
+## Verification & Testing
+
+- **Unit tests** (protocol, session, DVal, TS stripping, packaging):
+  ```bash
+  npm test
+  ```
+
+- **Browser E2E tests** (uses a mocked LeetCode page, no live account required; requires Python Playwright + Chromium):
+  ```bash
+  xvfb-run -a npm run test:e2e
+  ```
+
+- **Multi-language deep audit** (breakpoints, stepping, locals, Watch, array/list/tree mutations, return values, JS/Python recursion, nested same-line Racket breakpoints):
+  ```bash
+  xvfb-run -a python3 audit_languages.py --deep
+  ```
+  Use `--expand` separately to verify paginated expansion across 96 array elements on runtimes advertising `expand`. Both modes accept `--profile store` or explicit language names.
+
+- **Host WASI compiler verifiers**:
+  ```bash
+  node --experimental-wasm-jspi cpp-clang/verify_unified.mjs
+  node --experimental-wasm-jspi rust/verify_rust.mjs
+  node --experimental-wasm-jspi swift/verify_swift.mjs
+  ```
+
+## Documentation
+
+- [Architecture & Runtime Upgrades](docs/architecture.md)
+- [Contributing Guide](CONTRIBUTING.md)
+
+---
+
+*Local release ZIPs are development artifacts and do not constitute store approval or permission to redistribute third-party runtime assets.*

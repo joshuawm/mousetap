@@ -1,0 +1,144 @@
+<p align="center">
+  <img src="src/browser/icons/icon128.png" width="112" height="112" alt="猫步 Mousetap 图标" />
+</p>
+
+<h1 align="center">猫步（Mousetap）</h1>
+
+<p align="center">
+  <strong>力扣网页内本地单步调试器</strong><br />
+  直接在 <code>leetcode.com</code> 与 <code>leetcode.cn</code> 页面中设置断点并单步调试，无需任何远程编译服务器。
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+---
+
+**猫步（Mousetap）** 是一个 Chrome Manifest V3 扩展，将力扣内置的 Monaco 编辑器升级为完整的本地单步调试环境。点击行号左侧即可打断点，点击 **Debug** 即可在题目页面内查看局部变量、调用栈、监视表达式以及树/链表等数据结构可视化。
+
+## 核心特性
+
+- **原生页面内调试体验** — 在「运行 / 提交」旁注入 **Debug** 按钮，提供可拖拽悬浮调试控制条与支持拖拽缩放的底部 **调试** 面板（Shadow DOM 隔离），并兼容力扣 SPA 页面切换。
+- **Monaco 断点与单步控制** — 直接在行号栏切换断点，支持快捷键：**继续**（`F8`）、**单步跳过**（`F10`）、**单步进入**（`F11`）、**单步跳出**（`Shift+F11`）、**重新调试** 与 **停止**。
+- **数据结构可视化** — 自动将 `TreeNode` 渲染为交互式 SVG 二叉树、`ListNode` 渲染为链表结构图（支持环检测）、二维数组渲染为网格表格；同时支持变量变化高亮与大集合分页展开。
+- **监视表达式与调试控制台** — 支持添加固定 **监视（Watch）** 表达式并在每次暂停时自动求值；**输出** 面板展示标准输出、返回值/错误横幅，并支持暂停时即时求值。
+- **100% 本地运行** — 读取当前 Monaco 编辑器内容与题目元数据（优先 GraphQL，支持页面内嵌元数据回退），完全在浏览器本地通过三种后端执行：
+  - **CDP 沙箱** — 通过 Chrome DevTools Protocol 附加至独立可销毁的 V8 沙箱目标，运行 JavaScript 与 TypeScript。
+  - **Go WASM Worker** — 在 Web Worker 中运行浏览器端 Go 调试器（`go_dbg.wasm`）。
+  - **`unkernel` Linux 客户机** — 在 Offscreen 文档中运行基于快照加速的 Wasm Linux 运行时，并通过宿主 WASI 编译器（`llvm`、`rustc`、`swift-frontend`）支持编译型语言。
+
+## 支持语言
+
+猫步提供两种构建配置：**Store**（7 种核心语言）与 **Full**（全部 18 种语言）。各语言能力定义见 [`src/core/registry.ts`](src/core/registry.ts)。
+
+| 语言 | 构建配置 | 调试后端 | Host WASI 模块 | CallPlan | 分页展开 | 热复用 |
+| :--- | :--- | :--- | :--- | :---: | :---: | :---: |
+| JavaScript (`js`) | Store, Full | CDP（V8 沙箱） | — | ✓ | ✓ | — |
+| TypeScript (`ts`) | Store, Full | CDP（V8 沙箱） | — | ✓ | ✓ | — |
+| Go (`golang`) | Store, Full | Go WASM Worker | — | — | ✓ | — |
+| Python (`python3`) | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
+| Java | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
+| C++ (`c++`) | Store, Full | `unkernel` + GDB | `llvm` | ✓ | ✓ | ✓ |
+| C | Store, Full | `unkernel` + GDB | `llvm` | — | ✓ | ✓ |
+| Rust | Full | `unkernel` + GDB | `llvm`, `rustc` | — | ✓ | ✓ |
+| Swift | Full | `unkernel` + GDB | `llvm`, `swift-frontend` | — | ✓ | ✓ |
+| PHP | Full | `unkernel` | — | — | — | — |
+| Ruby | Full | `unkernel` | — | — | — | — |
+| C# (`c#`) | Full | `unkernel` (.NET) | — | — | — | — |
+| Kotlin | Full | `unkernel` (JVM) | — | — | — | — |
+| Scala | Full | `unkernel` (JVM) | — | — | — | — |
+| Dart | Full | `unkernel` (Dart VM) | — | — | — | — |
+| Erlang | Full | `unkernel` (BEAM) | — | — | — | — |
+| Elixir | Full | `unkernel` (BEAM) | — | — | — | — |
+| Racket | Full | `unkernel` | — | — | — | — |
+
+> **浏览器权限与环境说明**：`debugger` 权限仅用于控制 JS/TS 的独立可销毁 V8 沙箱目标；其余语言运行在 Offscreen 文档中，其中 `unkernel` Linux 客户机需要支持 JSPI 的 Chromium 浏览器。
+
+## 目录结构
+
+```text
+src/
+  browser/     # MV3 manifest、background/offscreen/content 脚本、page_bridge、调试 UI 与图标
+  core/        # 语言注册表（registry.ts）与调试会话状态机（session.ts）
+  adapters/    # CDP、unkernel、TypeScript 剥离与磁盘镜像适配器
+  protocol/    # DVal 数据协议、CallPlan / problem_spec 与运行时辅助模块
+scripts/       # 构建、资产锁定/拉取/校验、EROFS 打包与快照生成脚本
+tests/         # Node 单元测试（零 npm 依赖）
+docs/          # 架构说明与运行时升级文档
+<lang>/        # 各语言调试守护进程、测试框架与镜像/工具链构建脚本
+```
+
+## 从源码构建
+
+### 环境要求
+
+- Linux
+- **Node.js >= 24**（使用原生 TypeScript 类型剥离；根包无 npm 依赖）
+- `npm`、`git` 与 `zip`
+
+### 构建步骤
+
+1. **检出 `unkernel`**：将 `unkernel` 放在 `../unkernel`（或通过 `UNKERNEL_DIR` 指定路径），切换到 [`runtime.lock.json`](runtime.lock.json) 中锁定的精确提交（host WASI PR 分支），并在该目录安装 SDK 打包依赖：
+   ```bash
+   pnpm install --frozen-lockfile
+   ```
+
+2. **拉取并校验运行时资产**：将 `LC_ASSET_BASE` 指向包含锁定文件（含 `go_dbg.wasm`）的扁平目录或 HTTPS 基础地址（项目未配置公开镜像）：
+   ```bash
+   # 拉取 Store 配置资产（7 种语言）
+   LC_ASSET_BASE=/path/to/assets npm run assets:fetch -- store
+
+   # 或拉取全部 18 种语言资产
+   LC_ASSET_BASE=/path/to/assets npm run assets:fetch
+   ```
+
+3. **构建与校验**：
+   ```bash
+   # Store 配置 -> dist/store 及 dist/mousetap-store-<version>.zip
+   npm run build
+   npm run verify:release
+
+   # Full 配置 -> dist/full 及 dist/mousetap-full-<version>.zip
+   npm run build -- full
+   npm run verify:release -- full
+
+   # 开发构建（不打 zip）-> dist/dev
+   npm run dev
+   ```
+
+4. **在 Chrome 中加载**：打开 `chrome://extensions`，开启**开发者模式**，点击**加载已解压的扩展程序**，选择 `dist/store`、`dist/full` 或 `dist/dev`（请仅加载 `dist/` 下的构建产物）。
+
+## 测试与验证
+
+- **单元测试**（协议、会话、DVal、TS 剥离、镜像打包）：
+  ```bash
+  npm test
+  ```
+
+- **浏览器 E2E 测试**（使用本地模拟的力扣页面，无需真实账号；需先安装 Python Playwright 与 Chromium）：
+  ```bash
+  xvfb-run -a npm run test:e2e
+  ```
+
+- **多语言深度审计**（验证断点、单步、局部变量、Watch、数组/链表/树修改、返回值、JS/Python 递归以及 Racket 同行嵌套断点）：
+  ```bash
+  xvfb-run -a python3 audit_languages.py --deep
+  ```
+  使用 `--expand` 可单独测试支持分页展开的运行时对 96 元素数组的完整索引与值读取。两种模式均支持 `--profile store` 或指定语言名称。
+
+- **Host WASI 编译器校验**：
+  ```bash
+  node --experimental-wasm-jspi cpp-clang/verify_unified.mjs
+  node --experimental-wasm-jspi rust/verify_rust.mjs
+  node --experimental-wasm-jspi swift/verify_swift.mjs
+  ```
+
+## 更多文档
+
+- [架构设计与运行时升级指南（English）](docs/architecture.md)
+- [贡献指南（English）](CONTRIBUTING.md)
+
+---
+
+*本地生成的发布 ZIP 仅作为开发构建产物，不代表商店审核通过，也不代表对第三方运行时资产拥有再分发授权。*
