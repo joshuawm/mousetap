@@ -17,12 +17,33 @@ pause number. Step and Continue invalidate inspection until the next pause.
 Eval replies follow request order; Expand echoes `reqId`. Stale run callbacks
 and stale pause replies are dropped. Events carry `type: EVENT` and `event`.
 The guest wire format remains newline-delimited JSON, not the Chrome envelope.
-`src/protocol/problem_spec.js` normalizes function calls across backends.
-`capabilities.callPlan` indicates native plan consumption. For other guests and
-Go, `legacyFunctionCommand` projects one function call onto the original
-metadata and raw input lines so long integers avoid a JS number round trip.
-This bridge does not implement design problems or native plan execution.
+`src/protocol/problem_spec.js` normalizes function and design calls.
+`capabilities.callPlan` means both kinds can run, not that every backend uses
+the same wire encoding. CDP, Python, Java and C++ use the full plan. For the
+other backends `src/protocol/runtime_command.js` sends function metadata and
+raw input lines, or `metaData.design` containing a class name and an ordered
+list of calls. Each argument carries a type and raw JSON so large integers
+survive transport. The driver constructs a fresh instance per run, invokes
+methods in order, and emits one result per operation (null for constructors
+and void calls). The type limits of each language harness still apply.
+
+Go uses `Constructor` and exported methods, C uses `nameCreate`, `nameMethod`
+and optional `nameFree`, Rust uses `new` and snake_case methods. Erlang and
+Elixir call `init` or `constructor` and snake_case functions in one worker
+process per run. Racket uses `name%` classes and kebab-case public methods.
+The compiled C, Swift, Rust and Dart drivers generate code per call sequence;
+very long inputs can increase compile time and memory use.
+
+All guests and the Go worker support reuse after exit. CDP targets are still
+disposed after each run. Collection previews use pause-scoped references;
+`expand` reads a page from the stopped runtime, not from the preview.
 `src/protocol/dval.js` defines the tagged local and inspection value contract.
+
+With matching local assets and SDK, run `bash go/build.sh` and
+`npm run test:design` to exercise the 13 compact-plan backends. Select a
+subset with `npm run test:design -- go c`. `GO_DEBUG` overrides the native
+Go test binary. The suite tests method breakpoints, state changes, fresh
+construction on reuse and paged inspection on the non-GDB backends.
 
 ## Runtime upgrades
 

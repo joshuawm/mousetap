@@ -18,6 +18,24 @@ void emit(Map<String, dynamic> obj) {
 
 const int harnessLineOffset = 4;
 
+String dartLiteral(String value) => jsonEncode(value).replaceAll(r'$', r'\$');
+
+String designDriver(Map plan) {
+  final name = plan['className'];
+  final driver = StringBuffer('late $name instance; final out = <dynamic>[];\n');
+  for (final call in plan['calls']) {
+    final params = (call['args'] as List).map((arg) =>
+      '_lcDeser(${dartLiteral(arg["raw"])}, ${dartLiteral(arg["type"])})').join(', ');
+    if (call['ctor']) {
+      driver.writeln('instance = $name($params); out.add(null);');
+    } else {
+      final expr = 'instance.${call["method"]}($params)';
+      driver.writeln(call['returns'] == 'void' ? '$expr; out.add(null);' : 'out.add(_lcSer($expr));');
+    }
+  }
+  return driver.toString();
+}
+
 String buildHarness(String userCode, Map<String, dynamic> meta, String testCase, String retPath) {
   final fnName = meta['name'] as String? ?? 'solve';
   final params = (meta['params'] as List?)?.cast<Map<String, dynamic>>() ?? [];
@@ -28,11 +46,14 @@ String buildHarness(String userCode, Map<String, dynamic> meta, String testCase,
   for (var i = 0; i < params.length; i++) {
     final pType = params[i]['type'] as String? ?? 'integer';
     final raw = i < rawLines.length ? rawLines[i].trim() : 'null';
-    final lit = jsonEncode(raw);
+    final lit = dartLiteral(raw);
     argExprs.add('_lcDeser($lit, ${jsonEncode(pType)})');
   }
 
   // Dart requires import directives at the top of the file (4 lines -> harnessLineOffset = 4).
+  final invocation = 'Solution().$fnName(${argExprs.join(', ')})';
+  final driver = meta['design'] is Map ? designDriver(meta['design']) :
+      retType == 'void' ? '$invocation; final out = null;' : 'final out = _lcSer($invocation);';
   final buf = StringBuffer();
   buf.writeln("import 'dart:async' as _lc_async;");
   buf.writeln("import 'dart:convert' as _lc_conv;");
@@ -116,9 +137,7 @@ dynamic _lcSer(dynamic v) {
 
 void main(List<String> args, _lc_iso.SendPort outPort) {
   _lc_async.runZoned(() {
-    final sol = Solution();
-    final res = sol.$fnName(${argExprs.join(', ')});
-    final out = ${retType == 'void' ? 'null' : '_lcSer(res)'};
+    $driver
     _lc_io.File(${jsonEncode(retPath)}).writeAsStringSync(_lc_conv.jsonEncode(out));
   }, zoneSpecification: _lc_async.ZoneSpecification(
     print: (self, parent, zone, line) {
@@ -199,7 +218,20 @@ Future<VmServiceClient> getVmServiceClient() async {
   return client;
 }
 
+final refs = <int, Map<String, dynamic>>{};
+int nextRef = 0;
+
 Future<Map<String, dynamic>> summarizeVmValue(VmServiceClient client, String isolateId, Map<String, dynamic>? val, [int depth = 0]) async {
+  final preview = await previewValue(client, isolateId, val, depth, 0, 32);
+  final items = preview['items'] ?? preview['entries'];
+  if (val != null && val['id'] is String && items is List && items.length < preview['len']) {
+    refs[++nextRef] = val;
+    preview['ref'] = nextRef;
+  }
+  return preview;
+}
+
+Future<Map<String, dynamic>> previewValue(VmServiceClient client, String isolateId, Map<String, dynamic>? val, int depth, int offset, int count) async {
   if (val == null) return {'k': 'null'};
   final kind = val['kind'] as String?;
   final vs = val['valueAsString'] as String?;
@@ -223,8 +255,8 @@ Future<Map<String, dynamic>> summarizeVmValue(VmServiceClient client, String iso
           final obj = await client.call('getObject', {
             'isolateId': isolateId,
             'objectId': val['id'],
-            'offset': 0,
-            'count': 32,
+            'offset': offset,
+            'count': count,
           });
           final elems = (obj['elements'] as List?) ?? [];
           final out = <dynamic>[];
@@ -243,8 +275,8 @@ Future<Map<String, dynamic>> summarizeVmValue(VmServiceClient client, String iso
           final obj = await client.call('getObject', {
             'isolateId': isolateId,
             'objectId': val['id'],
-            'offset': 0,
-            'count': 32,
+            'offset': offset,
+            'count': count,
           });
           final assoc = (obj['associations'] as List?) ?? [];
           final entries = <dynamic>[];
@@ -266,8 +298,8 @@ Future<Map<String, dynamic>> summarizeVmValue(VmServiceClient client, String iso
           final obj = await client.call('getObject', {
             'isolateId': isolateId,
             'objectId': val['id'],
-            'offset': 0,
-            'count': 32,
+            'offset': offset,
+            'count': count,
           });
           final elems = (obj['elements'] as List?) ?? [];
           final out = <dynamic>[];
@@ -509,6 +541,7 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
 
   var aborted = false;
   await for (final ev in pauseQueue.stream) {
+    refs.clear();
     final topFrame = (ev['topFrame'] as Map?)?.cast<String, dynamic>();
     var lineNo = 0;
     var funcName = '<unknown>';
@@ -557,6 +590,17 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
       } else if (c == 'stepOut') {
         await client.call('resume', {'isolateId': isolateId, 'step': 'Out'});
         break;
+      } else if (c == 'expand') {
+        final value = refs[cmsg['ref']];
+        final reply = <String, dynamic>{'event': 'expandResult', 'ref': cmsg['ref'], 'reqId': cmsg['reqId']};
+        if (value == null) {
+          reply['error'] = 'Invalid ref';
+        } else {
+          final start = (cmsg['start'] as int? ?? 0).clamp(0, 0x7fffffff).toInt();
+          final count = (cmsg['count'] as int? ?? 32).clamp(1, 128).toInt();
+          reply['value'] = await previewValue(client, isolateId, value, 0, start, count);
+        }
+        emit(reply);
       } else if (c == 'eval') {
         final expr = cmsg['expr'] as String? ?? '';
         try {

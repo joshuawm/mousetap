@@ -6,6 +6,7 @@
 ;;; Events:   ready, stopped, evalResult, exited, error.
 
 (require racket/list
+         racket/class
          racket/string
          racket/port
          racket/match
@@ -256,6 +257,7 @@
 
   (when should-pause?
     (define locals-ht (make-hash))
+    (hash-clear! dbg-refs)
     (for ([kv (in-list locals-alist)])
       (define ksym (car kv))
       (define kstr (symbol->string ksym))
@@ -299,6 +301,9 @@
                     [("stepOut")
                      (set! dbg-mode 'stepOut)
                      (set! dbg-target-depth dbg-depth)]
+                    [("expand")
+                     (emit (expand-value msg))
+                     (pause-loop)]
                     [("eval")
                      (define expr-str (string-trim (format "~a" (hash-ref msg "expr" ""))))
                      (emit (eval-expr expr-str locals-alist))
@@ -388,7 +393,39 @@
                   (loop rest-q (+ cnt 1) (cons (summarize cur 1 seen) acc))])])))
         (reverse (dropf (reverse raw) (lambda (x) (eq? x 'null)))))))
 
+(define dbg-refs (make-hash))
+(define next-ref 0)
+
+(define (expand-value msg)
+  (define ref (hash-ref msg "ref" 0))
+  (define reply (hasheq 'event "expandResult" 'reqId (hash-ref msg "reqId" 0) 'ref ref))
+  (define saved (hash-ref dbg-refs ref #f))
+  (if (not saved)
+      (hash-set reply 'error "Invalid ref")
+      (let* ([kind (car saved)] [values (cdr saved)]
+             [start (min (length values) (max 0 (hash-ref msg "start" 0)))]
+             [count (min (- (length values) start) 128 (max 1 (hash-ref msg "count" 32)))]
+             [page (take (drop values start) count)]
+             [show (lambda (item) (summarize-dval item 1 (hasheq)))]
+             [mapping? (equal? kind "map")])
+        (hash-set reply 'value
+                  (hasheq 'k kind 'len (length values) (if mapping? 'entries 'items)
+                          (if mapping?
+                              (map (lambda (pair) (list (show (car pair)) (show (cdr pair)))) page)
+                              (map show page)))))))
+
 (define (summarize-dval v depth seen)
+  (define preview (preview-dval v depth seen))
+  (define data (or (hash-ref preview 'entries #f) (hash-ref preview 'items #f)))
+  (if (and data (< (length data) (hash-ref preview 'len 0)))
+      (let ([values (cond [(hash? v) (hash->list v)] [(vector? v) (vector->list v)]
+                          [(list? v) v] [(pair? v) (list (car v) (cdr v))] [else (set->list v)])])
+        (set! next-ref (add1 next-ref))
+        (hash-set! dbg-refs next-ref (cons (hash-ref preview 'k) values))
+        (hash-set preview 'ref next-ref))
+      preview))
+
+(define (preview-dval v depth seen)
   (cond
     [(or (eq? v 'null) (void? v)) (hasheq 'k "null")]
     [(boolean? v) (hasheq 'k "bool" 'v v)]
@@ -597,7 +634,22 @@
        [(and args (= (length args) 3) (symbol? (syntax-e (cadr args))))
         (define var-sym (syntax-e (cadr args)))
         (define rhs (caddr args))
-        (datum->syntax stx (list 'define (cadr args) (instr-expr rhs (symbol->string var-sym) '())) stx)]
+        (define parts (syntax->list rhs))
+        (define (instrument-method form)
+          (define fields (syntax->list form))
+          (if (and fields (>= (length fields) 3)
+                   (memq (syntax-e (car fields)) '(define/public define/private define/override))
+                   (syntax->list (cadr fields)))
+              (let* ([header (syntax->list (cadr fields))]
+                     [name (symbol->string (syntax-e (car header)))]
+                     [env (extract-formals-vars (datum->syntax form (map syntax->datum (cdr header))))])
+                (datum->syntax form (list (car fields) (cadr fields) (wrap-fn-body form name (cddr fields) env)) form))
+              form))
+        (define value
+          (if (and (pair? parts) (eq? (syntax-e (car parts)) 'class))
+              (datum->syntax rhs (map instrument-method parts) rhs)
+              (instr-expr rhs (symbol->string var-sym) '())))
+        (datum->syntax stx (list 'define (cadr args) value) stx)]
        [else stx])]
     [(and (pair? d) (eq? (syntax-e (car d)) 'define/contract))
      (define args (syntax->list stx))
@@ -912,6 +964,9 @@
     [(list-node-obj? val) (serialize-list val 64)]
     [(tree-node-obj? val) (serialize-tree val 64)]
     [(and (eq? val #f) (or (string=? ret-type "ListNode") (string=? ret-type "TreeNode"))) '()]
+    [(string? val) val]
+    [(list? val) (map (lambda (item) (serialize-return "" item)) val)]
+    [(vector? val) (serialize-return "" (vector->list val))]
     [else (summarize val 0 (hasheq))]))
 
 ;;; --- Namespace Setup & Main Loop ---
@@ -923,7 +978,7 @@
   (parameterize ([current-namespace ns])
     (namespace-attach-module daemon-ns 'racket/base)
     (namespace-require 'racket/base)
-    (for ([mod (in-list '(racket/list racket/string racket/port racket/match
+    (for ([mod (in-list '(racket/class racket/list racket/string racket/port racket/match
                           racket/contract racket/set racket/math racket/vector
                           racket/hash racket/function racket/format
                           racket/sequence racket/dict racket/stream))])
@@ -941,6 +996,23 @@
          (memq (car d) '(struct define-struct))
          (pair? (cdr d))
          (eq? (cadr d) name-sym))))
+
+(define (run-design design ns)
+  (define name (hash-ref design "className"))
+  (define binding (string->symbol (string-append (camel->kebab name) "%")))
+  (define cls (namespace-variable-value binding #t (lambda () (eval (string->symbol name) ns)) ns))
+  (define instance #f)
+  (for/list ([call (in-list (hash-ref design "calls"))])
+    (define args
+      (for/list ([param (in-list (hash-ref call "args"))])
+        (convert-param (hash-ref param "type") (json-decode (hash-ref param "raw")) ns)))
+    (cond
+      [(hash-ref call "ctor")
+       (set! instance (apply make-object cls args))
+       'null]
+      [else
+       (define method (string->symbol (camel->kebab (hash-ref call "method"))))
+       (serialize-return (hash-ref call "returns") (apply dynamic-send instance method args))])))
 
 (define (handle-start msg)
   (define code (format "~a" (hash-ref msg "code" "")))
@@ -996,7 +1068,9 @@
        [else
         (define fn-name (format "~a" (hash-ref meta "name" "")))
         (define kebab-name (camel->kebab fn-name))
-        (define target-proc (resolve-ns-proc user-ns (list kebab-name fn-name)))
+        (define design (hash-ref meta "design" #f))
+        (define target-proc (if design (lambda () (run-design design user-ns))
+                                (resolve-ns-proc user-ns (list kebab-name fn-name))))
         (if (not target-proc)
             (begin
               (emit (hasheq 'event "exited"
@@ -1043,7 +1117,8 @@
                       (parameterize ([current-output-port dbg-out-port]
                                      [current-namespace user-ns])
                         (define raw-res (apply target-proc (cdr args-res)))
-                        (set! ret-val (serialize-return ret-type raw-res))))
+                        (set! ret-val (if design raw-res (serialize-return ret-type raw-res)))))
+                    (hash-clear! dbg-refs)
 
                     (cond
                       [quit-daemon? #t]

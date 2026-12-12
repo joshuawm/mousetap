@@ -23,11 +23,11 @@ defmodule LcJson do
 
   def decode(bin) when is_binary(bin) do
     if @has_otp_json do
-    try do
-      {:ok, :json.decode(bin)}
-    rescue
-      e -> {:error, Exception.message(e)}
-    end
+      try do
+        {:ok, normalize_nulls(:json.decode(bin))}
+      rescue
+        e -> {:error, Exception.message(e)}
+      end
     else
       try do
         {val, rest} = dec(bin)
@@ -37,6 +37,13 @@ defmodule LcJson do
       end
     end
   end
+
+  defp normalize_nulls(:null), do: nil
+  defp normalize_nulls(values) when is_list(values), do: Enum.map(values, &normalize_nulls/1)
+  defp normalize_nulls(fields) when is_map(fields) do
+    Map.new(fields, fn {key, value} -> {key, normalize_nulls(value)} end)
+  end
+  defp normalize_nulls(value), do: value
 
   def encode(term) do
     if @has_otp_json do
@@ -204,6 +211,7 @@ defmodule LcDbg do
             (st.mode == :step_out and st.depth < st.target_depth)
 
         if should_pause do
+          Process.put(:lc_refs, %{})
           locals = bindings_to_locals(bindings)
           stdout = drain_stdout(st.io_pid, st.out_cursor)
           new_cursor = st.out_cursor + byte_size(stdout)
@@ -254,6 +262,10 @@ defmodule LcDbg do
           "stepOut" ->
             Process.put(:lc_dbg, %{st | mode: :step_out, target_depth: st.depth})
             :ok
+
+          "expand" ->
+            send(st.daemon_pid, {:emit, self(), expand_value(cmd_map)})
+            pause_loop(st, bindings)
 
           "eval" ->
             expr = cmd_map |> Map.get("expr", "") |> to_string() |> String.trim()
@@ -316,6 +328,33 @@ defmodule LcDbg do
     end
   end
 
+  defp track_value(preview, values) do
+    if length(preview["items"] || preview["entries"]) < preview["len"] do
+      ref = System.unique_integer([:positive, :monotonic])
+      Process.put(:lc_refs, Map.put(Process.get(:lc_refs, %{}), ref, {preview["k"], values}))
+      Map.put(preview, "ref", ref)
+    else
+      preview
+    end
+  end
+
+  defp expand_value(cmd) do
+    reply = %{"event" => "expandResult", "reqId" => cmd["reqId"], "ref" => cmd["ref"]}
+    start = max(0, cmd["start"] || 0)
+    count = min(128, max(1, cmd["count"] || 32))
+    case Map.get(Process.get(:lc_refs, %{}), cmd["ref"]) do
+      nil -> Map.put(reply, "error", "Invalid ref")
+      {kind, values} ->
+        slice = Enum.slice(values, start, count)
+        page = if kind == "map" do
+          %{"entries" => Enum.map(slice, fn {key, value} -> [summarize_dval(key, 1), summarize_dval(value, 1)] end)}
+        else
+          %{"items" => Enum.map(slice, &summarize_dval(&1, 1))}
+        end
+        Map.put(reply, "value", Map.merge(page, %{"k" => kind, "len" => length(values)}))
+    end
+  end
+
   def summarize_dval(nil, _), do: %{"k" => "null", "t" => "nil"}
   def summarize_dval(b, _) when is_boolean(b), do: %{"k" => "bool", "v" => b}
   def summarize_dval(i, _) when is_integer(i), do: %{"k" => "int", "v" => Integer.to_string(i)}
@@ -338,12 +377,12 @@ defmodule LcDbg do
   end
   def summarize_dval(l, d) when is_list(l) do
     items = if d < 3, do: Enum.take(l, 32) |> Enum.map(&summarize_dval(&1, d + 1)), else: []
-    %{"k" => "seq", "t" => "List", "len" => length(l), "items" => items}
+    track_value(%{"k" => "seq", "t" => "List", "len" => length(l), "items" => items}, l)
   end
   def summarize_dval(%MapSet{} = set, d) do
     lst = MapSet.to_list(set)
     items = if d < 3, do: Enum.take(lst, 32) |> Enum.map(&summarize_dval(&1, d + 1)), else: []
-    %{"k" => "set", "t" => "MapSet", "len" => MapSet.size(set), "items" => items}
+    track_value(%{"k" => "set", "t" => "MapSet", "len" => MapSet.size(set), "items" => items}, lst)
   end
   def summarize_dval(%{__struct__: mod} = st, d) do
     fields = if d < 3 do
@@ -359,12 +398,12 @@ defmodule LcDbg do
     else
       []
     end
-    %{"k" => "map", "t" => "Map", "len" => map_size(m), "entries" => entries}
+    track_value(%{"k" => "map", "t" => "Map", "len" => map_size(m), "entries" => entries}, Map.to_list(m))
   end
   def summarize_dval(t, d) when is_tuple(t) do
     lst = Tuple.to_list(t)
     items = if d < 3, do: Enum.take(lst, 32) |> Enum.map(&summarize_dval(&1, d + 1)), else: []
-    %{"k" => "seq", "sub" => "tuple", "t" => "Tuple", "len" => length(lst), "items" => items}
+    track_value(%{"k" => "seq", "sub" => "tuple", "t" => "Tuple", "len" => length(lst), "items" => items}, lst)
   end
   def summarize_dval(other, _) do
     s = inspect(other)
@@ -668,8 +707,6 @@ defmodule LcElixirDaemon do
         _ -> MapSet.new()
       end
 
-    purge_solution()
-
     case Code.string_to_quoted(code, file: "solution.exs") do
       {:error, {line, err, token}} ->
         emit(proto_io, %{
@@ -684,8 +721,8 @@ defmodule LcElixirDaemon do
         instr_ast = LcElixirInstrument.instrument(ast)
         compile_res =
           try do
-            Code.eval_quoted(instr_ast, [], file: "solution.exs")
-            :ok
+            modules = Code.compile_quoted(instr_ast, "solution.exs") |> Keyword.keys()
+            {:ok, modules}
           rescue
             e -> {:error, Exception.format(:error, e, __STACKTRACE__)}
           catch
@@ -694,7 +731,6 @@ defmodule LcElixirDaemon do
 
         case compile_res do
           {:error, comp_err} ->
-            purge_solution()
             emit(proto_io, %{
               "event" => "exited",
               "returnValue" => nil,
@@ -703,8 +739,12 @@ defmodule LcElixirDaemon do
             })
             :ok
 
-          :ok ->
-            run_solution(proto_io, meta, test_case, bps)
+          {:ok, modules} ->
+            try do
+              run_solution(proto_io, meta, test_case, bps, modules)
+            after
+              purge_modules(modules)
+            end
         end
     end
   end
@@ -714,7 +754,25 @@ defmodule LcElixirDaemon do
   end
   defp format_syntax_err(other), do: to_string(other)
 
-  defp run_solution(proto_io, meta, test_case, bps) do
+  defp run_design(%{"className" => name, "calls" => calls}, modules) do
+    module = Enum.find(modules, &(Atom.to_string(&1) == "Elixir." <> name)) ||
+      Enum.find(modules, &(&1 == Solution)) || raise "Module #{name} not found"
+    available = module.__info__(:functions)
+    Enum.map(calls, fn call ->
+      params = call["args"]
+      {:ok, args} = deserialize_args(params, Enum.map(params, & &1["raw"]))
+      method = call["method"]
+      names = if call["ctor"], do: ["init", "constructor", "new"], else: [camel_to_snake(method), method]
+      case Enum.find(available, fn {func, arity} -> arity == length(args) and Atom.to_string(func) in names end) do
+        nil -> raise "Unknown method #{method}/#{length(args)} on #{inspect(module)}"
+        {func, _} ->
+          value = apply(module, func, args)
+          serialize_return(call["returns"], value)
+      end
+    end)
+  end
+
+  defp run_solution(proto_io, meta, test_case, bps, modules) do
     param_defs = case Map.get(meta, "params") do
       l when is_list(l) -> l
       _ -> []
@@ -722,11 +780,10 @@ defmodule LcElixirDaemon do
     fn_name = meta |> Map.get("name", "") |> to_string()
     snake_name = camel_to_snake(fn_name)
     arity = length(param_defs)
-    target_fn = resolve_target_fn(snake_name, fn_name, arity)
+    target_fn = if meta["design"], do: :design, else: resolve_target_fn(snake_name, fn_name, arity)
 
     cond do
       is_nil(target_fn) ->
-        purge_solution()
         emit(proto_io, %{
           "event" => "exited",
           "returnValue" => nil,
@@ -744,7 +801,6 @@ defmodule LcElixirDaemon do
 
         case deserialize_args(param_defs, raw_lines) do
           {:error, err} ->
-            purge_solution()
             emit(proto_io, %{
               "event" => "exited",
               "returnValue" => nil,
@@ -777,8 +833,11 @@ defmodule LcElixirDaemon do
                 })
 
                 try do
-                  res = apply(Solution, target_fn, args)
-                  ret_val = serialize_return(ret_type, res)
+                  ret_val = if meta["design"] do
+                    run_design(meta["design"], modules)
+                  else
+                    serialize_return(ret_type, apply(Solution, target_fn, args))
+                  end
                   st = Process.get(:lc_dbg)
                   stdout = LcDbg.drain_stdout(io_pid, st.out_cursor)
                   send(daemon_pid, {:worker_ok, self(), ret_val, stdout})
@@ -805,7 +864,6 @@ defmodule LcElixirDaemon do
 
             res_status = drive_worker(proto_io, worker_pid, mon_ref, io_pid)
             StringIO.close(io_pid)
-            purge_solution()
             res_status
         end
     end
@@ -894,8 +952,8 @@ defmodule LcElixirDaemon do
     end
   end
 
-  defp purge_solution do
-    for mod <- [Solution] do
+  defp purge_modules(modules) do
+    for mod <- modules do
       :code.purge(mod)
       :code.delete(mod)
       :code.purge(mod)
@@ -1002,6 +1060,8 @@ defmodule LcElixirDaemon do
   defp serialize_return(_, nil), do: nil
   defp serialize_return(_, %{__struct__: ListNode} = head), do: LcDbg.serialize_list(head, 64)
   defp serialize_return(_, %{__struct__: TreeNode} = root), do: LcDbg.serialize_tree(root, 64)
+  defp serialize_return(_, val) when is_binary(val), do: val
+  defp serialize_return(_, val) when is_list(val), do: Enum.map(val, &serialize_return(nil, &1))
   defp serialize_return(_, val), do: LcDbg.summarize(val, 0)
 
   defp camel_to_snake(name) do

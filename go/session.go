@@ -160,12 +160,18 @@ func runSession(rt *DebugRuntime, syms interp.Exports, req protoCmd) {
 	}()
 
 	entryName := meta.Name
+	if meta.Design != nil {
+		entryName, err = meta.Design.prepare(inst)
+		if err != nil {
+			rt.emitFn(map[string]any{"event": "exited", "error": err.Error(), "stdout": "", "returnValue": nil})
+			return
+		}
+	}
 	if inst.RenamedMain && entryName == "main" {
 		entryName = debugEntryFuncName
 	}
 
 	vm, fnVal, runErr := compileAndLookup(rt, syms, inst, entryName)
-	_ = vm
 	if runErr != nil {
 		rt.emitFn(map[string]any{
 			"event":       "exited",
@@ -228,6 +234,11 @@ func runSession(rt *DebugRuntime, syms interp.Exports, req protoCmd) {
 			}
 		}()
 
+		if meta.Design != nil {
+			retVal, err = meta.Design.execute(vm)
+			errStr = exitedErr(err)
+			return
+		}
 		results := fnVal.Call(callArgs)
 		retType := ""
 		if meta.Return != nil {

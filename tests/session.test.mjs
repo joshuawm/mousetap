@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SessionManager } from "../src/core/session.ts";
 import { assetsFor, profiles } from "../src/core/registry.ts";
+import { goWorkerAdapter } from "../src/adapters/go-worker-adapter.js";
 
 const python = profiles.store.find(spec => spec.id === "python");
 const start = { cmd: "start", sessionId: "tab", runId: "first", pauseId: 0, requestId: 1, payload: { language: "python" } };
@@ -83,4 +84,47 @@ test("registry aliases are unique and store assets exclude full-only toolchains"
   const assets = assetsFor(profiles.store);
   assert.ok(!assets.includes("rustc.wasm.dr"));
   assert.deepEqual(assets.filter(name => name.endsWith(".erofs")), ["base-thin.erofs", "lang-cpp.erofs", "lang-java.erofs"]);
+});
+
+test("invalid Go design input exits only the run; worker failures still dispose the session", async () => {
+  const go = profiles.store.find(spec => spec.id === "go");
+  const events = [];
+  const workers = [];
+  const manager = new SessionManager(async (spec, emit) => {
+    const worker = {
+      commands: [], terminated: false,
+      postMessage(payload) { this.commands.push(payload); },
+      terminate() { this.terminated = true; },
+    };
+    workers.push(worker);
+    return goWorkerAdapter(worker, emit);
+  }, event => events.push(event));
+  const payload = {
+    language: "go", code: "", breakpoints: [],
+    metaData: { classname: "Counter", constructor: { params: [{ type: "integer" }] }, methods: [] },
+    testCase: '["Counter"]\n[[1]]',
+  };
+  try {
+    await manager.handle({ ...start, payload }, go);
+    const [worker] = workers;
+    worker.onmessage({ data: { event: "exited", returnValue: [null] } });
+    await manager.handle({ ...start, runId: "invalid", payload: { ...payload, testCase: '["Counter"]\n[[]]' } }, go);
+    assert.equal(events.at(-1).runId, "invalid");
+    assert.deepEqual(events.at(-1).event, {
+      event: "exited", returnValue: null, stdout: "", error: "Wrong argument count for 'Counter'.",
+    });
+    assert.equal(worker.terminated, false);
+    assert.equal(worker.commands.length, 1);
+    await manager.handle({ ...start, runId: "retry", payload }, go);
+    assert.equal(workers.length, 1);
+    assert.equal(worker.commands.length, 2);
+    worker.onmessage({ data: { event: "exited", returnValue: [null] } });
+    assert.equal(events.at(-1).runId, "retry");
+    worker.postMessage = () => { throw new Error("worker unavailable"); };
+    await manager.handle({ ...start, runId: "broken", payload }, go);
+    assert.equal(events.at(-1).event.event, "error");
+    assert.equal(worker.terminated, true);
+  } finally {
+    await manager.close();
+  }
 });

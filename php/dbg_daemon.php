@@ -112,7 +112,38 @@ class __LcDbg {
         return $out;
     }
 
+    public static array $refs = [];
+    private static int $nextRef = 0;
+
     public static function summarize($val, int $depth = 0): array {
+        $preview = self::preview($val, $depth);
+        if (($preview['len'] ?? 0) > count($preview['items'] ?? $preview['entries'] ?? [])
+            && (isset($preview['items']) || isset($preview['entries']))) {
+            $preview['ref'] = ++self::$nextRef;
+            self::$refs[self::$nextRef] = [$val, $preview['k'], $preview['len']];
+        }
+        return $preview;
+    }
+
+    private static function expand(array $msg): array {
+        $ref = $msg['ref'] ?? 0;
+        $reply = ['event' => 'expandResult', 'reqId' => $msg['reqId'], 'ref' => $ref];
+        if (!isset(self::$refs[$ref])) return $reply + ['error' => 'Invalid ref'];
+        [$val, $kind, $len] = self::$refs[$ref];
+        $start = max(0, (int)($msg['start'] ?? 0));
+        $count = min(128, max(1, (int)($msg['count'] ?? 32)));
+        $page = [];
+        $index = 0;
+        foreach ($val as $key => $item) {
+            if ($index++ < $start) continue;
+            $page[] = $kind === 'map' ? [self::summarize($key), self::summarize($item)] : self::summarize($item);
+            if (count($page) >= $count) break;
+        }
+        $field = $kind === 'map' ? 'entries' : 'items';
+        return $reply + ['value' => ['k' => $kind, 'len' => $len, $field => $page]];
+    }
+
+    private static function preview($val, int $depth): array {
         if ($val === null) return ['k' => 'null'];
         if (is_bool($val)) return ['k' => 'bool', 'v' => $val];
         if (is_int($val)) return ['k' => 'int', 'v' => (string)$val];
@@ -213,6 +244,7 @@ class __LcDbg {
             || (self::$mode === 'stepOver' && self::$depth <= self::$targetDepth)
             || (self::$mode === 'stepOut' && self::$depth < self::$targetDepth);
         if (!$shouldPause) return;
+        self::$refs = [];
 
         $locals = [];
         foreach ($vars as $k => $v) {
@@ -253,6 +285,8 @@ class __LcDbg {
                 self::$mode = 'stepOver'; self::$targetDepth = self::$depth; return;
             } elseif ($cmd === 'stepOut') {
                 self::$mode = 'stepOut'; self::$targetDepth = self::$depth; return;
+            } elseif ($cmd === 'expand') {
+                self::emit(self::expand($cmsg));
             } elseif ($cmd === 'eval') {
                 $expr = trim((string)($cmsg['expr'] ?? ''));
                 $key = ltrim($expr, '$');
@@ -366,7 +400,7 @@ function __lc_instrument(string $userCode, string $classSuffix): string {
 }
 
 // Refined instrumentor that tracks parenthesis depth so `for ($i = 0; $i < $n; $i++)` is never broken!
-function __lc_instrument_safe(string $userCode, string $classSuffix): string {
+function __lc_instrument_safe(string $userCode, string $classSuffix, string $className): string {
     $code = preg_replace('/^\s*<\?(php)?\s*/i', '', $userCode);
     $tokens = token_get_all("<?php\n" . $code);
     $out = '';
@@ -393,8 +427,8 @@ function __lc_instrument_safe(string $userCode, string $classSuffix): string {
             $out .= $text;
             for ($j = $i + 1; $j < $n; $j++) {
                 $t2 = $tokens[$j];
-                if (is_array($t2) && $t2[0] === T_STRING && strcasecmp($t2[1], 'Solution') === 0) {
-                    $tokens[$j][1] = 'Solution_' . $classSuffix;
+                if (is_array($t2) && $t2[0] === T_STRING && strcasecmp($t2[1], $className) === 0) {
+                    $tokens[$j][1] = $className . '_' . $classSuffix;
                     break;
                 }
                 if (!is_array($t2) || ($t2[0] !== T_WHITESPACE && $t2[0] !== T_COMMENT)) break;
@@ -530,7 +564,9 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
     $meta = is_array($msg['metaData'] ?? null) ? $msg['metaData'] : [];
     $bps = is_array($msg['breakpoints'] ?? null) ? $msg['breakpoints'] : [];
 
-    $instrumented = __lc_instrument_safe($code, $suffix);
+    $design = $meta['design'] ?? null;
+    $className = $design['className'] ?? 'Solution';
+    $instrumented = __lc_instrument_safe($code, $suffix, $className);
     try {
         eval($instrumented);
     } catch (\Throwable $e) {
@@ -538,14 +574,13 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
         continue;
     }
 
-    $clsName = 'Solution_' . $suffix;
+    $clsName = $className . '_' . $suffix;
     $fnName = (string)($meta['name'] ?? '');
     if (!class_exists($clsName)) {
         __LcDbg::emit(['event' => 'exited', 'returnValue' => null, 'stdout' => '', 'error' => "Class 'Solution' not found"]);
         continue;
     }
-    $sol = new $clsName();
-    if (!method_exists($sol, $fnName)) {
+    if (!$design && !method_exists($clsName, $fnName)) {
         __LcDbg::emit(['event' => 'exited', 'returnValue' => null, 'stdout' => '', 'error' => "Method '$fnName' not found on Solution"]);
         continue;
     }
@@ -564,13 +599,24 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
     $aborted = false;
 
     try {
-        $rawRes = $sol->$fnName(...$args);
-        $retType = (string)($meta['return']['type'] ?? 'void');
-        if ($retType !== 'void' && $rawRes !== null) {
-            if ($rawRes instanceof ListNode) $retVal = __LcDbg::serializeList($rawRes);
-            elseif ($rawRes instanceof TreeNode) $retVal = __LcDbg::serializeTree($rawRes);
-            else $retVal = __LcDbg::summarize($rawRes, 0);
+        $sol = $design ? null : new $clsName();
+        $results = [];
+        foreach ($design['calls'] ?? [['method' => $fnName, 'returns' => $meta['return']['type'] ?? 'void']] as $call) {
+            if ($design) {
+                $args = array_map(fn($arg) => __lc_deserialize_param($arg['type'], $arg['raw']), $call['args']);
+            }
+            if ($call['ctor'] ?? false) {
+                $sol = new $clsName(...$args);
+                $results[] = null;
+                continue;
+            }
+            $value = $sol->{$call['method']}(...$args);
+            if ($call['returns'] === 'void') $value = null;
+            if ($value instanceof ListNode) $value = __LcDbg::serializeList($value);
+            if ($value instanceof TreeNode) $value = __LcDbg::serializeTree($value);
+            $results[] = $value;
         }
+        $retVal = $design ? $results : $results[0];
     } catch (__LcAbortRun $e) {
         $aborted = true;
     } catch (__LcTimeLimit $e) {
@@ -582,6 +628,8 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
         if (ob_get_level() > 0) ob_end_clean();
     }
 
+    __LcDbg::$refs = [];
+    unset($sol, $results, $value);
     if ($aborted) continue;
     __LcDbg::emit([
         'event' => 'exited',

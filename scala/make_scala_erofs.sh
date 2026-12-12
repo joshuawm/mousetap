@@ -69,7 +69,7 @@ echo "[guest] Compiling LcScalaDaemon.java..."
 javac -J-XX:TieredStopAtLevel=1 -J-XX:CICompilerCount=1 \
     -cp "/opt/lc-debug/scala/*" \
     -d /opt/lc-debug/scala/classes \
-    /mnt/lc/scala/LcScalaDaemon.java
+    /mnt/lc/java/GuestSupport.java /mnt/lc/scala/LcScalaDaemon.java
 
 echo "[guest] Smoke-testing LcScalaDaemon..."
 java -Xmx384m -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 \

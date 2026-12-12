@@ -80,6 +80,32 @@ def serialize_tree(root, max_nodes = 64)
 end
 
 def summarize_value(val, depth = 0, seen = {})
+  preview = preview_value(val, depth, seen)
+  items = preview["items"] || preview["entries"]
+  if items && items.length < preview["len"]
+    preview["ref"] = val.object_id
+    Thread.current[:lc_refs][val.object_id] = [val, preview["k"]]
+  end
+  preview
+end
+
+def expand_value(msg)
+  reply = { "event" => "expandResult", "reqId" => msg["reqId"], "ref" => msg["ref"] }
+  value, kind = Thread.current[:lc_refs][msg["ref"]]
+  return reply.merge("error" => "Invalid ref") unless value
+  start = [msg["start"].to_i, 0].max
+  count = msg.fetch("count", 32).to_i.clamp(1, 128)
+  page = { "k" => kind, "len" => value.length }
+  items = value.lazy.drop(start).take(count)
+  if kind == "map"
+    page["entries"] = items.map { |key, item| [summarize_value(key), summarize_value(item)] }.force
+  else
+    page["items"] = items.map { |item| summarize_value(item) }.force
+  end
+  reply.merge("value" => page)
+end
+
+def preview_value(val, depth, seen)
   case val
   when nil
     { "k" => "null", "t" => "nil" }
@@ -241,7 +267,8 @@ def handle_start(msg)
                  nil
                end
 
-  unless target_sym
+  design = meta["design"]
+  unless design || target_sym
     emit({ "event" => "exited", "returnValue" => nil, "stdout" => "", "error" => "Function '#{snake_name}' (or '#{fn_name}') not found" })
     return
   end
@@ -292,6 +319,7 @@ def handle_start(msg)
                      (mode == :step_over && depth <= target_depth) ||
                      (mode == :step_out && depth < target_depth)
       next unless should_pause
+      Thread.current[:lc_refs] = {}
 
       b = tp.binding
       locals = {}
@@ -343,6 +371,8 @@ def handle_start(msg)
           mode = :step_out
           target_depth = depth
           break
+        when "expand"
+          emit(expand_value(cmsg))
         when "eval"
           expr = cmsg["expr"].to_s
           begin
@@ -368,9 +398,25 @@ def handle_start(msg)
 
   begin
     trace.enable
-    raw_res = runner.public_send(target_sym, *args)
+    if design
+      klass = mod.const_get(design["className"], false)
+      instance = nil
+      ret_val = design["calls"].map do |call|
+        params = call["args"].map { |arg| deserialize_param(arg["type"], arg["raw"]) }
+        if call["ctor"]
+          instance = klass.new(*params)
+          nil
+        else
+          method = camel_to_snake(call["method"])
+          method = call["method"] unless instance.respond_to?(method)
+          serialize_return(call["returns"], instance.public_send(method, *params))
+        end
+      end
+    else
+      raw_res = runner.public_send(target_sym, *args)
+      ret_val = serialize_return((meta["return"] || {})["type"].to_s, raw_res)
+    end
     trace.disable
-    ret_val = serialize_return((meta["return"] || {})["type"].to_s, raw_res)
   rescue AbortRun
     aborted = true
   rescue TimeLimitExceeded
@@ -379,6 +425,7 @@ def handle_start(msg)
     err_str = "#{e.class}: #{e.message}"
   ensure
     trace.disable if trace.enabled?
+    Thread.current[:lc_refs] = nil
     $stdout = old_stdout
   end
 

@@ -371,10 +371,38 @@ public func _lcEmitReturn(_ json: String) {
 """
 
 
+def _design_driver(plan, code):
+    lines = ["    var _results = [String]()"]
+    for index, call in enumerate(plan["calls"]):
+        method = call["method"]
+        if call["ctor"]:
+            sig = _parse_user_params(re.sub(r"\binit\s*\(", "func init(", code), "init")
+        else:
+            sig = _parse_user_params(code, method)
+        args = []
+        for position, arg in enumerate(call["args"]):
+            label = sig[position][0] if sig and position < len(sig) else ""
+            value = _deser_expr(arg["type"], 0).replace("_lcLines[0]", _swift_string_literal(arg["raw"]))
+            args.append(f"{label}: {value}" if label else value)
+        invocation = f"{method}({', '.join(args)})"
+        if call["ctor"]:
+            declaration = "var " if not index else ""
+            lines.append(f"    {declaration}_instance = {invocation}")
+        else:
+            invocation = "_instance." + invocation
+            if call["returns"] != "void":
+                lines.append(f'    _results.append({_ser_expr(call["returns"], invocation)})')
+                continue
+            lines.append("    " + invocation)
+        lines.append('    _results.append("null")')
+    lines.append('    _lcEmitReturn("[" + _results.joined(separator: ",") + "]")')
+    return "\n".join(lines)
+
+
 def generate_harness(meta: Dict[str, Any], code: str, test_case: Any) -> Dict[str, Any]:
-    if not meta or "name" not in meta:
-        raise ValueError("metaData missing function name (system design problems not supported)")
-    fn_name = str(meta["name"])
+    if not meta or not ("name" in meta or "design" in meta):
+        raise ValueError("metaData missing function name")
+    fn_name = str(meta.get("name", "_lcDesign"))
     params = meta.get("params") or []
     ret_type = (meta.get("return") or {}).get("type", "void")
 
@@ -411,6 +439,8 @@ def generate_harness(meta: Dict[str, Any], code: str, test_case: Any) -> Dict[st
     else:
         call_block = f"    let _res = {call_str}\n    _lcEmitReturn({_ser_expr(ret_type, '_res')})"
 
+    if "design" in meta:
+        call_block = _design_driver(meta["design"], user_code)
     main_fn = f"""
 func _lcMain() {{
     _lcRedirectStdout()

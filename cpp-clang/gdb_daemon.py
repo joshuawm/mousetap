@@ -602,14 +602,14 @@ _RUST_SKIP_FUNC_RE = re.compile(
 _RUST_MAIN_RE = re.compile(r"^(?:[a-z_][a-z0-9_]*::)?main(?:\:\:\{closure#\d+\})?$")
 
 
-def _is_user_func_name_rust(func: str) -> bool:
+def _is_user_func_name_rust(func: str, class_name: str = "Solution") -> bool:
     """Rust user-frame detection: Solution methods and the harness main.
     std/core/alloc internals (frequently inlined into sol.rs and attributed
     to the user's file) and the harness `mod _lc` helpers are skipped."""
     if not func:
         return False
     # User Solution methods: crate::Solution::two_sum, Solution::two_sum.
-    if "Solution::" in func:
+    if class_name + "::" in func:
         return True
     # Harness main / main::{closure#0}.
     if _RUST_MAIN_RE.match(func):
@@ -1690,16 +1690,16 @@ class CppDebugDaemon:
     def _wait_resume(self) -> Optional[Tuple[str, Dict[str, Any]]]:
         """Wait (paused) for the next user command.  None → abort requested."""
         self._paused = True
-        try:
-            while True:
-                if self._abort_requested():
-                    return None
-                try:
-                    return self._resume_queue.get(timeout=0.2)
-                except queue.Empty:
-                    continue
-        finally:
-            self._paused = False
+        while not self._abort_requested():
+            try:
+                action = self._resume_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if action[0] in ("continue", "stepOver", "stepInto", "stepOut"):
+                self._paused = False
+            return action
+        self._paused = False
+        return None
 
     def _interrupt_for_limit(self) -> None:
         """Time limit fired: interrupt+kill inferior and drain GDB output."""
@@ -2057,7 +2057,7 @@ class CppDebugDaemon:
             loc = self.gdb.stack_frame_loc()
             frame_func = loc.get("func") or ""
             if LANGUAGE == "rust":
-                user_func = _is_user_func_name_rust(frame_func)
+                user_func = _is_user_func_name_rust(frame_func, meta.get("design", {}).get("className", "Solution"))
             elif LANGUAGE == "swift":
                 user_func = bool(frame_func) and ("_lc" not in frame_func) and (not frame_func.startswith("swift_")) and (not frame_func.startswith("$ss"))
             else:

@@ -70,7 +70,7 @@ javac -J-XX:TieredStopAtLevel=1 -J-XX:CICompilerCount=1 \
     -cp "/opt/lc-debug/kotlin/*" \
     -d /opt/lc-debug/kotlin \
     /mnt/lc/java/TreeNode.java /mnt/lc/java/ListNode.java /mnt/lc/java/LcJavaDaemon.java \
-    /mnt/lc/kotlin/LcKotlinDaemon.java
+    /mnt/lc/java/GuestSupport.java /mnt/lc/kotlin/LcKotlinDaemon.java
 
 du -sh /opt/lc-debug/kotlin
 

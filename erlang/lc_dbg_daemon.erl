@@ -137,7 +137,10 @@ run_loaded(ProtoGL, Mod, Meta, TestCase, Bps, TimeLimitMs) ->
     FnName = to_bin(maps:get(<<"name">>, Meta, <<>>)),
     SnakeName = camel_to_snake(FnName),
     Arity = length(ParamDefs),
-    TargetFn = resolve_target_fn(Mod, SnakeName, FnName, Arity),
+    TargetFn = case maps:get(<<"design">>, Meta, undefined) of
+        undefined -> resolve_target_fn(Mod, SnakeName, FnName, Arity);
+        Design -> {design, Design}
+    end,
 
     case TargetFn of
         undefined ->
@@ -183,8 +186,11 @@ run_loaded(ProtoGL, Mod, Meta, TestCase, Bps, TimeLimitMs) ->
                             time_limit_ms => TimeLimitMs
                         }),
                         try
-                            Res = apply(Mod, FnAtom, Args),
-                            DaemonPid ! {worker_ok, self(), serialize_return(RetType, Res)}
+                            Result = case FnAtom of
+                                {design, Plan} -> run_design(Mod, Plan);
+                                _ -> serialize_return(RetType, apply(Mod, FnAtom, Args))
+                            end,
+                            DaemonPid ! {worker_ok, self(), Result}
                         catch
                             throw:lc_abort_run ->
                                 DaemonPid ! {worker_abort, self()};
@@ -203,6 +209,24 @@ run_loaded(ProtoGL, Mod, Meta, TestCase, Bps, TimeLimitMs) ->
                     ResStatus
             end
     end.
+
+run_design(Mod, #{<<"calls">> := Calls, <<"className">> := Class}) ->
+    Prefix = camel_to_snake(Class),
+    lists:map(fun(Call) ->
+        Params = maps:get(<<"args">>, Call),
+        {ok, Values} = deserialize_args(Params, [maps:get(<<"raw">>, Param) || Param <- Params]),
+        Name = camel_to_snake(maps:get(<<"method">>, Call)),
+        Candidates = case maps:get(<<"ctor">>, Call) of
+            true -> [<<"init">>, <<"constructor">>, <<"new">>, <<Prefix/binary, "_create">>, Prefix];
+            false -> [Name, <<Prefix/binary, "_", Name/binary>>, maps:get(<<"method">>, Call)]
+        end,
+        Functions = [safe_existing_atom(Item) || Item <- Candidates],
+        case [Fn || Fn <- Functions, erlang:function_exported(Mod, Fn, length(Values))] of
+            [Target | _] ->
+                serialize_return(maps:get(<<"returns">>, Call), apply(Mod, Target, Values));
+            [] -> error({method_not_found, Name, length(Values)})
+        end
+    end, Calls).
 
 drive_worker(ProtoGL, WorkerPid, MonRef, CapturePid) ->
     receive
@@ -337,6 +361,7 @@ step(Line, FuncBin, Bindings) ->
                 true ->
                     DaemonPid = maps:get(daemon, St1),
                     CapturePid = maps:get(capture, St1),
+                    put(lc_refs, #{}),
                     LocalsMap = bindings_to_locals(Bindings),
                     Stdout = drain_capture(CapturePid),
                     DaemonPid ! {emit, self(), #{
@@ -375,6 +400,9 @@ pause_loop(St0, Bindings) ->
                 <<"stepOut">> ->
                     put(lc_dbg, St1#{mode := stepOut, target_depth := Depth}),
                     ok;
+                <<"expand">> ->
+                    DaemonPid ! {emit, self(), expand_value(CmdMap)},
+                    pause_loop(St1, Bindings);
                 <<"eval">> ->
                     ExprBin = to_bin(maps:get(<<"expr">>, CmdMap, <<>>)),
                     EvRes = eval_expr(ExprBin, Bindings),
@@ -792,6 +820,10 @@ serialize_return(_, null) ->
     null;
 serialize_return(_, nil) ->
     null;
+serialize_return(_, Val) when is_binary(Val) ->
+    Val;
+serialize_return(_, Val) when is_list(Val) ->
+    [serialize_return(undefined, Item) || Item <- Val];
 serialize_return(_, Val) ->
     summarize(Val, 0).
 
@@ -837,6 +869,31 @@ bfs_tree(Q, MaxNodes, Count, Acc) ->
 trim_trailing_nulls(List) ->
     lists:reverse(lists:dropwhile(fun(X) -> X =:= null end, lists:reverse(List))).
 
+track_value(Preview, Values, Visible) ->
+    case length(Visible) < maps:get(<<"len">>, Preview) of
+        true ->
+            Ref = erlang:unique_integer([positive, monotonic]),
+            put(lc_refs, maps:put(Ref, {maps:get(<<"k">>, Preview), Values}, get(lc_refs))),
+            Preview#{<<"ref">> => Ref};
+        false -> Preview
+    end.
+
+expand_value(Command) ->
+    Ref = maps:get(<<"ref">>, Command, 0),
+    Reply = #{<<"event">> => <<"expandResult">>, <<"reqId">> => maps:get(<<"reqId">>, Command), <<"ref">> => Ref},
+    Start = max(0, maps:get(<<"start">>, Command, 0)),
+    Count = min(128, max(1, maps:get(<<"count">>, Command, 32))),
+    case maps:get(Ref, get(lc_refs), undefined) of
+        undefined -> Reply#{<<"error">> => <<"Invalid ref">>};
+        {Kind, Values} ->
+            Slice = lists:sublist(Values, Start + 1, Count),
+            Data = case Kind of
+                <<"map">> -> #{<<"entries">> => [[summarize_dval(Key, 1), summarize_dval(Item, 1)] || {Key, Item} <- Slice]};
+                _ -> #{<<"items">> => [summarize_dval(Item, 1) || Item <- Slice]}
+            end,
+            Reply#{<<"value">> => Data#{<<"k">> => Kind, <<"len">> => length(Values)}}
+    end.
+
 summarize_dval(null, _) -> #{<<"k">> => <<"null">>};
 summarize_dval(nil, _) -> #{<<"k">> => <<"null">>, <<"t">> => <<"nil">>};
 summarize_dval(true, _) -> #{<<"k">> => <<"bool">>, <<"v">> => true};
@@ -862,21 +919,21 @@ summarize_dval(V, D) when is_list(V) ->
         true -> [summarize_dval(X, D + 1) || X <- lists:sublist(V, 32)];
         false -> []
     end,
-    #{<<"k">> => <<"seq">>, <<"t">> => <<"list">>, <<"len">> => Len, <<"items">> => Items};
+    track_value(#{<<"k">> => <<"seq">>, <<"t">> => <<"list">>, <<"len">> => Len, <<"items">> => Items}, V, Items);
 summarize_dval(V, D) when is_map(V) ->
     Len = maps:size(V),
     Entries = case D < 3 of
         true -> [[summarize_dval(K, D + 1), summarize_dval(Val, D + 1)] || {K, Val} <- lists:sublist(maps:to_list(V), 32)];
         false -> []
     end,
-    #{<<"k">> => <<"map">>, <<"t">> => <<"map">>, <<"len">> => Len, <<"entries">> => Entries};
+    track_value(#{<<"k">> => <<"map">>, <<"t">> => <<"map">>, <<"len">> => Len, <<"entries">> => Entries}, maps:to_list(V), Entries);
 summarize_dval(V, D) when is_tuple(V) ->
     L = tuple_to_list(V),
     Items = case D < 3 of
         true -> [summarize_dval(X, D + 1) || X <- lists:sublist(L, 32)];
         false -> []
     end,
-    #{<<"k">> => <<"seq">>, <<"sub">> => <<"tuple">>, <<"t">> => <<"tuple">>, <<"len">> => length(L), <<"items">> => Items};
+    track_value(#{<<"k">> => <<"seq">>, <<"sub">> => <<"tuple">>, <<"t">> => <<"tuple">>, <<"len">> => length(L), <<"items">> => Items}, L, Items);
 summarize_dval(V, _) ->
     S = iolist_to_binary(io_lib:format("~p", [V])),
     Text = case byte_size(S) > 160 of

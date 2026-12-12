@@ -90,6 +90,7 @@ public static class __LcDbg
             || (Mode == "stepOut" && Depth < TargetDepth);
 
         if (!shouldPause) return;
+        LcJson.ClearRefs();
 
         Dictionary<string, object?> locals;
         try { locals = getLocals(); }
@@ -158,6 +159,9 @@ public static class __LcDbg
                     Mode = "stepOut";
                     TargetDepth = Depth;
                     return;
+                case "expand":
+                    LcJson.Emit(ProtoOut, LcJson.Expand(msg));
+                    break;
                 case "eval":
                     string expr = (msg["expr"]?.GetValue<string>() ?? "").Trim();
                     if (locals.TryGetValue(expr, out var val))
@@ -255,7 +259,53 @@ internal static class LcJson
         return nodes;
     }
 
+    private static readonly Dictionary<int, (IEnumerable data, string kind, int length)> Refs = new();
+    private static int nextRef;
+    internal static void ClearRefs() => Refs.Clear();
+
+    internal static JsonObject Expand(JsonObject request)
+    {
+        var reply = new JsonObject { ["event"] = "expandResult", ["reqId"] = request["reqId"]?.DeepClone(), ["ref"] = request["ref"]?.DeepClone() };
+        if (!Refs.TryGetValue(request["ref"]?.GetValue<int>() ?? 0, out var page))
+        {
+            reply["error"] = "Invalid ref";
+            return reply;
+        }
+        int start = Math.Max(0, request["start"]?.GetValue<int>() ?? 0);
+        int count = Math.Clamp(request["count"]?.GetValue<int>() ?? 32, 1, 128);
+        var items = new JsonArray();
+        if (page.data is IDictionary dict)
+        {
+            foreach (DictionaryEntry pair in dict)
+            {
+                if (start-- > 0) continue;
+                items.Add(new JsonArray(Summarize(pair.Key, 1), Summarize(pair.Value, 1)));
+                if (items.Count == count) break;
+            }
+        }
+        else
+        {
+            foreach (var value in page.data.Cast<object?>().Skip(start).Take(count))
+                items.Add(Summarize(value, 1));
+        }
+        reply["value"] = new JsonObject { ["k"] = page.kind, ["len"] = page.length,
+            [page.kind == "map" ? "entries" : "items"] = items };
+        return reply;
+    }
+
     internal static JsonNode Summarize(object? val, int depth)
+    {
+        var preview = Preview(val, depth);
+        if (val is IEnumerable data && (preview["entries"] ?? preview["items"]) is JsonArray items
+            && preview["len"]!.GetValue<int>() > items.Count)
+        {
+            Refs[++nextRef] = (data, preview["k"]!.GetValue<string>(), preview["len"]!.GetValue<int>());
+            preview["ref"] = nextRef;
+        }
+        return preview;
+    }
+
+    private static JsonNode Preview(object? val, int depth)
     {
         if (val == null) return new JsonObject { ["k"] = "null" };
         switch (val)
@@ -445,7 +495,7 @@ internal static class LcJson
         if (returnType == "void" || val == null) return null;
         if (val is ListNode ln) return SerializeList(ln);
         if (val is TreeNode tn) return SerializeTree(tn);
-        return Summarize(val, 0);
+        return System.Text.Json.JsonSerializer.SerializeToNode(val);
     }
 }
 
@@ -645,6 +695,29 @@ public static class Program
             _refs.Add(MetadataReference.CreateFromFile(selfPath));
     }
 
+    private static JsonArray RunDesign(Assembly assembly, JsonObject plan)
+    {
+        var type = assembly.GetType(plan["className"]!.GetValue<string>(), true)!;
+        object? instance = null;
+        var results = new JsonArray();
+        foreach (var call in plan["calls"]!.AsArray())
+        {
+            var args = call!["args"]!.AsArray().Select(arg =>
+                LcJson.DeserializeParam(arg!["type"]!.GetValue<string>(), arg["raw"]!.GetValue<string>())).ToArray();
+            if (call["ctor"]!.GetValue<bool>())
+            {
+                instance = Activator.CreateInstance(type, args);
+                results.Add((JsonNode?)null);
+                continue;
+            }
+            string name = call["method"]!.GetValue<string>();
+            var result = type.InvokeMember(name, BindingFlags.Public | BindingFlags.Instance |
+                BindingFlags.IgnoreCase | BindingFlags.InvokeMethod, null, instance, args);
+            results.Add(LcJson.SerializeReturn(call["returns"]!.GetValue<string>(), result));
+        }
+        return results;
+    }
+
     private static void HandleStart(JsonObject msg)
     {
         string userCode = msg["code"]?.GetValue<string>() ?? "";
@@ -702,6 +775,12 @@ public static class Program
         try
         {
             var asm = alc.LoadFromStream(ms);
+            if (meta["design"] is JsonObject plan)
+            {
+                retVal = RunDesign(asm, plan);
+            }
+            else
+            {
             var solType = asm.GetType("Solution") ?? throw new Exception("Class 'Solution' not found");
             string methodName = meta["name"]?.GetValue<string>() ?? throw new Exception("metaData.name missing");
             var method = solType.GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)
@@ -721,6 +800,7 @@ public static class Program
             object? rawRes = method.Invoke(sol, invokeArgs);
             string retType = meta["return"]?["type"]?.GetValue<string>() ?? "void";
             retVal = LcJson.SerializeReturn(retType, rawRes);
+            }
         }
         catch (TargetInvocationException tie) when (tie.InnerException is __LcDbg.AbortRunException)
         {
@@ -750,6 +830,7 @@ public static class Program
         {
             Console.SetOut(oldOut);
             Console.SetError(oldErr);
+            LcJson.ClearRefs();
             alc.Unload();
         }
 

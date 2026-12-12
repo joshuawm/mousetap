@@ -924,6 +924,23 @@ def _serialize_expr(rust_type: str, expr: str) -> str:
     return f"_lc::ToJson::to_json(&{expr})"
 
 
+def _design_driver(plan):
+    lines = ["    let mut _results = Vec::<String>::new();"]
+    for call in plan["calls"]:
+        args = ", ".join(f'_lc::deser({_rust_string_literal(arg["raw"])})?' for arg in call["args"])
+        if call["ctor"]:
+            lines.append(f'    let mut _instance = {plan["className"]}::new({args});')
+            lines.append('    _results.push("null".to_string());')
+        else:
+            method = camel_to_snake(call["method"])
+            lines.append(f"    let _value = _instance.{method}({args});")
+            result = ('"null".to_string()' if call["returns"] == "void"
+                      else _serialize_expr(call["returns"], "_value"))
+            lines.append(f"    _results.push({result});")
+    lines.append('    _lc::emit_return(&format!("[{}]", _results.join(",")));')
+    return "\n".join(lines)
+
+
 def generate_harness(
     meta_data: Any,
     user_code: str,
@@ -946,14 +963,6 @@ def generate_harness(
     else:
         raise TypeError("meta_data must be a JSON string or dict")
 
-    # System-design problems carry a "classname" key; they need a simulator
-    # driver we do not implement.
-    if "classname" in meta:
-        raise ValueError(
-            "System-design problems (classname in metaData) are not supported "
-            "by the Rust debugger."
-        )
-
     normalized_code = user_code.replace("\r\n", "\n").replace("\r", "\n")
     user_lines = normalized_code.split("\n")
     if normalized_code.endswith("\n"):
@@ -963,7 +972,7 @@ def generate_harness(
         user_line_count = len(user_lines)
         code_block = normalized_code + "\n"
 
-    entry_name = meta["name"]
+    entry_name = meta.get("name", "__lc_design")
     snake_name = camel_to_snake(entry_name)
     ret_type_lc = (meta.get("return") or {}).get("type", "void")
 
@@ -1045,6 +1054,8 @@ def generate_harness(
                 f"    _lc::emit_return(&_lc::ToJson::to_json(&_res));"
             )
 
+    if "design" in meta:
+        call_block = _design_driver(meta["design"])
     main_fn = f"""
 fn main() {{
     _lc::install_panic_hook();
@@ -1064,6 +1075,8 @@ fn main() {{
 """
 
     runtime_block = RUNTIME_RLIB_STUB if _find_harness_rlib() else RUNTIME
+    if meta.get("design", {}).get("className") == "Solution":
+        runtime_block = runtime_block.replace("struct Solution;", "")
     source = CRATE_ATTRS_AND_USES + code_block + runtime_block + main_fn
     return {
         "source": source,

@@ -1,4 +1,4 @@
-import { buildCallPlan, legacyFunctionCommand } from "../protocol/problem_spec.js";
+import { sendRuntimeCommand } from "../protocol/runtime_command.js";
 import { UnkernelProvider } from "./unkernel-provider.js";
 
 export class UnkernelAdapter {
@@ -12,19 +12,7 @@ export class UnkernelAdapter {
   }
 
   async send(command) {
-    if (command.cmd !== "start") return this.provider.write(command);
-    const { language, code, metaData, testCase, breakpoints } = command;
-    const payload = { cmd: "start", code, metaData, testCase, breakpoints };
-    const spec = globalThis.LC_LANGUAGES[language];
-    if (spec.group === "cpp") payload.language = language;
-    try {
-      if (!spec.capabilities.callPlan) return this.provider.write(legacyFunctionCommand(payload));
-      payload.plan = buildCallPlan(metaData, testCase);
-    } catch (error) {
-      this.onEvent({ event: "exited", returnValue: null, stdout: "", error: error.message });
-      return;
-    }
-    return this.provider.write(payload);
+    return sendRuntimeCommand(command, this.onEvent, payload => this.provider.write(payload));
   }
 
   dispose() {

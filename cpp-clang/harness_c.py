@@ -3,6 +3,7 @@
 """LeetCode C harness generator with user-source line preservation."""
 
 import json
+import re
 import sys
 from typing import Any, Dict, List
 
@@ -20,7 +21,13 @@ struct TreeNode { int val; struct TreeNode *left, *right; };
 LINE_OFFSET = PREAMBLE.count("\n")
 
 RUNTIME = r"""
+static FILE *_lc_design;
+static void _lc_close(FILE *out) {
+    if (out != stdout && !_lc_design) fclose(out);
+}
+
 static FILE *_lc_return_stream(void) {
+    if (_lc_design) return _lc_design;
     const char *path = getenv("LC_RET_FILE");
     if (path && *path) {
         return fopen(path, "w");
@@ -32,26 +39,31 @@ static void _lc_emit_int(long long value) {
     FILE *out = _lc_return_stream();
     if (!out) return;
     fprintf(out, "%lld", value);
-    if (out != stdout) fclose(out);
+    _lc_close(out);
 }
 
 static void _lc_emit_double(double value) {
     FILE *out = _lc_return_stream();
     if (!out) return;
     fprintf(out, "%.17g", value);
-    if (out != stdout) fclose(out);
+    _lc_close(out);
 }
 
 static void _lc_emit_bool(bool value) {
     FILE *out = _lc_return_stream();
     if (!out) return;
     fputs(value ? "true" : "false", out);
-    if (out != stdout) fclose(out);
+    _lc_close(out);
 }
 
 static void _lc_emit_string(const char *value) {
     FILE *out = _lc_return_stream();
     if (!out) return;
+    if (!value) {
+        fputs("null", out);
+        _lc_close(out);
+        return;
+    }
     fputc('"', out);
     if (value) {
         for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
@@ -68,7 +80,7 @@ static void _lc_emit_string(const char *value) {
         }
     }
     fputc('"', out);
-    if (out != stdout) fclose(out);
+    _lc_close(out);
 }
 
 static void _lc_emit_int_array(const int *values, int size) {
@@ -80,7 +92,7 @@ static void _lc_emit_int_array(const int *values, int size) {
         fprintf(out, "%d", values[i]);
     }
     fputc(']', out);
-    if (out != stdout) fclose(out);
+    _lc_close(out);
 }
 
 static void _lc_emit_list(struct ListNode *node) {
@@ -92,7 +104,7 @@ static void _lc_emit_list(struct ListNode *node) {
         fprintf(out, "%d", node->val);
     }
     fputc(']', out);
-    if (out != stdout) fclose(out);
+    _lc_close(out);
 }
 
 static void _lc_emit_tree(struct TreeNode *root) {
@@ -123,7 +135,7 @@ static void _lc_emit_tree(struct TreeNode *root) {
     }
     free(queue);
     fputc(']', out);
-    if (out != stdout) fclose(out);
+    _lc_close(out);
 }
 """
 
@@ -201,8 +213,8 @@ def _node_decl(name, kind, values):
     return [f"    static struct {kind} {name}[] = {{", *rows, "    };"]
 
 
-def _emit_call(entry_name: str, params: List[Dict[str, Any]], return_type: str) -> str:
-    args: List[str] = []
+def _emit_call(entry_name: str, params: List[Dict[str, Any]], return_type: str, receiver=False) -> str:
+    args: List[str] = ["_instance"] if receiver else []
     for idx, param in enumerate(params):
         name = f"_arg_{idx}"
         type_name = str(param.get("type", "")).strip()
@@ -239,6 +251,48 @@ def _emit_call(entry_name: str, params: List[Dict[str, Any]], return_type: str) 
     raise ValueError(f"Unsupported LeetCode C return type: {return_type!r}")
 
 
+def _design_driver(plan, code):
+    class_name = plan["className"]
+    prefix = class_name[0].lower() + class_name[1:]
+    identifiers = {name.lower(): name for name in re.findall(r"\b([a-zA-Z_]\w*)\s*\(", code)}
+    def symbol(suffix):
+        name = prefix + suffix[0].upper() + suffix[1:]
+        return identifiers.get(name.lower(), name)
+
+    lines = ["    _lc_design = _lc_return_stream();", "    if (!_lc_design) return 1;",
+             "    fputc('[', _lc_design);", f"    {class_name} *_instance = NULL;"]
+    release = symbol("free")
+    for index, call in enumerate(plan["calls"]):
+        if index:
+            lines.append("    fputc(',', _lc_design);")
+        lines.append("    {")
+        args = []
+        for position, param in enumerate(call["args"]):
+            name = f"_arg_{position}"
+            kind = param["type"]
+            value = json.loads(param["raw"])
+            args.append(name)
+            if kind.endswith("[]"):
+                lines.extend(_array_decl(name, kind[:-2], value))
+                args.append(name + "Size")
+            elif kind in ("ListNode", "TreeNode"):
+                lines.extend(_node_decl(name, kind, value))
+            else:
+                lines.append(_scalar_decl(name, kind, value))
+        if call["ctor"]:
+            if index and release.lower() in identifiers:
+                lines.append(f"    {release}(_instance);")
+            lines.append(f"    _instance = {symbol('create')}({', '.join(args)});")
+            lines.append('    fputs("null", _lc_design);')
+        else:
+            lines.append(_emit_call(symbol(call["method"]), call["args"], call["returns"], True))
+        lines.append("    }")
+    if release.lower() in identifiers:
+        lines.append(f"    {release}(_instance);")
+    lines.extend(["    fputc(']', _lc_design);", "    if (_lc_design != stdout) fclose(_lc_design);"])
+    return "\n".join(lines)
+
+
 def generate_harness(meta_data: Any, user_code: str, test_case: Any) -> Dict[str, Any]:
     if isinstance(meta_data, str):
         meta = json.loads(meta_data)
@@ -272,9 +326,10 @@ def generate_harness(meta_data: Any, user_code: str, test_case: Any) -> Dict[str
         else:
             declarations.append(_scalar_decl(name, type_name, value))
 
-    entry_name = str(meta["name"])
+    entry_name = str(meta.get("name", "main"))
     return_type = str((meta.get("return") or {}).get("type", "void")).strip()
-    call_block = _emit_call(entry_name, params, return_type)
+    call_block = (_design_driver(meta["design"], normalized_code) if "design" in meta
+                  else _emit_call(entry_name, params, return_type))
     main_fn = (
         "\nint main(void) {\n"
         '    const char *_stdout_path = getenv("LC_STDOUT_FILE");\n'

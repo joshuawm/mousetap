@@ -10,6 +10,7 @@
     "assets:lock": "node scripts/assets.mjs lock",
     "runtime:snapshot": "node --experimental-wasm-jspi scripts/build_snapshots.mjs",
     "test": "node --test tests/*.test.mjs",
+    "test:design": "node --experimental-wasm-jspi scripts/verify_design.mjs",
     "test:e2e": "python3 test_native_e2e.py",
     "verify:release": "node scripts/assets.mjs verify"
   }

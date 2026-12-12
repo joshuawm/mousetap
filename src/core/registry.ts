@@ -16,7 +16,7 @@ export type LanguageDefinition = {
 };
 
 function guest(id: string, command: string, options: Partial<Guest> & {
-  aliases?: string[]; group?: string; callPlan?: boolean; expand?: boolean; reuse?: boolean;
+  aliases?: string[]; group?: string;
 } = {}): LanguageDefinition {
   const group = options.group ?? id;
   return {
@@ -28,29 +28,26 @@ function guest(id: string, command: string, options: Partial<Guest> & {
       memoryMiB: options.memoryMiB ?? 256,
       hostModules: options.hostModules ?? [],
     },
-    capabilities: {
-      callPlan: options.callPlan ?? false,
-      expand: options.expand ?? false,
-      reuseAfterExit: options.reuse ?? false,
-    },
+    capabilities: { ...reusable },
   };
 }
 
 const gdb = "python3 -u /opt/lc-debug/gdb_daemon.py";
 const jvm = "-XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp";
-const compiled = { expand: true, reuse: true, hostModules: ["llvm"] };
+const compiled = { hostModules: ["llvm"] };
 const native = { callPlan: true, expand: true, reuseAfterExit: false };
+const reusable = { ...native, reuseAfterExit: true };
 export const languages: LanguageDefinition[] = [
   { id: "javascript", aliases: ["js"], backend: "cdp", group: "javascript", capabilities: native },
   { id: "typescript", aliases: ["ts"], backend: "cdp", group: "typescript", capabilities: native },
-  { id: "go", aliases: ["golang"], backend: "go", group: "go", capabilities: { ...native, callPlan: false } },
+  { id: "go", aliases: ["golang"], backend: "go", group: "go", capabilities: reusable },
   guest("python", "python3 -u /opt/lc-debug/dbg_daemon.py", {
-    aliases: ["python3", "python 3"], image: "base-thin.erofs", callPlan: true, expand: true, reuse: true,
+    aliases: ["python3", "python 3"], image: "base-thin.erofs",
   }),
   guest("java", `java -Xmx256m ${jvm} /opt/lc-debug/java LcJavaDaemon`, {
-    memoryMiB: 384, callPlan: true, expand: true, reuse: true,
+    memoryMiB: 384,
   }),
-  guest("cpp", gdb, { ...compiled, aliases: ["c++"], callPlan: true }),
+  guest("cpp", gdb, { ...compiled, aliases: ["c++"] }),
   guest("c", `${gdb} --lang c`, { ...compiled, group: "cpp" }),
   guest("rust", `${gdb} --lang rust`, { ...compiled, hostModules: ["llvm", "rustc"] }),
   guest("swift", `${gdb} --lang swift`, { ...compiled, hostModules: ["llvm", "swift-frontend"] }),

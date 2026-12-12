@@ -1,19 +1,11 @@
 import "./registry.js";
 import { SessionManager } from "./session.js";
 import { UnkernelAdapter } from "./adapters/unkernel-adapter.js";
-import { legacyFunctionCommand } from "./protocol/problem_spec.js";
+import { goWorkerAdapter } from "./adapters/go-worker-adapter.js";
 
 async function createAdapter(spec, emit) {
   if (spec.backend === "go") {
-    const worker = new Worker("go-worker.js", { type: "module" });
-    worker.onmessage = message => emit(message.data);
-    worker.onerror = error => emit({ event: "error", message: error.message });
-    return {
-      onEvent: emit,
-      async init() {},
-      async send(command) { worker.postMessage(legacyFunctionCommand(command)); },
-      async dispose() { worker.terminate(); },
-    };
+    return goWorkerAdapter(new Worker("go-worker.js", { type: "module" }), emit);
   }
   return new UnkernelAdapter(emit, { language: spec.id });
 }

@@ -184,7 +184,13 @@ public class LcKotlinDaemon {
         return d.length() > 65536 ? d.substring(0, 65536) : d;
     }
 
+    static final GuestSupport pages = new GuestSupport(LcKotlinDaemon::summarizeDVal);
+
     public static Object summarizeDVal(Object val, int d) {
+        return pages.track(val, preview(val, d));
+    }
+
+    static Object preview(Object val, int d) {
         if (val == null) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("k", "null");
@@ -323,6 +329,7 @@ public class LcKotlinDaemon {
             || ("stepOver".equals(mode) && depth <= targetDepth)
             || ("stepOut".equals(mode) && depth < targetDepth);
         if (!pause) return;
+        pages.clear();
 
         Map<String, Object> locals = new LinkedHashMap<>();
         Map<String, Object> summ = new LinkedHashMap<>();
@@ -358,6 +365,7 @@ public class LcKotlinDaemon {
                     case "stepInto": mode = "stepInto"; targetDepth = depth; return;
                     case "stepOver": mode = "stepOver"; targetDepth = depth; return;
                     case "stepOut": mode = "stepOut"; targetDepth = depth; return;
+                    case "expand": emit(pages.expand(cmsg, value -> Collections.emptyIterator())); break;
                     case "eval": {
                         String expr = String.valueOf(cmsg.get("expr")).trim();
                         Map<String, Object> res = new LinkedHashMap<>();
@@ -414,8 +422,17 @@ public class LcKotlinDaemon {
                         }
                     }
                 }
-                scopes.push(params);
                 int open = raw.indexOf('{');
+                int close = raw.lastIndexOf('}');
+                if (close > open && raw.chars().filter(ch -> ch == '{').count() == raw.chars().filter(ch -> ch == '}').count()) {
+                    out.append(raw, 0, open + 1).append(" LcKotlinDaemon.enter(); try { ");
+                    out.append("LcKotlinDaemon.step(").append(lineNo).append(", \"").append(curFunc).append('"');
+                    for (String param : params) out.append(", \"").append(param).append("\", ").append(param);
+                    out.append("); ").append(raw, open + 1, close).append(" } finally { LcKotlinDaemon.exitFn() } ");
+                    out.append(raw.substring(close)).append('\n');
+                    continue;
+                }
+                scopes.push(params);
                 braceDepth++;
                 funBraceDepth = braceDepth;
                 out.append(raw, 0, open + 1).append(" LcKotlinDaemon.enter(); try { ").append(raw.substring(open + 1)).append('\n');
@@ -631,6 +648,11 @@ public class LcKotlinDaemon {
             boolean aborted = false;
 
             try (URLClassLoader cl = new URLClassLoader(new URL[] { outDir.toUri().toURL() }, LcKotlinDaemon.class.getClassLoader())) {
+                if (meta.get("design") instanceof Map<?, ?> design) {
+                    retVal = GuestSupport.design(cl, design, LcKotlinDaemon::deserializeParam,
+                        (type, value) -> value instanceof TreeNode || value instanceof ListNode ? summarize(value, 0)
+                            : new JsonParser(toJson(value)).parse());
+                } else {
                 Class<?> solCls = cl.loadClass("Solution");
                 Object sol = solCls.getDeclaredConstructor().newInstance();
                 String fnName = String.valueOf(meta.get("name"));
@@ -649,6 +671,7 @@ public class LcKotlinDaemon {
                 }
                 Object rawRes = target.invoke(sol, invokeArgs);
                 retVal = summarize(rawRes, 0);
+                }
             } catch (InvocationTargetException ite) {
                 Throwable cause = ite.getCause();
                 if (cause instanceof AbortRun) aborted = true;
@@ -667,6 +690,7 @@ public class LcKotlinDaemon {
             if (aborted) continue;
             Map<String, Object> ex = new LinkedHashMap<>();
             ex.put("event", "exited");
+            pages.clear();
             ex.put("returnValue", retVal);
             ex.put("stdout", drainStdout());
             ex.put("error", errStr);

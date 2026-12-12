@@ -70,6 +70,7 @@ type metaOutput struct {
 }
 
 type problemMeta struct {
+	Design *designPlan `json:"design"`
 	Name   string      `json:"name"`
 	Params []metaParam `json:"params"`
 	Return *metaReturn `json:"return"`
@@ -818,6 +819,9 @@ func toInt(v any) int {
 
 func toFloat64(v any) float64 {
 	switch x := v.(type) {
+	case json.Number:
+		number, _ := x.Float64()
+		return number
 	case float64:
 		return x
 	case int:
@@ -841,6 +845,9 @@ func deserializeParam(raw any, typeName string) (any, error) {
 	case "integer":
 		return toInt(raw), nil
 	case "long":
+		if number, ok := raw.(json.Number); ok {
+			return number.Int64()
+		}
 		return int64(toFloat64(raw)), nil
 	case "double":
 		return toFloat64(raw), nil

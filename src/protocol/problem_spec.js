@@ -171,19 +171,23 @@ function buildDesignPlan(meta, lines) {
   if (names.length !== argLists.length) {
     throw new Error(`Design problem '${className}': ${names.length} method names but ${argLists.length} argument lists.`);
   }
+  if (!names.length) throw new Error(`Design problem: the first call must construct '${className}'.`);
   const methods = new Map((meta.methods || []).map((m) => [m?.name, m]));
   const ctorParams = Array.isArray(meta.constructor?.params) ? meta.constructor.params : [];
   const calls = names.map((name, i) => {
-    const values = Array.isArray(argLists[i]) ? argLists[i] : [];
+    const values = argLists[i];
+    if (!Array.isArray(values)) throw new Error(`Expected an argument list for call ${i + 1}.`);
     if (i === 0 || name === className) {
       if (name !== className) {
         throw new Error(`Design problem: the first call must construct '${className}', got '${name}'.`);
       }
+      if (values.length !== ctorParams.length) throw new Error(`Wrong argument count for '${className}'.`);
       return { method: className, ctor: true, args: typedArgs(ctorParams, values, " of the constructor"), returns: { kind: "void" } };
     }
     const m = methods.get(name);
     if (!m) throw new Error(`Design problem '${className}': method '${name}' is not declared in metaData.`);
     const params = Array.isArray(m.params) ? m.params : [];
+    if (values.length !== params.length) throw new Error(`Wrong argument count for '${name}'.`);
     return {
       method: name,
       ctor: false,
@@ -303,21 +307,6 @@ function buildFunctionPlan(meta, lines) {
  * @param {object|string|null} metaData
  * @param {string|string[]} testCase
  */
-export function legacyFunctionCommand(command) {
-  if (command.cmd !== "start") return command;
-  const plan = buildCallPlan(command.metaData, command.testCase);
-  if (plan.kind !== "function") {
-    throw new Error("This runtime supports function problems only; design problems require native CallPlan support.");
-  }
-  const [call] = plan.calls;
-  const metadata = typeof command.metaData === "string" ? JSON.parse(command.metaData) : command.metaData;
-  return {
-    ...command,
-    metaData: { ...metadata, name: call.method ?? metadata?.name },
-    testCase: plan.inputLines.join("\n"),
-  };
-}
-
 export function buildCallPlan(metaData, testCase) {
   let meta = metaData;
   if (typeof meta === "string") {

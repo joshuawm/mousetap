@@ -302,7 +302,29 @@ public class LcScalaDaemon {
         return m;
     }
 
+    static final GuestSupport pages = new GuestSupport(LcScalaDaemon::summarize);
+
+    static Iterator<?> scalaIterator(Object value) {
+        if (value instanceof scala.collection.Iterable<?> seq) {
+            scala.collection.Iterator<?> iter = seq.iterator();
+            return new Iterator<Object>() {
+                public boolean hasNext() { return iter.hasNext(); }
+                public Object next() {
+                    Object item = iter.next();
+                    if (value instanceof scala.collection.Map && item instanceof scala.Tuple2<?, ?> pair)
+                        return new AbstractMap.SimpleEntry<>(pair._1(), pair._2());
+                    return item;
+                }
+            };
+        }
+        return Collections.emptyIterator();
+    }
+
     public static Object summarize(Object val, int d) {
+        return pages.track(val, preview(val, d));
+    }
+
+    static Object preview(Object val, int d) {
         if (val == null) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("k", "null");
@@ -472,6 +494,7 @@ public class LcScalaDaemon {
             || ("stepOver".equals(mode) && depth <= targetDepth)
             || ("stepOut".equals(mode) && depth < targetDepth);
         if (!pause) return;
+        pages.clear();
 
         Map<String, Object> locals = new LinkedHashMap<>();
         Map<String, Object> summ = new LinkedHashMap<>();
@@ -507,6 +530,7 @@ public class LcScalaDaemon {
                     case "stepInto": mode = "stepInto"; targetDepth = depth; return;
                     case "stepOver": mode = "stepOver"; targetDepth = depth; return;
                     case "stepOut": mode = "stepOut"; targetDepth = depth; return;
+                    case "expand": emit(pages.expand(cmsg, LcScalaDaemon::scalaIterator)); break;
                     case "eval": {
                         String expr = String.valueOf(cmsg.get("expr")).trim();
                         Map<String, Object> res = new LinkedHashMap<>();
@@ -987,6 +1011,44 @@ public class LcScalaDaemon {
     }
 
     @SuppressWarnings("unchecked")
+    static Object runUserCode(ClassLoader loader, Map<String, Object> meta, String testCase) throws Exception {
+        if (meta.get("design") instanceof Map<?, ?> design) {
+            return GuestSupport.design(loader, design, (type, raw) -> deserializeParam(type, raw, loader),
+                LcScalaDaemon::serializeReturn);
+        }
+        Object receiver;
+        Class<?> solution;
+        try {
+            solution = loader.loadClass("Solution$");
+            receiver = solution.getField("MODULE$").get(null);
+        } catch (ClassNotFoundException missingObject) {
+            solution = loader.loadClass("Solution");
+            receiver = solution.getDeclaredConstructor().newInstance();
+        }
+        String name = String.valueOf(meta.get("name"));
+        List<Map<String, Object>> params = (List<Map<String, Object>>) meta.get("params");
+        if (params == null) params = Collections.emptyList();
+        Method target = null;
+        for (Method method : solution.getDeclaredMethods()) {
+            if (!method.getName().equals(name)) continue;
+            if (target == null) target = method;
+            if (method.getParameterCount() == params.size()) {
+                target = method;
+                break;
+            }
+        }
+        if (target == null) throw new RuntimeException("Method not found: " + name);
+        List<String> lines = testCase.lines().map(String::trim).filter(line -> !line.isEmpty()).toList();
+        Object[] args = new Object[params.size()];
+        for (int index = 0; index < args.length; index++) {
+            args[index] = deserializeParam(String.valueOf(params.get(index).get("type")),
+                index < lines.size() ? lines.get(index) : "null", loader);
+        }
+        String returns = meta.get("return") instanceof Map<?, ?> result ? String.valueOf(result.get("type")) : "";
+        return serializeReturn(returns, target.invoke(receiver, args));
+    }
+
+    @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
         initCompiler();
         Map<String, Object> ready = new LinkedHashMap<>();
@@ -1059,76 +1121,19 @@ public class LcScalaDaemon {
             boolean aborted = false;
 
             try (URLClassLoader cl = new URLClassLoader(new URL[] { outDir.toUri().toURL() }, LcScalaDaemon.class.getClassLoader())) {
-                Object targetObj = null;
-                Class<?> solCls = null;
-                try {
-                    Class<?> modCls = cl.loadClass("Solution$");
-                    targetObj = modCls.getField("MODULE$").get(null);
-                    solCls = modCls;
-                } catch (ClassNotFoundException e) {
-                    solCls = cl.loadClass("Solution");
-                    targetObj = solCls.getDeclaredConstructor().newInstance();
-                }
-
-                String fnName = String.valueOf(meta.get("name"));
-                List<Map<String, Object>> pdefs = (List<Map<String, Object>>) meta.get("params");
-                if (pdefs == null) pdefs = Collections.emptyList();
-
-                Method target = null;
-                for (Method m : solCls.getDeclaredMethods()) {
-                    if (m.getName().equals(fnName) && m.getParameterCount() == pdefs.size()) {
-                        target = m;
-                        break;
-                    }
-                }
-                if (target == null) {
-                    for (Method m : solCls.getDeclaredMethods()) {
-                        if (m.getName().equals(fnName)) { target = m; break; }
-                    }
-                }
-                if (target == null) throw new RuntimeException("Method not found: " + fnName);
-
-                List<String> rawLines = new ArrayList<>();
-                for (String rl : testCase.split("\n")) if (!rl.trim().isEmpty()) rawLines.add(rl.trim());
-                Object[] invokeArgs = new Object[pdefs.size()];
-                for (int pi = 0; pi < pdefs.size(); pi++) {
-                    invokeArgs[pi] = deserializeParam(
-                        String.valueOf(pdefs.get(pi).get("type")),
-                        pi < rawLines.size() ? rawLines.get(pi) : "null",
-                        cl
-                    );
-                }
-
-                Object rawRes = scala.Console.withOut(userPrint, new scala.runtime.AbstractFunction0<Object>() {
+                retVal = scala.Console.withOut(userPrint, new scala.runtime.AbstractFunction0<Object>() {
                     @Override
                     public Object apply() {
                         try {
-                            return targetMethod.invoke(targetReceiver, invokeArgs);
-                        } catch (InvocationTargetException ite) {
-                            Throwable c = ite.getCause();
-                            if (c instanceof RuntimeException) throw (RuntimeException) c;
-                            if (c instanceof Error) throw (Error) c;
-                            throw new RuntimeException(c);
-                        } catch (Throwable t) {
-                            if (t instanceof RuntimeException) throw (RuntimeException) t;
-                            throw new RuntimeException(t);
+                            return runUserCode(cl, meta, testCase);
+                        } catch (Exception failure) {
+                            Throwable cause = failure instanceof InvocationTargetException ? failure.getCause() : failure;
+                            if (cause instanceof RuntimeException runtime) throw runtime;
+                            if (cause instanceof Error error) throw error;
+                            throw new RuntimeException(cause);
                         }
                     }
-                    Method targetMethod;
-                    Object targetReceiver;
-                    scala.runtime.AbstractFunction0<Object> init(Method m, Object r) {
-                        this.targetMethod = m;
-                        this.targetReceiver = r;
-                        return this;
-                    }
-                }.init(target, targetObj));
-
-                String retType = "";
-                if (meta.get("return") instanceof Map) {
-                    Object rt = ((Map<?, ?>) meta.get("return")).get("type");
-                    if (rt != null) retType = String.valueOf(rt);
-                }
-                retVal = serializeReturn(retType, rawRes);
+                });
             } catch (AbortRun ar) {
                 aborted = true;
             } catch (TimeLimit tl) {
@@ -1136,6 +1141,7 @@ public class LcScalaDaemon {
             } catch (Throwable t) {
                 errStr = String.valueOf(t);
             } finally {
+                pages.clear();
                 System.setOut(oldOut);
             }
 
