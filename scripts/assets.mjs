@@ -30,7 +30,7 @@ export function revision() {
 }
 
 if (import.meta.main) {
-  const [action, profile = "full"] = process.argv.slice(2);
+  const [action, profile = action === "verify" ? "store" : "full"] = process.argv.slice(2);
   const files = assetsFor(definitions(profile));
   if (action === "lock") {
     const assets = Object.fromEntries(assetsFor(profiles.full).map(file => [file, digest(readFileSync(input(file)))]));

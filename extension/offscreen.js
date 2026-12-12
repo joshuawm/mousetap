@@ -1,6 +1,6 @@
 import "./registry.js";
 import { SessionManager } from "./session.js";
-import { UnkernelAdapter } from "./adapters.js";
+import { UnkernelAdapter } from "./unkernel-adapter.js";
 
 async function createAdapter(spec, emit) {
   if (spec.backend === "go") {

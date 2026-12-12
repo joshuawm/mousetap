@@ -47,4 +47,11 @@ for (const name of readdirSync(sdk).filter(name => name.endsWith(".js"))) {
   writeFileSync(target, source.replace(/(web-(?:wasi|cpu|worker)-entry)\.ts/g, "$1.js"));
 }
 verify(assets, file => path.join(output, vendor(file)));
+if (profile !== "dev") {
+  const { version } = JSON.parse(readFileSync(path.join(output, "manifest.json")));
+  if (!/^\d+(?:\.\d+){0,3}$/.test(version)) throw new Error("Invalid extension version");
+  const archive = path.join(root, "dist", `mousetap-${profile}-${version}.zip`);
+  rmSync(archive, { force: true });
+  execFileSync("zip", ["-q", "-X", "-r", archive, "."], { cwd: output });
+}
 console.log(`Built ${output} (${languages.length} languages)`);

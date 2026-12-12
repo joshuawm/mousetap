@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 unkernel contributors
-import { buildCallPlan } from "./problem_spec.js";
 
 /**
  * Base interface for all debug adapters speaking the Unified JSON Debug Protocol.
@@ -207,7 +206,7 @@ if (typeof globalThis.location === "object" && globalThis.location?.protocol ===
   void loadSdkModule(DEFAULT_UNKERNEL_CONFIG.sdkUrl).catch(() => {});
 }
 
-export class UnkernelAdapter extends DebugAdapter {
+export class UnkernelProvider extends DebugAdapter {
   #language;
   #vm = null;
   #wasiServer = null;
@@ -469,28 +468,13 @@ export class UnkernelAdapter extends DebugAdapter {
     }
   }
 
-  async send(cmdObj) {
-    if (cmdObj.cmd === "start") this.#language = cmdObj.language;
+  async write(payload) {
     if (!this.#writer && !this.#tty) {
       this.emit({ event: "error", message: "unkernel daemon is not running." });
       return;
     }
-    if (cmdObj && cmdObj.cmd === "start") {
+    if (payload.cmd === "start") {
       this.#dropReplayedUntilStart = false;
-    }
-    let payload =
-      cmdObj && cmdObj.cmd === "start" && (this.#language === "c" || this.#language === "cpp")
-        ? { ...cmdObj, language: this.#language }
-        : cmdObj;
-    if (cmdObj?.cmd === "start" && globalThis.LC_LANGUAGES[this.#language].capabilities.callPlan) {
-      // Runtimes migrated to call plans get the normalized problem; older
-      // daemon images ignore the extra field and use metaData as before.
-      try {
-        payload = { ...payload, plan: buildCallPlan(cmdObj.metaData || {}, cmdObj.testCase || "") };
-      } catch (err) {
-        this.emit({ event: "exited", returnValue: null, stdout: "", error: err?.message || String(err) });
-        return;
-      }
     }
     const line = JSON.stringify(payload) + "\n";
     if (this.#tty) {
