@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
@@ -64,6 +65,27 @@ def check(name, cond, detail=""):
 # ---------------------------------------------------------------------------
 # 1. Diagnostic remapper
 # ---------------------------------------------------------------------------
+
+def test_missing_return():
+    meta = {"name": "longestPalindrome", "params": [{"name": "s", "type": "string"}],
+            "return": {"type": "string"}}
+    code = """class Solution {
+public:
+    string longestPalindrome(string s) {
+        int aa = 12;
+        int v=12;
+    }
+};"""
+    with tempfile.TemporaryDirectory() as work_dir, \
+            patch.object(gdb_daemon, "GdbMiSession"), \
+            patch.object(gdb_daemon.tempfile, "mkdtemp", return_value=work_dir), \
+            patch.object(gdb_daemon, "_find_wasi_llvm", return_value=None):
+        daemon = gdb_daemon.CppDebugDaemon("")
+        *_, error = daemon._compile_source_cpp(meta, code, '"aba"')
+        check("missing return reported at closing brace",
+              error and error.startswith("CompileError:") and ":6:" in error
+              and "return-type" in error, error)
+
 
 def test_diagnostic_remap():
     print("\n== diagnostic remapper ==")
@@ -499,6 +521,7 @@ def test_crash_diagnostics():
 def main():
     global USE_PLAN
     test_diagnostic_remap()
+    test_missing_return()
     test_mi_helpers()
     test_line_offsets()
     test_crash_diagnostics()

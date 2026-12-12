@@ -1502,6 +1502,7 @@ class CppDebugDaemon:
         obj_path = os.path.join(self.work_dir, f"sol_{cache_key}.o")
         bin_path = os.path.join(self.work_dir, f"sol_{cache_key}")
 
+        cpp_flags = ["-std=c++17", "-g", "-O0", "-Werror=return-type"]
         wasi_llvm = _find_wasi_llvm()
         if wasi_llvm is not None:
             clangxx, ldlld = wasi_llvm
@@ -1526,7 +1527,7 @@ class CppDebugDaemon:
                     f.write(source)
 
             compile_cmd = [
-                clangxx, "-std=c++17", "-g", "-O0", "-c", "-fintegrated-cc1",
+                clangxx, *cpp_flags, "-c", "-fintegrated-cc1",
                 "-target", "aarch64-alpine-linux-musl",
                 "-fPIE",
             ]
@@ -1607,9 +1608,10 @@ class CppDebugDaemon:
         if not compiler:
             return None, None, 0, 0, "No C++ compiler (llvm.wasm, g++, or clang++) found"
 
-        cmd = [compiler, "-std=c++17", "-g", "-O0", src_path, "-o", bin_path]
+        cmd = [compiler, *cpp_flags]
         if shutil.which("ld.lld"):
-            cmd.insert(4, "-fuse-ld=lld")
+            cmd.append("-fuse-ld=lld")
+        cmd += [src_path, "-o", bin_path]
 
         try:
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
