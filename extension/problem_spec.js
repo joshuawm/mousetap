@@ -303,6 +303,21 @@ function buildFunctionPlan(meta, lines) {
  * @param {object|string|null} metaData
  * @param {string|string[]} testCase
  */
+export function legacyFunctionCommand(command) {
+  if (command.cmd !== "start") return command;
+  const plan = buildCallPlan(command.metaData, command.testCase);
+  if (plan.kind !== "function") {
+    throw new Error("This runtime supports function problems only; design problems require native CallPlan support.");
+  }
+  const [call] = plan.calls;
+  const metadata = typeof command.metaData === "string" ? JSON.parse(command.metaData) : command.metaData;
+  return {
+    ...command,
+    metaData: { ...metadata, name: call.method ?? metadata?.name },
+    testCase: plan.inputLines.join("\n"),
+  };
+}
+
 export function buildCallPlan(metaData, testCase) {
   let meta = metaData;
   if (typeof meta === "string") {

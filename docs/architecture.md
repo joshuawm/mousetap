@@ -17,7 +17,11 @@ pause number. Step and Continue invalidate inspection until the next pause.
 Eval replies follow request order; Expand echoes `reqId`. Stale run callbacks
 and stale pause replies are dropped. Events carry `type: EVENT` and `event`.
 The guest wire format remains newline-delimited JSON, not the Chrome envelope.
-`extension/problem_spec.js` normalizes calls for participating languages;
+`extension/problem_spec.js` normalizes function calls across backends.
+`capabilities.callPlan` indicates native plan consumption. For other guests and
+Go, `legacyFunctionCommand` projects one function call onto the original
+metadata and raw input lines so long integers avoid a JS number round trip.
+This bridge does not implement design problems or native plan execution.
 `extension/dval.js` defines the tagged local and inspection value contract.
 
 ## Runtime upgrades

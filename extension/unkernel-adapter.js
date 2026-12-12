@@ -1,4 +1,4 @@
-import { buildCallPlan } from "./problem_spec.js";
+import { buildCallPlan, legacyFunctionCommand } from "./problem_spec.js";
 import { UnkernelProvider } from "./unkernel-provider.js";
 
 export class UnkernelAdapter {
@@ -17,13 +17,12 @@ export class UnkernelAdapter {
     const payload = { cmd: "start", code, metaData, testCase, breakpoints };
     const spec = globalThis.LC_LANGUAGES[language];
     if (spec.group === "cpp") payload.language = language;
-    if (spec.capabilities.callPlan) {
-      try {
-        payload.plan = buildCallPlan(metaData, testCase);
-      } catch (error) {
-        this.onEvent({ event: "exited", returnValue: null, stdout: "", error: error.message });
-        return;
-      }
+    try {
+      if (!spec.capabilities.callPlan) return this.provider.write(legacyFunctionCommand(payload));
+      payload.plan = buildCallPlan(metaData, testCase);
+    } catch (error) {
+      this.onEvent({ event: "exited", returnValue: null, stdout: "", error: error.message });
+      return;
     }
     return this.provider.write(payload);
   }

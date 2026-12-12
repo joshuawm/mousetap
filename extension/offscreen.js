@@ -1,6 +1,7 @@
 import "./registry.js";
 import { SessionManager } from "./session.js";
 import { UnkernelAdapter } from "./unkernel-adapter.js";
+import { legacyFunctionCommand } from "./problem_spec.js";
 
 async function createAdapter(spec, emit) {
   if (spec.backend === "go") {
@@ -10,7 +11,7 @@ async function createAdapter(spec, emit) {
     return {
       onEvent: emit,
       async init() {},
-      async send(command) { worker.postMessage(command); },
+      async send(command) { worker.postMessage(legacyFunctionCommand(command)); },
       async dispose() { worker.terminate(); },
     };
   }
