@@ -25,31 +25,15 @@
     return match ? match[1] : null;
   }
 
+
   function normalizeLanguage(raw) {
-    const s = String(raw || "").trim().toLowerCase();
-    if (!s) return "";
-    if (s.includes("python")) return "python";
-    if (s === "cpp" || s === "c++" || s.includes("c++")) return "cpp";
-    if (s === "c") return "c";
-    if (s === "javascript" || s === "js") return "javascript";
-    if (s === "typescript" || s === "ts") return "typescript";
-    if (s === "golang" || s === "go") return "go";
-    if (s === "java") return "java";
-    if (s === "rust" || s.includes("rust")) return "rust";
-    if (s === "php") return "php";
-    if (s === "ruby") return "ruby";
-    if (s === "csharp" || s === "c#" || s.includes("c#")) return "csharp";
-    if (s === "kotlin") return "kotlin";
-    if (s === "dart") return "dart";
-    if (s === "swift") return "swift";
-    if (s === "scala") return "scala";
-    if (s === "racket") return "racket";
-    if (s === "erlang") return "erlang";
-    if (s === "elixir") return "elixir";
-    return s;
+    const name = String(raw || "").trim().toLowerCase();
+    return Object.values(globalThis.LC_LANGUAGES).find(spec =>
+      spec.id === name || spec.aliases.includes(name)
+    )?.id || "";
   }
 
-  function requestMonacoFromBridge(timeoutMs = 350) {
+  function requestMonacoFromBridge(timeoutMs = 1000) {
     ensurePageBridge();
     return new Promise((resolve) => {
       const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -111,8 +95,6 @@
     return "";
   }
 
-  // Languages the side panel can select (sidepanel.html lang-select).
-  const KNOWN_LANGS = ["javascript", "typescript", "python", "go", "java", "cpp", "c", "rust", "php", "ruby", "csharp", "kotlin", "dart", "swift", "scala", "racket", "erlang", "elixir"];
 
   function extractLanguageFromDom() {
     const selectors = [
@@ -126,7 +108,7 @@
       for (const el of nodes) {
         const text = (el.textContent || "").trim();
         const norm = normalizeLanguage(text);
-        if (KNOWN_LANGS.includes(norm)) {
+        if (norm) {
           return norm;
         }
       }
@@ -235,32 +217,13 @@
     }
 
     const monaco = await requestMonacoFromBridge();
-    let code = monaco.found ? monaco.code : "";
-    let language = normalizeLanguage(monaco.languageId);
-
-    if (!code) {
-      code = extractCodeFromDom();
-      if (code) {
-        warnings.push("Code extracted from Monaco DOM (virtualized long files may be partial; paste if needed).");
-      }
+    if (slug !== getProblemSlug()) return { ok: false, error: "Problem changed. Start Debug again." };
+    if (!monaco.found || !monaco.code?.trim()) {
+      return { ok: false, error: "Cannot read the current Monaco buffer. Focus the code editor and retry." };
     }
-    if (!language) {
-      language = extractLanguageFromDom();
-    }
-
-    // If editor code could not be read, fall back to the problem's starter snippet.
-    if (!code && gqlData?.codeSnippets?.length) {
-      const targetLang = language || "python";
-      const snippet = gqlData.codeSnippets.find(
-        (s) => normalizeLanguage(s.langSlug) === targetLang || normalizeLanguage(s.lang) === targetLang
-      );
-      if (snippet) {
-        code = snippet.code;
-        language = normalizeLanguage(snippet.langSlug) || targetLang;
-        warnings.push("Used GraphQL starter snippet (could not read live editor buffer).");
-      }
-    }
-
+    const code = monaco.code;
+    const language = monaco.languageId ? normalizeLanguage(monaco.languageId) : extractLanguageFromDom();
+    if (!language) return { ok: false, error: `Language unavailable in this build: ${monaco.languageId || "unknown"}` };
     const domTestCase = extractTestCaseFromDom();
     const testCase =
       domTestCase ||
@@ -276,7 +239,7 @@
       title: gqlData?.title || slug,
       metaData: gqlData?.metaData || null,
       code,
-      language: language || "python",
+      language,
       testCase,
       exampleTestcaseList: gqlData?.exampleTestcaseList || [],
       warnings,
@@ -291,12 +254,4 @@
     normalizeLanguage,
     extractTestCaseFromDom,
   };
-
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg || msg.type !== "GET_PROBLEM_STATE") return undefined;
-    getProblemState()
-      .then((res) => sendResponse(res))
-      .catch((err) => sendResponse({ ok: false, error: String(err) }));
-    return true; // keep message channel open for async response
-  });
 })();

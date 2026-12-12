@@ -5,7 +5,7 @@
   - Native Monaco gutter breakpoints & active-line highlight via page_bridge.js
   - Background router:
       1) Native V8 CDP (background.js -> CdpJsAdapter) for JavaScript (with TreeNode SVG!)
-      2) Headless Offscreen Document (background.js -> offscreen.html -> BrowserJsAdapter)
+      2) Offscreen Document with packaged Python and C++ guests
   - Zero manual "Sync LeetCode" required
 """
 import json
@@ -16,7 +16,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT_DIR = Path(__file__).resolve().parent
-EXT_DIR = ROOT_DIR / "extension"
+EXT_DIR = ROOT_DIR / "dist" / "store"
 SHOT_DIR = Path(os.environ.get("LC_NATIVE_E2E_SHOT_DIR") or tempfile.mkdtemp(prefix="lc-native-e2e-"))
 SHOT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -256,8 +256,8 @@ MOCK_LEETCODE_HTML = f"""<!DOCTYPE html>
     }}
 
     const mockModel = {{
-      getValue: () => CODE,
-      getLanguageId: () => "javascript",
+      getValue: () => window.debugCode ?? CODE,
+      getLanguageId: () => window.debugLanguage ?? "javascript",
       getLineCount: () => lines.length,
       deltaDecorations: (_old, next) => {{
         currentDecorations = next || [];
@@ -493,22 +493,17 @@ def run_test():
             )
             print("[PASS] Finished with inverted TreeNode return [4,7,2,9,6,3,1]!")
 
-            # 7. Now test Offscreen Document backend explicitly (force JS interpreter via storage)
-            page.evaluate("() => new Promise(r => window.postMessage({ type: 'LC_DEBUG_SET_BREAKPOINTS', breakpoints: [5] }, '*') || setTimeout(r, 100))")
-            # Force offscreen interp via service worker storage
-            sw = ctx.service_workers[0]
-            sw.evaluate("() => chrome.storage.local.set({ lc_debug_js_engine: 'interp' })")
-            page.locator("#lc-debug-native-btn").click()
-            page.wait_for_function(
-                """() => {
-                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
-                    const status = sr.getElementById('p-status')?.textContent || '';
-                    const rt = document.getElementById('lc-debug-panel-host').dataset.runtime || '';
-                    return rt === 'BrowserJS' && status.includes('Paused') && status.includes('line 5');
-                }""",
-                timeout=15000,
-            )
-            print("[PASS] Offscreen Document runtime (BrowserJS) paused cleanly at line 5!")
+            for language, code in {
+                "go": "func invertTree(root *TreeNode) *TreeNode {\n    return root\n}",
+                "python": "class Solution:\n    def invertTree(self, root):\n        return root",
+                "cpp": "class Solution {\npublic:\n    TreeNode* invertTree(TreeNode* root) {\n        return root;\n    }\n};",
+            }.items():
+                page.evaluate("([lang, code]) => { window.debugLanguage = lang; window.debugCode = code; }", [language, code])
+                page.locator("#lc-debug-native-btn").click()
+                result = page.locator("#lc-debug-panel-host").locator("#p-result")
+                result.wait_for(state="visible", timeout=60000)
+                assert "[4,2,7,1,3,6,9]" in result.text_content(), result.text_content()
+                print(f"[PASS] {language} guest returned the original tree.")
 
             # 8. Clicking native "测试结果" tab hides Debug Panel cleanly
             page.locator("#tab-result").click()

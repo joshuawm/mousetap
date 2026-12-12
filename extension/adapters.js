@@ -1,47 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 unkernel contributors
-// Unified JSON Debug Protocol adapters:
-//   - DebugAdapter (base interface)
-//   - BrowserJsAdapter (zero-dependency in-browser JS stepper, MV3 CSP-safe)
-//   - UnkernelAdapter (boots unkernel WASM Linux in browser & speaks JSON-line protocol to dbg_daemon.py / gdb_daemon.py)
-
-import { JsSteppingSession } from "./js_stepper.js";
-import { stripTypeScriptTypes } from "./ts_strip.js";
 import { buildCallPlan } from "./problem_spec.js";
-
-// unkernel languages whose daemon consumes problem_spec.js call plans.
-const PLAN_LANGUAGES = new Set(["python", "cpp", "java"]);
-
-// Daemons that accept a new `start` while a session is running or paused
-// (they abort the old run and keep serving). For these, Stop can leave the
-// VM and daemon warm instead of killing them: the next Debug click skips the
-// snapshot restore and reuses the daemon's compile cache.
-// python: dbg_daemon.py; c/cpp/rust/swift: gdb_daemon.py; java: LcJavaDaemon.
-const RESTARTABLE_LANGUAGES = new Set(["python", "c", "cpp", "rust", "swift", "java"]);
-
-// The Go adapter lives in extension/vendor/ (gitignored; populated by
-// scripts/sync_vendor.sh), so it is imported lazily: a fresh clone without
-// vendor/ still loads the side panel and can debug JS/TS, and selecting Go
-// yields a clear error instead of a failed module graph.
-let goAdapterModule = null;
-
-/**
- * Dynamically import the browser Go adapter.
- * @returns {Promise<typeof import("./vendor/go/go_adapter.mjs").BrowserGoAdapter>}
- */
-export async function loadGoAdapter() {
-  if (!goAdapterModule) {
-    try {
-      goAdapterModule = await import("./vendor/go/go_adapter.mjs");
-    } catch (err) {
-      throw new Error(
-        `Go debugging is unavailable: extension/vendor/go/go_adapter.mjs could not be loaded (${err.message}). ` +
-          `Run scripts/sync_vendor.sh from the repository root to populate extension/vendor/ and reload the extension.`
-      );
-    }
-  }
-  return goAdapterModule.BrowserGoAdapter;
-}
 
 /**
  * Base interface for all debug adapters speaking the Unified JSON Debug Protocol.
@@ -82,127 +41,10 @@ export class DebugAdapter {
   async dispose() {}
 }
 
-// ============================================================================
-// BrowserJsAdapter — works out-of-the-box in any browser & MV3 Side Panel
-// ============================================================================
-
-export class BrowserJsAdapter extends DebugAdapter {
-  #session = null;
-  #isTypeScript = false;
-
-  constructor(onEvent, { isTypeScript = false } = {}) {
-    super(onEvent);
-    this.#isTypeScript = isTypeScript;
-  }
-
-  async init() {
-    this.ready = true;
-    this.emit({ event: "ready" });
-  }
-
-  async send(cmdObj) {
-    if (!cmdObj || typeof cmdObj !== "object") return;
-
-    if (cmdObj.cmd === "start") {
-      // Stop any previous session before starting a new one.
-      if (this.#session) {
-        this.#session.sendCommand({ cmd: "quit" });
-        this.#session = null;
-      }
-
-      const rawCode = cmdObj.code || "";
-      const code = this.#isTypeScript ? stripTypeScriptTypes(rawCode) : rawCode;
-      const session = new JsSteppingSession({
-        code,
-        metaData: cmdObj.metaData || {},
-        testCase: cmdObj.testCase || "",
-        breakpoints: Array.isArray(cmdObj.breakpoints) ? cmdObj.breakpoints : [],
-        onEvent: (ev) => {
-          // Drop events from a session that was replaced by a newer start/quit.
-          if (this.#session !== session) return;
-          if (ev.event === "exited") {
-            this.#session = null;
-          }
-          this.emit(ev);
-        },
-      });
-      this.#session = session;
-      // Kick off asynchronously so send() returns immediately like a pipe write.
-      session.run();
-      return;
-    }
-
-    if (cmdObj.cmd === "quit") {
-      if (this.#session) {
-        this.#session.sendCommand({ cmd: "quit" });
-        this.#session = null;
-      }
-      return;
-    }
-
-    if (!this.#session) {
-      if (cmdObj.cmd === "eval") {
-        this.emit({ event: "evalResult", result: null, error: "No active debug session." });
-      } else if (cmdObj.cmd === "expand") {
-        this.emit({ event: "expandResult", reqId: cmdObj.reqId, ref: cmdObj.ref, value: null, error: "No active debug session." });
-      }
-      return;
-    }
-
-    this.#session.sendCommand(cmdObj);
-  }
-
-  async dispose() {
-    if (this.#session) {
-      this.#session.sendCommand({ cmd: "quit" });
-      this.#session = null;
-    }
-  }
-}
-
-// ============================================================================
-// UnkernelAdapter — boots unkernel WASM Linux in browser & spawns resident daemon
-// ============================================================================
-
 export const DEFAULT_UNKERNEL_CONFIG = {
   sdkUrl: "./vendor/unkernel/web.js",
   kernelUrl: "./vendor/unkernel/unkernel.wasm",
-  distroUrl: "./vendor/unkernel/base-thin.erofs",
-  javaDistroUrl: "./vendor/unkernel/lang-java.erofs",
-  cppDistroUrl: "./vendor/unkernel/lang-cpp.erofs",
-  rustDistroUrl: "./vendor/unkernel/lang-rust.erofs",
-  phpDistroUrl: "./vendor/unkernel/lang-php.erofs",
-  rubyDistroUrl: "./vendor/unkernel/lang-ruby.erofs",
-  csharpDistroUrl: "./vendor/unkernel/lang-csharp.erofs",
-  kotlinDistroUrl: "./vendor/unkernel/lang-kotlin.erofs",
-  dartDistroUrl: "./vendor/unkernel/lang-dart.erofs",
-  swiftDistroUrl: "./vendor/unkernel/lang-swift.erofs",
-  beamDistroUrl: "./vendor/unkernel/lang-beam.erofs",
-  racketDistroUrl: "./vendor/unkernel/lang-racket.erofs",
-  scalaDistroUrl: "./vendor/unkernel/lang-scala.erofs",
-  pythonSnapshotUrl: "./vendor/unkernel/snap-python.kwsnap.dr",
-  javaSnapshotUrl: "./vendor/unkernel/snap-java.kwsnap.dr",
-  cppSnapshotUrl: "./vendor/unkernel/snap-cpp.kwsnap.dr",
-  rustSnapshotUrl: "./vendor/unkernel/snap-rust.kwsnap.dr",
-  phpSnapshotUrl: "./vendor/unkernel/snap-php.kwsnap.dr",
-  rubySnapshotUrl: "./vendor/unkernel/snap-ruby.kwsnap.dr",
-  csharpSnapshotUrl: "./vendor/unkernel/snap-csharp.kwsnap.dr",
-  kotlinSnapshotUrl: "./vendor/unkernel/snap-kotlin.kwsnap.dr",
-  dartSnapshotUrl: "./vendor/unkernel/snap-dart.kwsnap.dr",
-  swiftSnapshotUrl: "./vendor/unkernel/snap-swift.kwsnap.dr",
-  erlangSnapshotUrl: "./vendor/unkernel/snap-erlang.kwsnap.dr",
-  elixirSnapshotUrl: "./vendor/unkernel/snap-elixir.kwsnap.dr",
-  racketSnapshotUrl: "./vendor/unkernel/snap-racket.kwsnap.dr",
-  scalaSnapshotUrl: "./vendor/unkernel/snap-scala.kwsnap.dr",
-  llvmWasmUrl: "./vendor/unkernel/llvm.wasm.dr",
-  rustcWasmUrl: "./vendor/unkernel/rustc.wasm.dr",
-  swiftFrontendWasmUrl: "./vendor/unkernel/swift-frontend.wasm.dr",
   wasiManifestUrl: "./vendor/unkernel/wasi-manifest.json",
-  goWasmUrl: new URL("./vendor/go/go_dbg.wasm", import.meta.url).href,
-  wispUrl: "", // optional Wisp WebSocket proxy for guest networking
-  pythonDaemonPath: "/opt/lc-debug/dbg_daemon.py",
-  cppDaemonPath: "/opt/lc-debug/gdb_daemon.py",
-  rustDaemonPath: "/opt/lc-debug/gdb_daemon.py",
 };
 
 // Module-level caches with strict bounds so switching languages in the
@@ -249,7 +91,7 @@ function loadCompiledWasiModule(sdk, url, expectedSha256 = null) {
     return Promise.reject(new Error("Host WASI compiler URL is not configured."));
   }
   if (typeof sdk?.prepareWasiModule !== "function") {
-    return Promise.reject(new Error("unkernel SDK does not export prepareWasiModule(). Run scripts/sync_vendor.sh."));
+    return Promise.reject(new Error("Incompatible unkernel SDK. Rebuild the extension."));
   }
   const cacheKey = `${url}#${expectedSha256 || ""}`;
   let p = compiledWasiCache.get(cacheKey);
@@ -274,7 +116,7 @@ function loadCompiledWasiModule(sdk, url, expectedSha256 = null) {
       if (actual && actual !== expectedSha256) {
         throw new Error(
           `Host WASI compiler '${url}' SHA-256 mismatch (expected ${expectedSha256.slice(0, 12)}..., got ${actual.slice(0, 12)}...). ` +
-            `Rebuild the EROFS image and run scripts/sync_vendor.sh.`
+            `Rebuild the extension from the locked assets.`
         );
       }
       if (isCompressed) {
@@ -366,7 +208,6 @@ if (typeof globalThis.location === "object" && globalThis.location?.protocol ===
 }
 
 export class UnkernelAdapter extends DebugAdapter {
-  #config;
   #language;
   #vm = null;
   #wasiServer = null;
@@ -380,56 +221,15 @@ export class UnkernelAdapter extends DebugAdapter {
   #dropReplayedUntilStart = false;
   #assetObjectUrls = [];
 
-  constructor(onEvent, { language = "python", config = {} } = {}) {
+  constructor(onEvent, { language }) {
     super(onEvent);
     this.#language = language;
-    this.#config = { ...DEFAULT_UNKERNEL_CONFIG, ...config };
-  }
-
-  setLanguage(language) {
-    if (language) this.#language = language;
-  }
-
-  /** True when Stop may keep this adapter alive (see RESTARTABLE_LANGUAGES). */
-  get keepWarmOnStop() {
-    return this.ready && RESTARTABLE_LANGUAGES.has(this.#language);
   }
 
   async init() {
-    const {
-      sdkUrl, kernelUrl, distroUrl,
-      javaDistroUrl, cppDistroUrl, rustDistroUrl,
-      phpDistroUrl, rubyDistroUrl, csharpDistroUrl, kotlinDistroUrl, dartDistroUrl, swiftDistroUrl,
-      beamDistroUrl, racketDistroUrl, scalaDistroUrl,
-      wispUrl, pythonDaemonPath, cppDaemonPath, rustDaemonPath,
-    } = this.#config;
-    const distroMap = {
-      java: javaDistroUrl,
-      cpp: cppDistroUrl,
-      c: cppDistroUrl,
-      rust: rustDistroUrl,
-      php: phpDistroUrl,
-      ruby: rubyDistroUrl,
-      csharp: csharpDistroUrl,
-      kotlin: kotlinDistroUrl,
-      dart: dartDistroUrl,
-      swift: swiftDistroUrl,
-      erlang: beamDistroUrl,
-      elixir: beamDistroUrl,
-      racket: racketDistroUrl,
-      scala: scalaDistroUrl,
-    };
-    const effectiveDistro = distroMap[this.#language] || distroUrl;
-
-    if (!sdkUrl || !effectiveDistro) {
-      const msg =
-        `unkernel runtime is not configured yet for '${this.#language}'. ` +
-        `Open Settings (⚙) and set the unkernel SDK URL (web.js) and Alpine distro URL (alpine.erofs), ` +
-        `or switch Language to JavaScript to debug immediately in-browser.`;
-      this.emit({ event: "error", message: msg });
-      throw new Error(msg);
-    }
-
+    const { sdkUrl, kernelUrl, wasiManifestUrl } = DEFAULT_UNKERNEL_CONFIG;
+    const spec = globalThis.LC_LANGUAGES[this.#language].guest;
+    const asset = name => `./vendor/unkernel/${name}`;
     this.emit({ event: "status", message: "Loading unkernel browser SDK..." });
     let sdk;
     try {
@@ -456,74 +256,32 @@ export class UnkernelAdapter extends DebugAdapter {
     }
 
     this.emit({ event: "status", message: "Checking bundled unkernel assets..." });
-    const snapshotMap = {
-      java: this.#config.javaSnapshotUrl,
-      cpp: this.#config.cppSnapshotUrl,
-      c: this.#config.cppSnapshotUrl,
-      rust: this.#config.rustSnapshotUrl,
-      php: this.#config.phpSnapshotUrl,
-      ruby: this.#config.rubySnapshotUrl,
-      csharp: this.#config.csharpSnapshotUrl,
-      kotlin: this.#config.kotlinSnapshotUrl,
-      dart: this.#config.dartSnapshotUrl,
-      swift: this.#config.swiftSnapshotUrl,
-      erlang: this.#config.erlangSnapshotUrl,
-      elixir: this.#config.elixirSnapshotUrl,
-      racket: this.#config.racketSnapshotUrl,
-      scala: this.#config.scalaSnapshotUrl,
-    };
-    const snapshotUrl = snapshotMap[this.#language] ?? this.#config.pythonSnapshotUrl;
-
-    const needsWasi =
-      this.#language === "cpp" ||
-      this.#language === "c" ||
-      this.#language === "rust" ||
-      this.#language === "swift";
-    const wantsRust = this.#language === "rust";
-    const wantsSwift = this.#language === "swift";
-
-    const manifest = needsWasi ? await loadWasiManifest(this.#config.wasiManifestUrl) : null;
-    const llvmSha = manifest?.["llvm.wasm.dr"]?.sha256 || null;
-    const rustcSha = manifest?.["rustc.wasm.dr"]?.sha256 || null;
-    const swiftSha = manifest?.["swift-frontend.wasm.dr"]?.sha256 || null;
-
-    let compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc, hostSwiftFrontend;
-    try {
-      [compiledKernel, preparedDistro, snapshot, hostLlvm, hostRustc, hostSwiftFrontend] = await Promise.all([
-        kernelUrl ? loadCompiledKernel(kernelUrl) : Promise.resolve(null),
-        this.#prepareDistroAsset(sdk, effectiveDistro),
-        this.#loadSnapshot(sdk, snapshotUrl),
-        needsWasi ? loadCompiledWasiModule(sdk, this.#config.llvmWasmUrl, llvmSha) : Promise.resolve(null),
-        wantsRust ? loadCompiledWasiModule(sdk, this.#config.rustcWasmUrl, rustcSha) : Promise.resolve(null),
-        wantsSwift ? loadCompiledWasiModule(sdk, this.#config.swiftFrontendWasmUrl, swiftSha) : Promise.resolve(null),
-      ]);
-    } catch (err) {
-      const msg = err?.message || String(err);
-      this.emit({ event: "error", message: msg });
-      throw err;
-    }
-
-    const hostModules = {};
-    if (hostLlvm) hostModules.llvm = hostLlvm;
-    if (hostRustc) hostModules.rustc = hostRustc;
-    if (hostSwiftFrontend) hostModules["swift-frontend"] = hostSwiftFrontend;
+    const needsWasi = spec.hostModules.length > 0;
+    const wantsRust = spec.hostModules.includes("rustc");
+    const wantsSwift = spec.hostModules.includes("swift-frontend");
+    const manifest = needsWasi ? await loadWasiManifest(wasiManifestUrl) : null;
+    const hostModules = Object.fromEntries(spec.hostModules.map(id => {
+      const file = `${id}.wasm.dr`;
+      const hash = manifest?.[file]?.sha256;
+      if (!hash) throw new Error(`Missing compiler checksum: ${file}`);
+      return [id, loadCompiledWasiModule(sdk, asset(file), hash)];
+    }));
     const wasiOpts = { hostModules };
-
-    const memMap = { java: 384, csharp: 384, dart: 384, kotlin: 512, swift: 256, erlang: 256, elixir: 256, racket: 256, scala: 512 };
-    const guestMemoryMiB = memMap[this.#language] || 256;
+    const [compiledKernel, preparedDistro, snapshot] = await Promise.all([
+      loadCompiledKernel(kernelUrl),
+      this.#prepareDistroAsset(sdk, asset(spec.image)),
+      this.#loadSnapshot(sdk, asset(spec.snapshot)),
+      ...Object.values(hostModules),
+    ]);
     const kernelOpts = {
       distro: preparedDistro,
-      memoryMiB: guestMemoryMiB,
+      memoryMiB: spec.memoryMiB,
       onProgress: (p) => {
         const label = typeof p === "string" ? p : p?.phase || p?.message || "Booting unkernel...";
         this.emit({ event: "status", message: label });
       },
     };
-    if (compiledKernel) kernelOpts.kernel = compiledKernel;
-    else if (kernelUrl) kernelOpts.kernel = kernelUrl;
-    if (wispUrl && typeof sdk.wispBackend === "function") {
-      kernelOpts.net = sdk.wispBackend(wispUrl);
-    }
+    kernelOpts.kernel = compiledKernel;
 
     // Fast path: restore pre-warmed VM snapshot with resident daemon already running.
     if (snapshot && snapshot.ttys?.length > 0) {
@@ -601,74 +359,8 @@ export class UnkernelAdapter extends DebugAdapter {
       this.#wasiServer = sdk.serveWasiPrograms(this.#vm.vsock, wasiOpts);
     }
 
-    if (this.#language === "java") {
-      this.emit({ event: "status", message: "Spawning resident Java JVM daemon..." });
-      this.#proc = await this.#vm.spawn(
-        "java",
-        ["-Xmx256m", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/java", "LcJavaDaemon"],
-        { pty: false }
-      );
-    } else if (this.#language === "kotlin") {
-      this.emit({ event: "status", message: "Spawning resident Kotlin JVM daemon..." });
-      this.#proc = await this.#vm.spawn(
-        "java",
-        ["-Xmx384m", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/kotlin:/opt/lc-debug/kotlin/*", "LcKotlinDaemon"],
-        { pty: false }
-      );
-    } else if (this.#language === "csharp") {
-      this.emit({ event: "status", message: "Spawning resident C# (.NET 10) Roslyn daemon..." });
-      this.#proc = await this.#vm.spawn(
-        "env",
-        ["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1", "DOTNET_NOLOGO=1", "dotnet", "/opt/lc-debug/csharp/LcCSharpDaemon.dll"],
-        { pty: false }
-      );
-    } else if (this.#language === "php") {
-      this.emit({ event: "status", message: "Spawning resident PHP 8.5 daemon..." });
-      this.#proc = await this.#vm.spawn("php", ["/opt/lc-debug/php/dbg_daemon.php"], { pty: false });
-    } else if (this.#language === "ruby") {
-      this.emit({ event: "status", message: "Spawning resident Ruby 3.4 daemon..." });
-      this.#proc = await this.#vm.spawn("ruby", ["--disable-gems", "/opt/lc-debug/ruby/dbg_daemon.rb"], { pty: false });
-    } else if (this.#language === "dart") {
-      this.emit({ event: "status", message: "Spawning resident Dart VM Service daemon..." });
-      this.#proc = await this.#vm.spawn(
-        "/opt/dart/dart-sdk/bin/dartvm",
-        ["--enable-vm-service=0", "--disable-service-auth-codes", "--no-dds", "/opt/lc-debug/dart/dbg_daemon.dart"],
-        { pty: false }
-      );
-    } else if (this.#language === "swift") {
-      this.emit({ event: "status", message: "Spawning resident Swift 6 GDB daemon..." });
-      this.#proc = await this.#vm.spawn("python3", ["-u", "/opt/lc-debug/gdb_daemon.py", "--lang", "swift"], { pty: false });
-    } else if (this.#language === "erlang") {
-      this.emit({ event: "status", message: "Spawning resident Erlang/OTP BEAM daemon..." });
-      this.#proc = await this.#vm.spawn("erl", ["-noshell", "-pa", "/opt/lc-debug/erlang", "-s", "lc_dbg_daemon", "main"], { pty: false });
-    } else if (this.#language === "elixir") {
-      this.emit({ event: "status", message: "Spawning resident Elixir BEAM daemon..." });
-      this.#proc = await this.#vm.spawn("elixir", ["/opt/lc-debug/elixir/dbg_daemon.exs"], { pty: false });
-    } else if (this.#language === "racket") {
-      this.emit({ event: "status", message: "Spawning resident Racket 9.3 daemon..." });
-      this.#proc = await this.#vm.spawn("/opt/racket/bin/racket", ["/opt/lc-debug/racket/dbg_daemon.rkt"], { pty: false });
-    } else if (this.#language === "scala") {
-      this.emit({ event: "status", message: "Spawning resident Scala 2.13 JVM daemon..." });
-      this.#proc = await this.#vm.spawn(
-        "java",
-        ["-Xmx384m", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1", "-cp", "/opt/lc-debug/scala/classes:/opt/lc-debug/scala/*", "LcScalaDaemon"],
-        { pty: false }
-      );
-    } else {
-      const isCpp = this.#language === "cpp" || this.#language === "c";
-      const isRust = this.#language === "rust";
-      // C and Rust share the daemon transport but use language-specific
-      // harnesses and compilers selected by --lang.
-      const daemonPath = isCpp ? cppDaemonPath : isRust ? rustDaemonPath : pythonDaemonPath;
-      const daemonArgs =
-        this.#language === "c"
-          ? ["--lang", "c"]
-          : isRust
-            ? ["--lang", "rust"]
-            : [];
-      this.emit({ event: "status", message: `Spawning resident daemon: python3 -u ${daemonPath}${daemonArgs.length ? " " + daemonArgs.join(" ") : ""}` });
-      this.#proc = await this.#vm.spawn("python3", ["-u", daemonPath, ...daemonArgs], { pty: false });
-    }
+    const [command, ...args] = spec.daemon;
+    this.#proc = await this.#vm.spawn(command, args, { pty: false });
     this.#writer = this.#proc.stdin.getWriter();
     this.#reader = this.#proc.stdout.getReader();
 
@@ -683,14 +375,14 @@ export class UnkernelAdapter extends DebugAdapter {
     } catch (err) {
       const msg =
         `Required unkernel ${label} is unavailable at '${url}': ${err.message}. ` +
-        "Run scripts/sync_vendor.sh and reload the extension, or configure a reachable asset URL in Settings.";
+        "Rebuild the extension from the locked assets.";
       this.emit({ event: "error", message: msg });
       throw new Error(msg);
     }
     if (!response.ok) {
       const msg =
         `Required unkernel ${label} is unavailable at '${url}' (HTTP ${response.status}). ` +
-        "Run scripts/sync_vendor.sh and reload the extension, or configure a reachable asset URL in Settings.";
+        "Rebuild the extension from the locked assets.";
       this.emit({ event: "error", message: msg });
       throw new Error(msg);
     }
@@ -778,6 +470,7 @@ export class UnkernelAdapter extends DebugAdapter {
   }
 
   async send(cmdObj) {
+    if (cmdObj.cmd === "start") this.#language = cmdObj.language;
     if (!this.#writer && !this.#tty) {
       this.emit({ event: "error", message: "unkernel daemon is not running." });
       return;
@@ -789,7 +482,7 @@ export class UnkernelAdapter extends DebugAdapter {
       cmdObj && cmdObj.cmd === "start" && (this.#language === "c" || this.#language === "cpp")
         ? { ...cmdObj, language: this.#language }
         : cmdObj;
-    if (cmdObj && cmdObj.cmd === "start" && PLAN_LANGUAGES.has(this.#language)) {
+    if (cmdObj?.cmd === "start" && globalThis.LC_LANGUAGES[this.#language].capabilities.callPlan) {
       // Runtimes migrated to call plans get the normalized problem; older
       // daemon images ignore the extra field and use metaData as before.
       try {
@@ -813,7 +506,10 @@ export class UnkernelAdapter extends DebugAdapter {
     try {
       while (this.#readLoopActive && this.#reader) {
         const { value, done } = await this.#reader.read();
-        if (done) break;
+        if (done) {
+          if (this.#readLoopActive) this.emit({ event: "error", message: "Guest daemon disconnected." });
+          break;
+        }
         buf += this.#decoder.decode(value, { stream: true });
         let nl;
         while ((nl = buf.indexOf("\n")) !== -1) {
@@ -860,15 +556,6 @@ export class UnkernelAdapter extends DebugAdapter {
 
   async dispose() {
     this.#readLoopActive = false;
-    try {
-      if (this.#writer) {
-        await this.send({ cmd: "quit" });
-        await this.#writer.close();
-      } else if (this.#tty) {
-        await this.send({ cmd: "quit" });
-        await this.#tty.close?.();
-      }
-    } catch {}
     try {
       if (this.#reader) this.#reader.releaseLock();
     } catch {}

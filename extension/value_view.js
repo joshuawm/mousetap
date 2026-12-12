@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT
-// Shared DVal (Tagged Debug Value IR) renderer for both native_ui.js (Shadow DOM)
-// and sidepanel.js (Extension Side Panel).
-//
-// Loaded as a classic script so it works identically in MV3 content_scripts and
-// sidepanel.html without a bundler, exposing `globalThis.LcValueView`.
 
 (() => {
   const MAX_INLINE_ITEMS = 6;

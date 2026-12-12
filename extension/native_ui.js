@@ -166,7 +166,9 @@
     statusClass: "ready",
     statusText: L.idleHint,
     stdout: "",
-    sessionGen: 0,
+    runId: null,
+    pauseId: 0,
+    requestId: 0,
     // false until the program first pauses or exits: status events before
     // that are runtime boot/compile steps, shown as "Initializing".
     booted: false,
@@ -206,6 +208,9 @@
   }
 
   function requestExpand(ref, start = 0, count = 32) {
+    if (!globalThis.LC_LANGUAGES[state.language]?.capabilities.expand) {
+      return Promise.reject(new Error("Expansion is unavailable for this runtime."));
+    }
     if (state.sessionState !== "paused") {
       return Promise.reject(new Error("Not paused"));
     }
@@ -229,12 +234,10 @@
     port = chrome.runtime.connect({ name: "lc-debug-native" });
     port.onMessage.addListener((msg) => {
       if (!msg || typeof msg !== "object") return;
-      if (msg.type === "RUNTIME_INFO") {
-        state.runtimeLabel = msg.runtime || "";
-        updateControls();
-        return;
-      }
+      if (!state.runId || msg.runId !== state.runId) return;
       if (msg.type === "EVENT") {
+        if (msg.event.event === "stopped") state.pauseId = msg.pauseId;
+        if (["evalResult", "expandResult"].includes(msg.event.event) && msg.pauseId !== state.pauseId) return;
         handleAdapterEvent(msg.event);
       }
     });
@@ -249,7 +252,7 @@
 
   function sendPortCmd(cmd, payload = {}) {
     const p = ensurePort();
-    p.postMessage({ cmd, payload });
+    p.postMessage({ cmd, payload, runId: state.runId, pauseId: state.pauseId, requestId: ++state.requestId });
   }
 
   // ==========================================================================
@@ -424,6 +427,9 @@
   }
 
   function clearSessionRuntimeUI(statusCls = "ready", statusMsg = L.stopped) {
+    state.runId = null;
+    state.starting = false;
+    clearPendingExpands();
     state.sessionState = "idle";
     resetEvalQueue();
     setMonacoActiveLine(null);
@@ -761,6 +767,7 @@
         break;
       }
       case "exited":
+        state.runId = null;
         state.sessionState = "idle";
         resetEvalQueue();
         clearPendingExpands("Stepped");
@@ -797,7 +804,10 @@
     openDebugPanel();
 
     state.starting = true;
-    state.sessionGen++;
+    const runId = crypto.randomUUID();
+    state.runId = runId;
+    state.pauseId = 0;
+    clearPendingExpands();
     state.stdout = "";
     resetEvalQueue();
     state.sessionState = "running";
@@ -819,33 +829,27 @@
         throw new Error("LeetCode page extractor not ready.");
       }
       const prob = await contentApi.getProblemState();
+      if (state.runId !== runId) return;
       if (!prob?.ok) {
         throw new Error(prob?.error || "Failed to read LeetCode problem state.");
       }
       state.metaData = prob.metaData || {};
-      state.language = prob.language || "javascript";
-
-      let jsEngine = "auto";
-      let config = null;
-      try {
-        const stored = await chrome.storage.local.get(["lc_debug_js_engine", "lc_debug_unkernel_cfg"]);
-        if (stored?.lc_debug_js_engine) jsEngine = stored.lc_debug_js_engine;
-        if (stored?.lc_debug_unkernel_cfg) config = stored.lc_debug_unkernel_cfg;
-      } catch {}
+      state.language = prob.language;
+      const spec = globalThis.LC_LANGUAGES[state.language];
+      state.runtimeLabel = `${spec.backend} (${spec.id})`;
+      updateControls();
 
       sendPortCmd("start", {
         language: state.language,
-        jsEngine,
         metaData: state.metaData,
         code: prob.code || "",
         testCase: prob.testCase || "",
         breakpoints: state.breakpoints,
-        config,
       });
     } catch (err) {
-      clearSessionRuntimeUI("error", err?.message || String(err));
+      if (state.runId === runId) clearSessionRuntimeUI("error", err?.message || String(err));
     } finally {
-      state.starting = false;
+      if (state.runId === runId) state.starting = false;
       updateControls();
     }
   }
@@ -857,6 +861,7 @@
       return;
     }
     if (state.sessionState !== "paused") return;
+    clearPendingExpands();
     resetEvalQueue();
     state.sessionState = "running";
     if (cmd === "continue") clearVariables(L.varsRunning);
@@ -1752,6 +1757,13 @@
     }
     return panelHostEl;
   }
+
+  chrome.runtime.onMessage.addListener(message => {
+    if (message.type === "OPEN_DEBUG") {
+      ensureMounted();
+      openDebugPanel();
+    }
+  });
 
   function openDebugPanel() {
     state.panelOpen = true;

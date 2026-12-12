@@ -2,14 +2,10 @@
   "manifest_version": 3,
   "default_locale": "en",
   "name": "__MSG_extName__",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "__MSG_extDescription__",
   "permissions": [
-    "sidePanel",
     "offscreen",
-    "activeTab",
-    "scripting",
-    "storage",
     "debugger"
   ],
   "host_permissions": [
@@ -29,9 +25,6 @@
       "128": "icons/icon128.png"
     }
   },
-  "side_panel": {
-    "default_path": "sidepanel.html"
-  },
   "background": {
     "service_worker": "background.js",
     "type": "module"
@@ -43,6 +36,7 @@
         "https://leetcode.cn/problems/*"
       ],
       "js": [
+        "registry.js",
         "content.js",
         "value_view.js",
         "native_ui.js"

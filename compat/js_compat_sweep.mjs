@@ -6,7 +6,7 @@ import vm from "node:vm";
 import fs from "node:fs";
 import { captureEpilogue, harnessSource, runnerSource } from "../extension/cdp_adapter.js";
 import { buildCallPlan } from "../extension/problem_spec.js";
-import { JsSteppingSession } from "../extension/js_stepper.js";
+import { JsSteppingSession } from "../research/interpreter/js_stepper.js";
 
 function meta(name, params, ret, extra = {}) {
   return {

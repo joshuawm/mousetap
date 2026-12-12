@@ -148,7 +148,7 @@ const STL_STEP_META = {
 };
 
 // stepInto over sort + push_back must stay in user code (never enter STL,
-// never run to exit).  Line 4 is blank; line 5 has the sort call.
+// never run to exit).
 const STL_STEP_CODE = `class Solution {
 public:
     vector<int> stlUser(vector<int>& nums) {
@@ -490,7 +490,7 @@ async function main() {
 		assert.equal(stepStart.event, "stopped");
 		assert.equal(stepStart.line, 5);
 		const stepLog = [];
-		let cur = stepStart;
+		const sourceLine = text => STL_STEP_CODE.split("\n").findIndex(line => line.includes(text)) + 1;
 		for (let guard = 0; guard < 30; guard++) {
 			await client.send({ cmd: "stepInto" });
 			const ev = await client.recvWithTimeout(300000, `stepInto #${guard + 1} response`);
@@ -501,12 +501,11 @@ async function main() {
 			);
 			assert.equal(ev.function, "stlUser", `entered non-user frame ${ev.function}`);
 			stepLog.push(ev.line);
-			cur = ev;
-			if (ev.line === 9) break; // reached `return out;`
+			if (ev.line === sourceLine("return out;")) break;
 		}
 		console.log("  step sequence:", stepLog.join(" -> "));
-		assert.ok(stepLog.includes(7), `push_back line not visited: ${stepLog.join(",")}`);
-		assert.ok(stepLog.includes(8), `sort line not visited: ${stepLog.join(",")}`);
+		assert.ok(stepLog.includes(sourceLine("out.push_back")), `push_back line not visited: ${stepLog.join(",")}`);
+		assert.ok(stepLog.includes(sourceLine("sort(")), `sort line not visited: ${stepLog.join(",")}`);
 
 		// finish: continue -> exited with sorted doubled values
 		await client.send({ cmd: "continue" });

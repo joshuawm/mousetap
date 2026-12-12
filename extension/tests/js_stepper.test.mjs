@@ -10,7 +10,7 @@
 // Map/Set, labeled break, optional chaining, breakpoint & step events inside
 // callbacks and class methods, and TreeNode/ListNode problems.
 
-import { JsSteppingSession, TreeNode, ListNode, buildTreeFromArray, buildListFromArray } from "../js_stepper.js";
+import { JsSteppingSession, TreeNode, ListNode, buildTreeFromArray, buildListFromArray } from "../../research/interpreter/js_stepper.js";
 
 let fails = 0;
 let passes = 0;
