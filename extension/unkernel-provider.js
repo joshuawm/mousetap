@@ -512,6 +512,9 @@ export class UnkernelProvider extends DebugAdapter {
           if (!line) continue;
           try {
             const ev = JSON.parse(line);
+            if (ev?.event === "evalResult" && !Object.hasOwn(ev, "result") && Object.hasOwn(ev, "value")) {
+              ev.result = ev.value;
+            }
             if (ev.event === "ready") {
               if (this.ready) continue;
               this.ready = true;
