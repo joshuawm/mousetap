@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 unkernel contributors
+import { CdpJsAdapter } from "./adapters/cdp_adapter.js";
+import "./registry.js";
+import { SessionManager } from "./session.js";
+
+// ============================================================================
+// Offscreen Document lifecycle
+// ============================================================================
+
+let offscreenPort = null;
+let offscreenWaiters = [];
+let creatingOffscreen = null;
+
+function resolveOffscreenWaiters(port) {
+  const list = offscreenWaiters;
+  offscreenWaiters = [];
+  for (const w of list) w.resolve(port);
+}
+
+async function hasOffscreenDocument() {
+  if (chrome.runtime.getContexts) {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ["OFFSCREEN_DOCUMENT"],
+      documentUrls: [chrome.runtime.getURL("offscreen.html")],
+    });
+    return contexts.length > 0;
+  }
+  if (chrome.offscreen?.hasDocument) {
+    return await chrome.offscreen.hasDocument();
+  }
+  return false;
+}
+
+async function ensureOffscreenPort() {
+  if (offscreenPort) return offscreenPort;
+
+  const waitForPort = () =>
+    new Promise((resolve, reject) => {
+      if (offscreenPort) {
+        resolve(offscreenPort);
+        return;
+      }
+      const timer = setTimeout(() => {
+        offscreenWaiters = offscreenWaiters.filter((w) => w.resolve !== wrappedResolve);
+        reject(new Error("Offscreen runtime timed out while starting."));
+      }, 10000);
+      const wrappedResolve = (p) => {
+        clearTimeout(timer);
+        resolve(p);
+      };
+      offscreenWaiters.push({ resolve: wrappedResolve, reject });
+    });
+
+  if (!creatingOffscreen) {
+    creatingOffscreen = (async () => {
+      const exists = await hasOffscreenDocument();
+      if (!exists) {
+        await chrome.offscreen.createDocument({
+          url: "offscreen.html",
+          reasons: [chrome.offscreen.Reason?.WORKERS || "WORKERS"],
+          justification: "Host local Linux and Go WASM debuggers.",
+        });
+      }
+    })().finally(() => {
+      creatingOffscreen = null;
+    });
+  }
+
+  await creatingOffscreen;
+  return await waitForPort();
+}
+
+const clients = new Map();
+
+function forward(message) {
+  const client = clients.get(message.sessionId);
+  if (client?.runId === message.runId) client.port.postMessage(message);
+}
+
+const cdp = new SessionManager(async (spec, emit) =>
+  new CdpJsAdapter(emit, { isTypeScript: spec.id === "typescript" }), forward);
+
+function release(client) {
+  void cdp.release(client.id);
+  offscreenPort?.postMessage({ sessionId: client.id, cmd: "disposeSession" });
+}
+
+async function route(client, message) {
+  const { cmd, runId, payload } = message;
+  if (cmd === "start") {
+    const spec = globalThis.LC_LANGUAGES[payload.language];
+    if (!spec) throw new Error("Unsupported language");
+    const backend = spec.backend === "cdp" ? "cdp" : "offscreen";
+    if (client.backend && backend !== client.backend) release(client);
+    client.backend = backend;
+    client.runId = runId;
+  }
+  if (client.runId !== runId) return;
+  const request = { ...message, sessionId: client.id };
+  if (client.backend === "cdp") {
+    void cdp.handle(request, globalThis.LC_LANGUAGES[payload.language]);
+  } else if (cmd === "quit" && !offscreenPort) {
+    client.runId = null;
+    client.port.postMessage({ ...request, type: "EVENT", event: { event: "cancelled" } });
+  } else {
+    const target = offscreenPort || await ensureOffscreenPort();
+    if (client.runId === runId && clients.has(client.id)) target.postMessage(request);
+  }
+}
+
+chrome.action.onClicked.addListener(tab => {
+  if (tab.id != null) chrome.tabs.sendMessage(tab.id, { type: "OPEN_DEBUG" }).catch(() => {});
+});
+
+chrome.runtime.onConnect.addListener(port => {
+  if (port.name === "lc-debug-offscreen") {
+    offscreenPort = port;
+    resolveOffscreenWaiters(port);
+    port.onMessage.addListener(forward);
+    port.onDisconnect.addListener(() => {
+      if (offscreenPort !== port) return;
+      offscreenPort = null;
+      for (const client of clients.values()) {
+        if (client.backend === "offscreen") client.port.disconnect();
+      }
+    });
+    return;
+  }
+  if (port.name !== "lc-debug-native") return;
+  const id = crypto.randomUUID();
+  const client = { id, port, runId: null, backend: null };
+  clients.set(id, client);
+  port.onMessage.addListener(message => {
+    route(client, message).catch(error => {
+      forward({ type: "EVENT", sessionId: id, runId: message.runId, event: { event: "error", message: String(error) } });
+    });
+  });
+  port.onDisconnect.addListener(() => {
+    clients.delete(id);
+    release(client);
+  });
+});
+
+// ============================================================================

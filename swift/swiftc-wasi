@@ -1,0 +1,109 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+#
+# swiftc-wasi: compile a Swift source file to an aarch64-gnu debug binary inside
+# the lc-debug guest, using swift-frontend.wasm (WASI swift-frontend, run on the
+# host wasm engine via serveWasiPrograms) + ld.lld (llvm.wasm multicall).
+#
+# Usage: swiftc-wasi <src.swift> -o <exe> [extra swift-frontend flags...]
+#   - diagnostics go to stderr; exit 0 on success, nonzero on compile/link error.
+# Env:
+#   LC_SWIFT_HARNESS_DIR   override directory containing LcHarness.{swiftmodule,o} ("0" disables)
+#   SWIFT_MODCACHE_DIR     override Swift module cache path (default /tmp/swift-modcache)
+set -eu
+
+SWIFT_RES=/usr/lib/swift
+SWIFT_LIB=$SWIFT_RES/linux
+SWIFTRT=$SWIFT_LIB/aarch64/swiftrt.o
+MODCACHE="${SWIFT_MODCACHE_DIR:-/tmp/swift-modcache}"
+
+src=
+out=
+extra=""
+prev_o=0
+prev_i=0
+for a in "$@"; do
+    if [ "$prev_o" = 1 ]; then
+        out=$a
+        prev_o=0
+        continue
+    fi
+    if [ "$prev_i" = 1 ]; then
+        extra="$extra -I $a"
+        prev_i=0
+        continue
+    fi
+    case "$a" in
+        -o) prev_o=1 ;;
+        -I) prev_i=1 ;;
+        -*) extra="$extra $a" ;;
+        *)
+            if [ -z "$src" ] && [ -f "$a" ]; then
+                src=$a
+            else
+                extra="$extra $a"
+            fi
+            ;;
+    esac
+done
+
+if [ -z "$src" ] || [ -z "$out" ]; then
+    echo "usage: swiftc-wasi <src.swift> -o <exe> [extra swift-frontend flags]" >&2
+    exit 2
+fi
+
+work=$(mktemp -d /tmp/swiftc-wasi.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+obj=$work/$(basename "$src").o
+mkdir -p "$MODCACHE"
+
+LC_DIR="${LC_SWIFT_HARNESS_DIR:-}"
+if [ -z "$LC_DIR" ]; then
+    if [ -f /opt/lc-debug/swift/LcHarness.swiftmodule ] && [ -f /opt/lc-debug/swift/LcHarness.o ]; then
+        LC_DIR=/opt/lc-debug/swift
+    elif [ -f /tmp/LcHarness.swiftmodule ] && [ -f /tmp/LcHarness.o ]; then
+        LC_DIR=/tmp
+    fi
+elif [ "$LC_DIR" = "0" ] || [ ! -f "$LC_DIR/LcHarness.swiftmodule" ] || [ ! -f "$LC_DIR/LcHarness.o" ]; then
+    LC_DIR=""
+fi
+
+# 1) Compile to an aarch64 ELF object with debug info via host WASI swift-frontend.wasm.
+# shellcheck disable=SC2086
+/usr/local/bin/swift-frontend.wasm -frontend -c \
+    -primary-file "$src" \
+    -target aarch64-unknown-linux-gnu \
+    -g -Onone \
+    -resource-dir "$SWIFT_RES" \
+    -module-cache-path "$MODCACHE" \
+    -module-name main \
+    ${LC_DIR:+-I "$LC_DIR"} \
+    $extra \
+    -o "$obj"
+
+# 2) Link with WASI ld.lld + Debian aarch64 CRT + swiftrt.o + Swift runtime .so's.
+GCCLIB=$(ls -d /usr/lib/gcc/aarch64-linux-gnu/* 2>/dev/null | sort | tail -n 1 || true)
+[ -n "$GCCLIB" ] || { echo "swiftc-wasi: missing /usr/lib/gcc/aarch64-linux-gnu/*" >&2; exit 1; }
+
+set -- /usr/local/bin/ld.lld -flavor gnu --gc-sections \
+    -pie --eh-frame-hdr \
+    -dynamic-linker /lib/ld-linux-aarch64.so.1 \
+    /usr/lib/aarch64-linux-gnu/Scrt1.o \
+    /usr/lib/aarch64-linux-gnu/crti.o \
+    "$GCCLIB/crtbeginS.o" \
+    "$SWIFTRT" \
+    "$obj"
+[ -n "$LC_DIR" ] && set -- "$@" "$LC_DIR/LcHarness.o"
+set -- "$@" \
+    -L"$SWIFT_LIB" -rpath "$SWIFT_LIB" \
+    -lswiftCore -lswiftSwiftOnoneSupport -lswift_Concurrency \
+    -lswift_StringProcessing -lswift_RegexParser -lswiftGlibc \
+    -L/usr/lib/aarch64-linux-gnu -L"$GCCLIB" \
+    -lm -ldl -lpthread -lc -lgcc_s -lgcc \
+    "$GCCLIB/crtendS.o" \
+    /usr/lib/aarch64-linux-gnu/crtn.o \
+    -o "$out"
+
+"$@"
+chmod 755 "$out" 2>/dev/null || true

@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createKernel, openDisk, serveWasiPrograms } from "/data/unkernel/js/node.ts";
+import { sdk, kernel } from "../scripts/sdk.mjs";
+const { prepareWasiModule, createKernel, openDisk, serveWasiPrograms, nodeFs } = sdk;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -45,6 +46,17 @@ class JsonLineClient {
 			}
 		}
 		return JSON.parse(this.#lines.shift());
+	}
+
+	recvWithTimeout(ms, label = "event") {
+		return Promise.race([
+			this.recv(),
+			new Promise((_, rej) =>
+				setTimeout(() => rej(new Error(`Timeout after ${ms} ms waiting for ${label}`)), ms)
+			).then((v) => {
+				throw new Error(`Timeout after ${ms} ms waiting for ${label}`);
+			}),
+		]);
 	}
 
 	async close() {
@@ -110,18 +122,127 @@ public:
 };
 `;
 
+const BROKEN_META = {
+	name: "badSum",
+	params: [
+		{ name: "nums", type: "integer[]" },
+		{ name: "target", type: "integer" },
+	],
+	return: { type: "integer[]" },
+};
+
+// Error on user line 4 (int x = ;) plus one on user line 5.
+const BROKEN_CODE = `class Solution {
+public:
+    vector<int> badSum(vector<int>& nums, int target) {
+        int x = ;
+        return  nums;
+    }
+};
+`;
+
+const STL_STEP_META = {
+	name: "stlUser",
+	params: [{ name: "nums", type: "integer[]" }],
+	return: { type: "integer[]" },
+};
+
+// stepInto over sort + push_back must stay in user code (never enter STL,
+// never run to exit).
+const STL_STEP_CODE = `class Solution {
+public:
+    vector<int> stlUser(vector<int>& nums) {
+
+        vector<int> out;
+        for (int x : nums) {
+            out.push_back(x * 2);
+        }
+        sort(out.begin(), out.end());
+        return out;
+    }
+};
+`;
+
+const DOUBLE_META = {
+	name: "mulDouble",
+	params: [
+		{ name: "a", type: "double" },
+		{ name: "b", type: "double" },
+	],
+	return: { type: "double" },
+};
+
+const DOUBLE_CODE = `class Solution {
+public:
+    double mulDouble(double a, double b) {
+        double r = a * b;
+        return r;
+    }
+};
+`;
+
+const LOOP_META = {
+	name: "spin",
+	params: [],
+	return: { type: "void" },
+};
+
+const LOOP_CODE = `class Solution {
+public:
+    void spin() {
+        volatile unsigned long long i = 0;
+        while (true) {
+            i++;
+        }
+    }
+};
+`;
+
+const integer = value => ({ k: "int", v: String(value) });
+const tree = (...values) => ({ k: "tree", val: integer(values[0]), nodes: values.map(integer) });
+
 async function main() {
 	const t0 = performance.now();
 	const erofsPath = process.env.LANG_CPP_EROFS || path.resolve(__dirname, "../assets/lang-cpp.erofs");
+	const useLiveScripts = process.env.LC_VERIFY_LIVE === "1";
+	const mounts = useLiveScripts
+		? { "/mnt/live-cpp": { fs: nodeFs(__dirname), readOnly: true } }
+		: {};
 	const distro = await openDisk(erofsPath, { readOnly: true });
 	const vm = await createKernel({
+		kernel,
 		distro,
+		mounts,
 	});
-	const wasi = serveWasiPrograms(vm.vsock);
+	const llvmDrPath = path.resolve(__dirname, "../assets/llvm.wasm.dr");
+	let hostLlvm = null;
+	const fsMod = await import("node:fs");
+	if (fsMod.existsSync(llvmDrPath)) {
+		const { inflateRawSync } = await import("node:zlib");
+		hostLlvm = await prepareWasiModule(inflateRawSync(fsMod.readFileSync(llvmDrPath)));
+	}
+	const wasi = serveWasiPrograms(
+		vm.vsock,
+		{ hostModules: { llvm: hostLlvm } },
+	);
 
 	try {
 		const uname = await vm.exec("uname", ["-a"]);
 		console.log(`[boot] ${uname.stdout.trim()} (${(performance.now() - t0).toFixed(0)} ms)`);
+
+		if (useLiveScripts) {
+			// Overlay the working-tree scripts onto the image copies so the
+			// newest daemon can be verified before rebuilding lang-cpp.erofs.
+			const inj = await vm.exec(
+				"sh",
+				["-c", "cp /mnt/live-cpp/gdb_daemon.py /mnt/live-cpp/harness_cpp.py /mnt/live-cpp/stl_inspect.py /opt/lc-debug/ && chmod 755 /opt/lc-debug/gdb_daemon.py && chmod 644 /opt/lc-debug/harness_cpp.py /opt/lc-debug/stl_inspect.py && echo INJECT-OK"],
+				{ user: "root" }
+			);
+			if (!inj.stdout.includes("INJECT-OK")) {
+				throw new Error(`live script injection failed: ${inj.stdout} ${inj.stderr}`);
+			}
+			console.log("[verify] injected live cpp-clang scripts over image copies");
+		}
 
 		// Start resident GDB daemon speaking Unified JSON Debug Protocol (directly from lang-cpp.erofs)
 		const tCold = performance.now();
@@ -151,16 +272,18 @@ async function main() {
 		assert.equal(tsStop1.event, "stopped");
 		assert.equal(tsStop1.line, 7);
 		assert.equal(tsStop1.function, "twoSum");
-		assert.equal(tsStop1.locals.i, 0);
-		assert.deepEqual(tsStop1.locals.nums, [2, 7, 11, 15]);
-		assert.deepEqual(tsStop1.locals.seen, {});
+		assert.deepEqual(tsStop1.locals.i, integer(0));
+		assert.equal(tsStop1.locals.nums.k, "seq");
+		assert.deepEqual(tsStop1.locals.nums.items, [2, 7, 11, 15].map(integer));
+		assert.equal(tsStop1.locals.seen.k, "map");
+		assert.deepEqual(tsStop1.locals.seen.entries, []);
 		assert.equal(tsStop1.stdout, "checking 0:2\n");
 
 		await client.send({ cmd: "eval", expr: "target - nums[i]" });
 		const tsEval = await client.recv();
 		console.log("  eval 'target - nums[i]':", JSON.stringify(tsEval));
 		assert.equal(tsEval.event, "evalResult");
-		assert.equal(tsEval.result, 7);
+		assert.deepEqual(tsEval.result, integer(7));
 
 		const tStep = performance.now();
 		await client.send({ cmd: "stepOver" });
@@ -168,15 +291,15 @@ async function main() {
 		console.log(`  stepOver (${(performance.now() - tStep).toFixed(0)} ms):`, JSON.stringify(tsStep));
 		assert.equal(tsStep.event, "stopped");
 		assert.equal(tsStep.line, 8);
-		assert.equal(tsStep.locals.need, 7);
+		assert.deepEqual(tsStep.locals.need, integer(7));
 
 		await client.send({ cmd: "continue" });
 		const tsStop2 = await client.recv();
 		console.log("  stop2 (iter 2):", JSON.stringify(tsStop2));
 		assert.equal(tsStop2.event, "stopped");
 		assert.equal(tsStop2.line, 7);
-		assert.equal(tsStop2.locals.i, 1);
-		assert.deepEqual(tsStop2.locals.seen, { "2": 0 });
+		assert.deepEqual(tsStop2.locals.i, integer(1));
+		assert.deepEqual(tsStop2.locals.seen.entries, [[integer(2), integer(0)]]);
 		assert.equal(tsStop2.stdout, "checking 0:2\nchecking 1:7\n");
 
 		await client.send({ cmd: "continue" });
@@ -204,21 +327,13 @@ async function main() {
 		assert.equal(invStop1.event, "stopped");
 		assert.equal(invStop1.line, 5);
 		assert.equal(invStop1.function, "invertTree");
-		assert.deepEqual(invStop1.locals.root, {
-			$type: "TreeNode",
-			val: 4,
-			tree: [4, 2, 7, 1, 3, 6, 9],
-		});
+		assert.partialDeepStrictEqual(invStop1.locals.root, tree(4, 2, 7, 1, 3, 6, 9));
 
 		await client.send({ cmd: "eval", expr: "root->left" });
 		const invEval = await client.recv();
 		console.log("  eval 'root->left':", JSON.stringify(invEval));
 		assert.equal(invEval.event, "evalResult");
-		assert.deepEqual(invEval.result, {
-			$type: "TreeNode",
-			val: 2,
-			tree: [2, 1, 3],
-		});
+		assert.partialDeepStrictEqual(invEval.result, tree(2, 1, 3));
 
 		// Step into recursive call on root->left (val=2)
 		await client.send({ cmd: "continue" });
@@ -226,11 +341,7 @@ async function main() {
 		console.log("  stop2 (recursive left):", JSON.stringify(invStop2));
 		assert.equal(invStop2.event, "stopped");
 		assert.equal(invStop2.line, 5);
-		assert.deepEqual(invStop2.locals.root, {
-			$type: "TreeNode",
-			val: 2,
-			tree: [2, 1, 3],
-		});
+		assert.partialDeepStrictEqual(invStop2.locals.root, tree(2, 1, 3));
 
 		// Continue through remaining recursive calls until exited
 		let invExit;
@@ -249,13 +360,184 @@ async function main() {
 		assert.deepEqual(invExit.returnValue, [4, 7, 2, 9, 6, 3, 1]);
 		assert.equal(invExit.error, null);
 
+		// ---------------------------------------------------------------
+		// Test 3: compile error reported with USER-relative line numbers
+		// ---------------------------------------------------------------
+		console.log("\n=== Test 3: compile error line remapping ===");
+		const t3 = performance.now();
+		await client.send({
+			cmd: "start",
+			metaData: BROKEN_META,
+			code: BROKEN_CODE,
+			testCase: "[1,2]\n3",
+			breakpoints: [],
+		});
+		const badEv = await client.recv();
+		console.log(`  compile error (${(performance.now() - t3).toFixed(0)} ms):`, JSON.stringify(badEv));
+		assert.equal(badEv.event, "exited");
+		assert.ok(badEv.error && badEv.error.startsWith("CompileError"), badEv.error);
+		// User line 4 must be reported as sol.cpp:4 (not sol.cpp:50/51).
+		assert.ok(/sol\.cpp:4/.test(badEv.error), `expected sol.cpp:4 in: ${badEv.error}`);
+		assert.ok(!/sol\.\w+:5[0-9]:/.test(badEv.error), `harness-absolute line leaked: ${badEv.error}`);
+		assert.ok(!/sol_\w+\.cpp/.test(badEv.error), `internal file name leaked: ${badEv.error}`);
+
+		// ---------------------------------------------------------------
+		// Test 4: breakpoint on a blank line moves to the next code line
+		// ---------------------------------------------------------------
+		console.log("\n=== Test 4: breakpoint on blank line (line 4) ===");
+		const t4 = performance.now();
+		await client.send({
+			cmd: "start",
+			metaData: STL_STEP_META,
+			code: STL_STEP_CODE,
+			testCase: "[3,1,2]",
+			breakpoints: [4], // blank line between { and the for loop
+		});
+		const blStop = await client.recv();
+		console.log(`  stop1 (${(performance.now() - t4).toFixed(0)} ms):`, JSON.stringify(blStop));
+		assert.equal(blStop.event, "stopped");
+		// Must land on the next line that has code (5), not run past it.
+		assert.equal(blStop.line, 5, `expected line 5, got ${JSON.stringify(blStop)}`);
+		assert.equal(blStop.function, "stlUser");
+
+		// ---------------------------------------------------------------
+		// Test 6: double return value round-trips exactly
+		// ---------------------------------------------------------------
+		console.log("\n=== Test 6: double return value ===");
+		await client.send({
+			cmd: "start",
+			metaData: DOUBLE_META,
+			code: DOUBLE_CODE,
+			testCase: "0.1\n3",
+			breakpoints: [4],
+		});
+		const dblStop = await client.recv();
+		console.log("  stop:", JSON.stringify(dblStop));
+		assert.equal(dblStop.event, "stopped");
+		assert.equal(dblStop.line, 4);
+		// Line 4 is `double r = a * b;` — r is not initialized yet at the stop.
+		assert.deepEqual(dblStop.locals.a, { k: "float", v: 0.1 });
+		assert.deepEqual(dblStop.locals.b, { k: "float", v: 3 });
+		await client.send({ cmd: "eval", expr: "a * b" });
+		const dblEval = await client.recv();
+		console.log("  eval 'a * b':", JSON.stringify(dblEval));
+		assert.equal(dblEval.event, "evalResult");
+		assert.deepEqual(dblEval.result, { k: "float", v: 0.30000000000000004 });
+		await client.send({ cmd: "continue" });
+		const dblExit = await client.recv();
+		console.log("  exited:", JSON.stringify(dblExit));
+		assert.equal(dblExit.event, "exited");
+		assert.equal(dblExit.returnValue, 0.30000000000000004);
+		assert.equal(dblExit.error, null);
+
+		// ---------------------------------------------------------------
+		// Test 7: `start` while an infinite loop is running interrupts it
+		// and begins a fresh session on the same resident daemon.
+		// ---------------------------------------------------------------
+		console.log("\n=== Test 7: start-while-running interrupts and restarts ===");
+		const t7 = performance.now();
+		await client.send({
+			cmd: "start",
+			metaData: LOOP_META,
+			code: LOOP_CODE,
+			testCase: "",
+			breakpoints: [],
+		});
+		await new Promise((r) => setTimeout(r, 2000)); // let it spin
+		// A new start must interrupt the spinning program (no stopped event is
+		// emitted for it) and run the new session to completion.
+		await client.send({
+			cmd: "start",
+			metaData: DOUBLE_META,
+			code: DOUBLE_CODE,
+			testCase: "6\n7",
+			breakpoints: [],
+		});
+		const restartEv = await client.recv();
+		console.log(`  next event after start-while-running (${(performance.now() - t7).toFixed(0)} ms):`, JSON.stringify(restartEv));
+		assert.equal(restartEv.event, "exited", `expected exited for new session, got ${JSON.stringify(restartEv)}`);
+		assert.equal(restartEv.returnValue, 42, `wrong return after restart: ${JSON.stringify(restartEv)}`);
+		assert.equal(restartEv.error, null);
+
+		// The daemon still works after the interrupt: one more warm session.
+		await client.send({
+			cmd: "start",
+			metaData: DOUBLE_META,
+			code: DOUBLE_CODE,
+			testCase: "1.5\n2",
+			breakpoints: [4],
+		});
+		const afterStop = await client.recv();
+		console.log("  post-interrupt stop:", JSON.stringify(afterStop));
+		assert.equal(afterStop.event, "stopped");
+		assert.equal(afterStop.line, 4);
+
+		// ---------------------------------------------------------------
+		// Test 9: stepInto over push_back / sort never enters STL code
+		// (runs last: the gdb inline-skip path is the slowest test)
+		// ---------------------------------------------------------------
+		console.log("\n=== Test 9: stepInto stays in user code over STL calls ===");
+		await client.send({
+			cmd: "start",
+			metaData: STL_STEP_META,
+			code: STL_STEP_CODE,
+			testCase: "[3,1,2]",
+			breakpoints: [4],
+		});
+		const t9 = performance.now();
+		const stepStart = await client.recvWithTimeout(180000, "Test 9 initial stop");
+		console.log(`  stop1 (${(performance.now() - t9).toFixed(0)} ms):`, JSON.stringify(stepStart));
+		assert.equal(stepStart.event, "stopped");
+		assert.equal(stepStart.line, 5);
+		const stepLog = [];
+		const sourceLine = text => STL_STEP_CODE.split("\n").findIndex(line => line.includes(text)) + 1;
+		for (let guard = 0; guard < 30; guard++) {
+			await client.send({ cmd: "stepInto" });
+			const ev = await client.recvWithTimeout(300000, `stepInto #${guard + 1} response`);
+			assert.equal(ev.event, "stopped", `stepInto failed: ${JSON.stringify(ev)}`);
+			assert.ok(
+				ev.line >= 3 && ev.line <= 10,
+				`stepped out of user code: line ${ev.line} (fn ${ev.function}) after ${JSON.stringify(stepLog)}`
+			);
+			assert.equal(ev.function, "stlUser", `entered non-user frame ${ev.function}`);
+			stepLog.push(ev.line);
+			if (ev.line === sourceLine("return out;")) break;
+		}
+		console.log("  step sequence:", stepLog.join(" -> "));
+		assert.ok(stepLog.includes(sourceLine("out.push_back")), `push_back line not visited: ${stepLog.join(",")}`);
+		assert.ok(stepLog.includes(sourceLine("sort(")), `sort line not visited: ${stepLog.join(",")}`);
+
+		// finish: continue -> exited with sorted doubled values
+		await client.send({ cmd: "continue" });
+		const stlExit = await client.recv();
+		console.log("  exited:", JSON.stringify(stlExit));
+		assert.equal(stlExit.event, "exited");
+		assert.deepEqual(stlExit.returnValue, [2, 4, 6]);
+		assert.equal(stlExit.error, null);
+
+		// ---------------------------------------------------------------
+		// Test 8: `quit` while an infinite loop runs ends the daemon
+		// cleanly (exit 0) instead of hanging forever.
+		// ---------------------------------------------------------------
+		console.log("\n=== Test 8: quit-while-running ends the daemon ===");
+		const t8 = performance.now();
+		await client.send({
+			cmd: "start",
+			metaData: LOOP_META,
+			code: LOOP_CODE,
+			testCase: "",
+			breakpoints: [],
+		});
+		await new Promise((r) => setTimeout(r, 2000)); // let it spin
 		await client.send({ cmd: "quit" });
 		await client.close();
 		const exitStatus = await proc.ended;
 		const stderr = await stderrPromise;
 		if (stderr.trim()) console.log("[daemon stderr]:", stderr.trim());
+		console.log(`  daemon ended after quit-during-run (${(performance.now() - t8).toFixed(0)} ms):`, JSON.stringify(exitStatus));
 		assert.equal(exitStatus.type, "exit", `unexpected daemon end: ${JSON.stringify(exitStatus)}`);
 		assert.equal(exitStatus.code, 0, `gdb_daemon exited with ${exitStatus.code}`);
+
 		console.log("\nALL UNIFIED C++ PROTOCOL CHECKS PASSED!");
 	} finally {
 		try {

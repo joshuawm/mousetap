@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""LeetCode C harness generator with user-source line preservation."""
+
+import json
+import sys
+from typing import Any, Dict, List
+
+
+PREAMBLE = """#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+struct ListNode { int val; struct ListNode *next; };
+struct TreeNode { int val; struct TreeNode *left, *right; };
+"""
+
+LINE_OFFSET = PREAMBLE.count("\n")
+
+RUNTIME = r"""
+static FILE *_lc_return_stream(void) {
+    const char *path = getenv("LC_RET_FILE");
+    if (path && *path) {
+        return fopen(path, "w");
+    }
+    return stdout;
+}
+
+static void _lc_emit_int(long long value) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    fprintf(out, "%lld", value);
+    if (out != stdout) fclose(out);
+}
+
+static void _lc_emit_double(double value) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    fprintf(out, "%.17g", value);
+    if (out != stdout) fclose(out);
+}
+
+static void _lc_emit_bool(bool value) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    fputs(value ? "true" : "false", out);
+    if (out != stdout) fclose(out);
+}
+
+static void _lc_emit_string(const char *value) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    fputc('"', out);
+    if (value) {
+        for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
+            switch (*p) {
+                case '\\': fputs("\\\\", out); break;
+                case '"': fputs("\\\"", out); break;
+                case '\n': fputs("\\n", out); break;
+                case '\r': fputs("\\r", out); break;
+                case '\t': fputs("\\t", out); break;
+                default:
+                    if (*p < 0x20) fprintf(out, "\\u%04x", *p);
+                    else fputc(*p, out);
+            }
+        }
+    }
+    fputc('"', out);
+    if (out != stdout) fclose(out);
+}
+
+static void _lc_emit_int_array(const int *values, int size) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    fputc('[', out);
+    for (int i = 0; i < size; ++i) {
+        if (i) fputc(',', out);
+        fprintf(out, "%d", values[i]);
+    }
+    fputc(']', out);
+    if (out != stdout) fclose(out);
+}
+
+static void _lc_emit_list(struct ListNode *node) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    fputc('[', out);
+    for (size_t count = 0; node && count < 100000; ++count, node = node->next) {
+        if (count) fputc(',', out);
+        fprintf(out, "%d", node->val);
+    }
+    fputc(']', out);
+    if (out != stdout) fclose(out);
+}
+
+static void _lc_emit_tree(struct TreeNode *root) {
+    FILE *out = _lc_return_stream();
+    if (!out) return;
+    size_t head = 0, tail = 0, missing = 0;
+    struct TreeNode **queue = calloc(100000, sizeof(*queue));
+    if (!queue) exit(1);
+    if (root) queue[tail++] = root;
+    fputc('[', out);
+    while (head < tail) {
+        struct TreeNode *node = queue[head++];
+        if (head > 1) fputc(',', out);
+        while (missing) {
+            fputs("null,", out);
+            --missing;
+        }
+        fprintf(out, "%d", node->val);
+        struct TreeNode *children[] = {node->left, node->right};
+        for (int index = 0; index < 2; ++index) {
+            if (tail >= 100000) exit(1);
+            queue[tail++] = children[index];
+        }
+        while (head < tail && !queue[head]) {
+            ++head;
+            ++missing;
+        }
+    }
+    free(queue);
+    fputc(']', out);
+    if (out != stdout) fclose(out);
+}
+"""
+
+
+def parse_test_case_lines(test_case: Any) -> List[str]:
+    if isinstance(test_case, list):
+        return [str(x).strip() for x in test_case if str(x).strip()]
+    if isinstance(test_case, str):
+        return [line.strip() for line in test_case.splitlines() if line.strip()]
+    raise TypeError(f"Unsupported test_case type: {type(test_case).__name__}")
+
+
+def _c_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=True)
+
+
+def _scalar_decl(name: str, type_name: str, value: Any) -> str:
+    if type_name in ("integer", "int"):
+        return f"    int {name} = {int(value)};"
+    if type_name == "long":
+        return f"    long long {name} = {int(value)}LL;"
+    if type_name in ("double", "float"):
+        return f"    double {name} = {float(value)!r};"
+    if type_name in ("boolean", "bool"):
+        return f"    bool {name} = {'true' if value else 'false'};"
+    if type_name in ("character", "char"):
+        raw = str(value)
+        if len(raw) != 1:
+            raise ValueError(f"Expected one character for {name}")
+        return f"    char {name} = {_c_string(raw)}[0];"
+    if type_name == "string":
+        return f"    char {name}[] = {_c_string(str(value))};"
+    raise ValueError(f"Unsupported LeetCode C type: {type_name!r}")
+
+
+def _array_decl(name: str, elem_type: str, value: Any) -> List[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"Expected JSON array for {name}")
+    if elem_type not in ("integer", "int"):
+        raise ValueError(f"Unsupported LeetCode C array type: {elem_type!r}[]")
+    if value:
+        items = ", ".join(str(int(item)) for item in value)
+        return [
+            f"    int {name}_storage[] = {{{items}}};",
+            f"    int *{name} = {name}_storage;",
+            f"    int {name}Size = {len(value)};",
+        ]
+    return [
+        f"    int *{name} = NULL;",
+        f"    int {name}Size = 0;",
+    ]
+
+
+def _node_decl(name, kind, values):
+    if values is None or values == []:
+        return [f"    struct {kind} *{name} = NULL;"]
+    if not isinstance(values, list) or values[0] is None:
+        raise ValueError(f"Invalid {kind} input")
+    fields = ("next",) if kind == "ListNode" else ("left", "right")
+    rows = []
+    child = 1
+    for index, value in enumerate(values):
+        if value is None:
+            if kind == "ListNode":
+                raise ValueError("Invalid null list item")
+            continue
+        if index >= child:
+            raise ValueError("Unreachable tree node")
+        links = []
+        for field in fields:
+            if child < len(values) and values[child] is not None:
+                links.append(f".{field} = &{name}[{child}]")
+            child += 1
+        rows.append(f"        [{index}] = {{" + ", ".join([str(int(value)), *links]) + "},")
+    return [f"    static struct {kind} {name}[] = {{", *rows, "    };"]
+
+
+def _emit_call(entry_name: str, params: List[Dict[str, Any]], return_type: str) -> str:
+    args: List[str] = []
+    for idx, param in enumerate(params):
+        name = f"_arg_{idx}"
+        type_name = str(param.get("type", "")).strip()
+        args.append(name)
+        if type_name.endswith("[]"):
+            args.append(f"{name}Size")
+
+    if return_type.endswith("[]"):
+        elem_type = return_type[:-2]
+        if elem_type not in ("integer", "int"):
+            raise ValueError(f"Unsupported LeetCode C return type: {return_type!r}")
+        args.append("&_returnSize")
+        return (
+            "    int _returnSize = 0;\n"
+            f"    int *_result = {entry_name}({', '.join(args)});\n"
+            "    _lc_emit_int_array(_result, _returnSize);"
+        )
+
+    call = f"{entry_name}({', '.join(args)})"
+    if return_type == "ListNode":
+        return f"    _lc_emit_list({call});"
+    if return_type == "TreeNode":
+        return f"    _lc_emit_tree({call});"
+    if return_type in ("integer", "int", "long", "character", "char"):
+        return f"    _lc_emit_int((long long){call});"
+    if return_type in ("double", "float"):
+        return f"    _lc_emit_double((double){call});"
+    if return_type in ("boolean", "bool"):
+        return f"    _lc_emit_bool({call});"
+    if return_type == "string":
+        return f"    _lc_emit_string({call});"
+    if return_type == "void":
+        return f"    {call};\n    _lc_emit_string(NULL);"
+    raise ValueError(f"Unsupported LeetCode C return type: {return_type!r}")
+
+
+def generate_harness(meta_data: Any, user_code: str, test_case: Any) -> Dict[str, Any]:
+    if isinstance(meta_data, str):
+        meta = json.loads(meta_data)
+    elif isinstance(meta_data, dict):
+        meta = meta_data
+    else:
+        raise TypeError("meta_data must be a JSON string or dict")
+
+    normalized_code = user_code.replace("\r\n", "\n").replace("\r", "\n")
+    user_lines = normalized_code.split("\n")
+    user_line_count = len(user_lines) - 1 if normalized_code.endswith("\n") else len(user_lines)
+    code_block = normalized_code if normalized_code.endswith("\n") else normalized_code + "\n"
+
+    params = meta.get("params") or []
+    raw_lines = parse_test_case_lines(test_case)
+    if len(raw_lines) < len(params):
+        raise ValueError(f"Expected {len(params)} testcase values, got {len(raw_lines)}")
+
+    declarations: List[str] = []
+    for idx, param in enumerate(params):
+        name = f"_arg_{idx}"
+        type_name = str(param.get("type", "")).strip()
+        try:
+            value = json.loads(raw_lines[idx])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON testcase value {idx + 1}: {exc}") from exc
+        if type_name in ("ListNode", "TreeNode"):
+            declarations.extend(_node_decl(name, type_name, value))
+        elif type_name.endswith("[]"):
+            declarations.extend(_array_decl(name, type_name[:-2], value))
+        else:
+            declarations.append(_scalar_decl(name, type_name, value))
+
+    entry_name = str(meta["name"])
+    return_type = str((meta.get("return") or {}).get("type", "void")).strip()
+    call_block = _emit_call(entry_name, params, return_type)
+    main_fn = (
+        "\nint main(void) {\n"
+        '    const char *_stdout_path = getenv("LC_STDOUT_FILE");\n'
+        '    if (_stdout_path && *_stdout_path) freopen(_stdout_path, "w", stdout);\n'
+        "    setvbuf(stdout, NULL, _IONBF, 0);\n"
+        '    const char *_stderr_path = getenv("LC_STDERR_FILE");\n'
+        '    if (_stderr_path && *_stderr_path) freopen(_stderr_path, "w", stderr);\n'
+        "    setvbuf(stderr, NULL, _IONBF, 0);\n"
+        + "\n".join(declarations)
+        + ("\n" if declarations else "")
+        + call_block
+        + "\n    return 0;\n}\n"
+    )
+
+    return {
+        "source": PREAMBLE + code_block + RUNTIME + main_fn,
+        "line_offset": LINE_OFFSET,
+        "user_line_count": user_line_count,
+        "entry_name": entry_name,
+    }
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        print("Usage: harness_c.py <input.json>", file=sys.stderr)
+        raise SystemExit(2)
+    with open(sys.argv[1], "r", encoding="utf-8") as handle:
+        req = json.load(handle)
+    print(json.dumps(generate_harness(req["metaData"], req["code"], req["testCase"])))
+
+
+if __name__ == "__main__":
+    main()

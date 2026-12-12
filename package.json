@@ -1,0 +1,16 @@
+{
+  "name": "lc-debug",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "node scripts/build.mjs dev",
+    "build": "node scripts/build.mjs",
+    "assets:fetch": "node scripts/assets.mjs fetch",
+    "assets:lock": "node scripts/assets.mjs lock",
+    "runtime:snapshot": "node --experimental-wasm-jspi scripts/build_snapshots.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "python3 test_native_e2e.py",
+    "verify:release": "node scripts/assets.mjs verify"
+  }
+}

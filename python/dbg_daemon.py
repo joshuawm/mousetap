@@ -8,19 +8,42 @@ Events:   ready, stopped, evalResult, exited, error.
 """
 
 import bdb
+import collections
 import io
 import json
 import linecache
+import math
 import sys
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
 from harness import deserialize_args, get_base_globals, serialize_return
+from lc_runtime import make_node_class, run_plan
 
 VIRTUAL_FILENAME = "<leetcode_solution>"
 
+# Stdout capture limits.
+STDOUT_SNIPPET_LIMIT = 64 * 1024  # per-event stdout delta cap sent to the client
+STDOUT_TOTAL_LIMIT = 1024 * 1024  # total captured stdout cap per run
 
-def _serialize_tree_summary(node: Any, max_nodes: int = 64) -> List[Any]:
+# Runaway-run protection (env-configurable). The wall-clock default guards
+# against uninterruptible infinite loops in cooperative-scheduling hosts;
+# LC_TIME_LIMIT=0 disables, LC_STEP_LIMIT=0 (the default) disables step cap.
+MAX_STEPS = int(__import__("os").environ.get("LC_STEP_LIMIT", "0") or 0)
+MAX_SECONDS = float(__import__("os").environ.get("LC_TIME_LIMIT", "15") or 0)
+# Check the wall clock only every N line events (cheap time.time() amortization).
+_TIME_CHECK_MASK = 0xFFFF
+
+
+class _AbortRun(Exception):
+    """Internal: raised inside traced user code to unwind the current run."""
+
+
+class _TimeLimitExceeded(Exception):
+    """Internal: raised inside traced user code when a run limit trips."""
+
+
+def _serialize_tree_summary(node: Any, tree_cls: Any = None, list_cls: Any = None, max_nodes: int = 64) -> List[Any]:
     out: List[Any] = []
     q = [node]
     seen = set()
@@ -33,10 +56,10 @@ def _serialize_tree_summary(node: Any, max_nodes: int = 64) -> List[Any]:
             out.append(None)
         else:
             if id(cur) in seen:
-                out.append("<cycle>")
+                out.append({"k": "raw", "text": "<cycle>"})
                 continue
             seen.add(id(cur))
-            out.append(cur.val)
+            out.append(summarize_value(cur.val, tree_cls, list_cls))
             count += 1
             q.append(cur.left)
             q.append(cur.right)
@@ -45,20 +68,20 @@ def _serialize_tree_summary(node: Any, max_nodes: int = 64) -> List[Any]:
     return out
 
 
-def _serialize_list_summary(node: Any, max_nodes: int = 64) -> List[Any]:
+def _serialize_list_summary(node: Any, tree_cls: Any = None, list_cls: Any = None, max_nodes: int = 64) -> Tuple[List[Any], Optional[int]]:
     out: List[Any] = []
-    seen = set()
+    seen: Dict[int, int] = {}
     cur = node
+    cycle_to: Optional[int] = None
     while cur is not None and len(out) < max_nodes:
-        if id(cur) in seen:
-            out.append("<cycle>")
+        oid = id(cur)
+        if oid in seen:
+            cycle_to = seen[oid]
             break
-        seen.add(id(cur))
-        out.append(cur.val)
+        seen[oid] = len(out)
+        out.append(summarize_value(cur.val, tree_cls, list_cls))
         cur = cur.next
-    if cur is not None and len(out) >= max_nodes:
-        out.append("...")
-    return out
+    return out, cycle_to
 
 
 def summarize_value(
@@ -69,79 +92,176 @@ def summarize_value(
     max_depth: int = 3,
     max_items: int = 32,
     seen: Optional[set] = None,
-) -> Any:
-    """Safely convert any Python value into a JSON-serializable summary."""
-    if val is None or isinstance(val, (bool, int, float, str)):
-        if isinstance(val, str) and len(val) > 256:
-            return val[:256] + "..."
-        return val
+    alloc_ref: Any = None,
+    start: int = 0,
+) -> Dict[str, Any]:
+    """Convert any Python value into a canonical DVal object."""
+    if val is None:
+        return {"k": "null", "t": "None"}
+    if isinstance(val, bool):
+        return {"k": "bool", "v": val}
+    if isinstance(val, int):
+        return {"k": "int", "v": str(val)}
+    if isinstance(val, float):
+        if math.isnan(val):
+            return {"k": "float", "v": "NaN"}
+        if math.isinf(val):
+            return {"k": "float", "v": "Inf" if val > 0 else "-Inf"}
+        return {"k": "float", "v": val}
+    if isinstance(val, str):
+        if len(val) > 256:
+            return {"k": "str", "v": val[:256], "len": len(val), "trunc": True}
+        return {"k": "str", "v": val}
+    if isinstance(val, (bytes, bytearray)):
+        return {"k": "bytes", "v": bytes(val[:32]).hex(), "len": len(val), "t": type(val).__name__}
 
     if tree_cls is not None and isinstance(val, tree_cls):
         return {
-            "$type": "TreeNode",
-            "val": val.val,
-            "tree": _serialize_tree_summary(val),
+            "k": "tree",
+            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
+            "nodes": _serialize_tree_summary(val, tree_cls, list_cls),
         }
 
     if list_cls is not None and isinstance(val, list_cls):
-        return {
-            "$type": "ListNode",
-            "val": val.val,
-            "list": _serialize_list_summary(val),
+        nodes, cycle_to = _serialize_list_summary(val, tree_cls, list_cls)
+        res: Dict[str, Any] = {
+            "k": "list",
+            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
+            "nodes": nodes,
         }
+        if cycle_to is not None:
+            res["cycleTo"] = cycle_to
+        return res
 
-    if depth >= max_depth:
-        try:
-            r = repr(val)
-            return r[:120] + "..." if len(r) > 120 else r
-        except Exception:
-            return f"<{type(val).__name__}>"
+    if callable(val) and not hasattr(val, "__dict__"):
+        return {"k": "fn", "name": getattr(val, "__name__", type(val).__name__)}
 
     if seen is None:
         seen = set()
     obj_id = id(val)
     if obj_id in seen:
-        return "<cycle>"
+        return {"k": "raw", "text": "<cycle>"}
 
-    if isinstance(val, (list, tuple)):
+    def _with_ref(d: Dict[str, Any], trunc: bool) -> Dict[str, Any]:
+        if trunc and alloc_ref is not None:
+            d["ref"] = alloc_ref(val)
+        return d
+
+    if isinstance(val, list):
+        n = len(val)
+        if depth >= max_depth:
+            return _with_ref({"k": "seq", "t": "list", "len": n, "items": []}, n > 0)
         seen.add(obj_id)
         try:
+            end = min(n, start + max_items)
             items = [
-                summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen)
-                for x in val[:max_items]
+                summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)
+                for x in val[start:end]
             ]
-            if len(val) > max_items:
-                items.append(f"... ({len(val) - max_items} more)")
-            return items
+            return _with_ref({"k": "seq", "t": "list", "len": n, "items": items}, end < n)
         finally:
             seen.discard(obj_id)
 
-    if isinstance(val, set):
+    if isinstance(val, tuple):
+        tname = type(val).__name__
+        n = len(val)
+        if depth >= max_depth:
+            return _with_ref({"k": "seq", "sub": "tuple", "t": tname, "len": n, "items": []}, n > 0)
         seen.add(obj_id)
         try:
-            lst = list(val)
+            end = min(n, start + max_items)
             items = [
-                summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen)
-                for x in lst[:max_items]
+                summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)
+                for x in val[start:end]
             ]
-            if len(lst) > max_items:
-                items.append(f"... ({len(lst) - max_items} more)")
-            return {"$type": "set", "items": items}
+            return _with_ref({"k": "seq", "sub": "tuple", "t": tname, "len": n, "items": items}, end < n)
+        finally:
+            seen.discard(obj_id)
+
+    if isinstance(val, collections.deque):
+        n = len(val)
+        if depth >= max_depth:
+            return _with_ref({"k": "seq", "sub": "deque", "t": "deque", "len": n, "items": []}, n > 0)
+        seen.add(obj_id)
+        try:
+            end = min(n, start + max_items)
+            items = []
+            for i, x in enumerate(val):
+                if i >= end:
+                    break
+                if i >= start:
+                    items.append(summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref))
+            return _with_ref({"k": "seq", "sub": "deque", "t": "deque", "len": n, "items": items}, end < n)
+        finally:
+            seen.discard(obj_id)
+
+    if isinstance(val, (set, frozenset)):
+        tname = type(val).__name__
+        n = len(val)
+        if depth >= max_depth:
+            return _with_ref({"k": "set", "t": tname, "len": n, "items": []}, n > 0)
+        seen.add(obj_id)
+        try:
+            end = min(n, start + max_items)
+            items = []
+            for i, x in enumerate(val):
+                if i >= end:
+                    break
+                if i >= start:
+                    items.append(summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref))
+            return _with_ref({"k": "set", "t": tname, "len": n, "items": items}, end < n)
         finally:
             seen.discard(obj_id)
 
     if isinstance(val, dict):
+        tname = type(val).__name__
+        n = len(val)
+        if depth >= max_depth:
+            return _with_ref({"k": "map", "t": tname, "len": n, "entries": []}, n > 0)
         seen.add(obj_id)
         try:
-            out: Dict[str, Any] = {}
+            end = min(n, start + max_items)
+            entries = []
             for i, (k, v) in enumerate(val.items()):
-                if i >= max_items:
-                    out["..."] = f"({len(val) - max_items} more)"
+                if i >= end:
                     break
-                out[str(k)] = summarize_value(
-                    v, tree_cls, list_cls, depth + 1, max_depth, max_items, seen
-                )
-            return out
+                if i >= start:
+                    entries.append([
+                        summarize_value(k, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
+                        summarize_value(v, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
+                    ])
+            return _with_ref({"k": "map", "t": tname, "len": n, "entries": entries}, end < n)
+        finally:
+            seen.discard(obj_id)
+
+    if callable(val):
+        return {"k": "fn", "name": getattr(val, "__name__", type(val).__name__)}
+
+    # Custom class instances (__dict__ or __slots__)
+    tname = type(val).__name__
+    attr_names: Optional[List[str]] = None
+    if hasattr(val, "__dict__") and isinstance(val.__dict__, dict):
+        attr_names = [k for k in val.__dict__.keys() if not k.startswith("__")]
+    elif hasattr(type(val), "__slots__"):
+        slots = type(val).__slots__
+        if isinstance(slots, str):
+            slots = [slots]
+        attr_names = [s for s in slots if hasattr(val, s) and not s.startswith("__")]
+    if attr_names is not None:
+        n = len(attr_names)
+        if depth >= max_depth:
+            return _with_ref({"k": "struct", "t": tname, "fields": []}, n > 0)
+        seen.add(obj_id)
+        try:
+            end = min(n, start + max_items)
+            fields = []
+            for fname in attr_names[start:end]:
+                try:
+                    fv = getattr(val, fname)
+                    fields.append([fname, summarize_value(fv, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)])
+                except Exception:
+                    fields.append([fname, {"k": "unavail"}])
+            return _with_ref({"k": "struct", "t": tname, "fields": fields}, end < n)
         finally:
             seen.discard(obj_id)
 
@@ -149,28 +269,110 @@ def summarize_value(
         r = repr(val)
         if len(r) > 160:
             r = r[:160] + "..."
-        return r
+        return {"k": "raw", "t": tname, "text": r}
     except Exception:
-        return f"<{type(val).__name__}>"
+        return {"k": "raw", "t": tname, "text": f"<{tname}>"}
+
+
+def _cap_stdout(text: str, limit: int) -> Tuple[str, bool]:
+    """Return (possibly truncated text, was_truncated). Keeps the tail."""
+    if len(text) <= limit:
+        return text, False
+    return ("...[truncated, showing last %d bytes]...\n" % limit) + text[-limit:], True
 
 
 class LeetCodeDebugger(bdb.Bdb):
-    def __init__(self, proto_in: io.TextIOBase, proto_out: io.TextIOBase):
+    def __init__(self, proto_out: io.TextIOBase):
         super().__init__()
-        self.proto_in = proto_in
         self.proto_out = proto_out
         self.line_offset = 0
         self.user_line_count = 0
         self.stdout_buf = io.StringIO()
+        self.stdout_sent = 0  # bytes of stdout_buf already delivered in events
         self.tree_cls: Any = None
         self.list_cls: Any = None
         self.daemon_quitting = False
         self.pending_start: Optional[Dict[str, Any]] = None
+        self._stepping = False  # stepOver / stepInto active
         self._stepping_out = False
+        # Async abort state (written by the stdin reader thread, read per line event).
+        self.abort_flag = False
+        # Why the current run was aborted: None | 'start' | 'quit'. When set, the
+        # aborted run stays silent (no exited event) — the client asked for it.
+        self.abort_reason: Optional[str] = None
+        self._steps = 0
+        self._deadline = 0.0
+        self._in_run = False
+        self._refs: List[Any] = [None]
 
+    def _poll_stdin_nonblocking(self) -> None:
+        """Non-blocking stdin poll from the tracers (single-threaded daemon)."""
+        import select
+
+        try:
+            while select.select([sys.stdin], [], [], 0)[0]:
+                raw = sys.stdin.readline()
+                if not raw:
+                    self.abort_flag = True
+                    self.abort_reason = "quit"
+                    self.daemon_quitting = True
+                    return
+                raw = raw.strip()
+                if not raw:
+                    continue
+                msg = json.loads(raw)
+                cmd = msg.get("cmd")
+                if cmd in ("quit", "start"):
+                    self.abort_flag = True
+                    self.abort_reason = cmd
+                    if cmd == "start":
+                        self.pending_start = msg
+                    self.daemon_quitting = cmd == "quit"
+                    return
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # Lightweight tracer for continue-mode without breakpoints (abort +
+    # limit checks only); one plain attribute check per line event in the
+    # common case.
+    # ------------------------------------------------------------------
+    def _run_tracer(self, frame: Any, event: str, arg: Any) -> Any:
+        if self.abort_flag:
+            raise _AbortRun
+        if event == "line":
+            if MAX_STEPS:
+                self._steps += 1
+                if self._steps >= MAX_STEPS:
+                    raise _TimeLimitExceeded
+            if (self._steps & 0x3FF) == 0:
+                # Non-blocking stdin poll: picks up quit/start during hot loops
+                # (single-threaded daemon; works under cooperative scheduling).
+                self._poll_stdin_nonblocking()
+            if MAX_SECONDS and (self._steps & _TIME_CHECK_MASK) == 0:
+                import time
+
+                if time.monotonic() >= self._deadline:
+                    raise _TimeLimitExceeded
+        return self._run_tracer
+
+    # ------------------------------------------------------------------
     def emit(self, payload: Dict[str, Any]) -> None:
         self.proto_out.write(json.dumps(payload, separators=(",", ":")) + "\n")
         self.proto_out.flush()
+
+    def _stdout_delta(self) -> str:
+        """New stdout text since the last stopped/eval event (delta, capped)."""
+        full = self.stdout_buf.getvalue()
+        delta = full[self.stdout_sent :]
+        self.stdout_sent = len(full)
+        text, _ = _cap_stdout(delta, STDOUT_SNIPPET_LIMIT)
+        return text
+
+    def _stdout_event_text(self) -> str:
+        """Capped full stdout for exited events."""
+        text, _ = _cap_stdout(self.stdout_buf.getvalue(), STDOUT_SNIPPET_LIMIT)
+        return text
 
     def _is_user_frame(self, frame: Any) -> bool:
         if frame is None:
@@ -180,23 +382,135 @@ class LeetCodeDebugger(bdb.Bdb):
         ln = frame.f_lineno
         return self.line_offset < ln <= (self.line_offset + self.user_line_count)
 
+    def _check_run_limits(self) -> None:
+        if self.abort_flag:
+            raise _AbortRun
+        if MAX_STEPS:
+            self._steps += 1
+            if self._steps >= MAX_STEPS:
+                raise _TimeLimitExceeded
+        if MAX_SECONDS and (self._steps & _TIME_CHECK_MASK) == 0:
+            import time
+
+            if time.monotonic() >= self._deadline:
+                raise _TimeLimitExceeded
+        if (self._steps & 0x3FF) == 0:
+            # Non-blocking stdin poll during stepping (single-threaded daemon).
+            self._poll_stdin_nonblocking()
+
+    def _effective_break_line(self, user_line: int) -> int:
+        """Map a breakpoint on a no-code line to the next executable user line.
+
+        Uses the code object's line table of the compiled user module. Returns
+        the original line when no better target exists.
+        """
+        try:
+            code = compile("".join(linecache.cache[VIRTUAL_FILENAME][2]), VIRTUAL_FILENAME, "exec")
+        except Exception:
+            return user_line
+        executable: set = set()
+        # def/class header lines: they execute once (at import) in the enclosing
+        # code object, so a breakpoint there can never hit inside the function.
+        # Map each header line to the first executable line of the defined body,
+        # like gdb which resolves such breakpoints to the next statement.
+        header_map: Dict[int, int] = {}
+
+        def collect(co: Any) -> None:
+            for _, _, ln in co.co_lines():
+                if ln is not None and self.line_offset < ln <= (
+                    self.line_offset + self.user_line_count
+                ):
+                    executable.add(ln)
+            for const in co.co_consts:
+                if hasattr(const, "co_lines") and hasattr(const, "co_firstlineno"):
+                    first = const.co_firstlineno
+                    if self.line_offset < first <= (self.line_offset + self.user_line_count):
+                        body_lines = [
+                            l
+                            for _, _, l in const.co_lines()
+                            if l is not None
+                            and l > first
+                            and self.line_offset < l <= (
+                                self.line_offset + self.user_line_count
+                            )
+                        ]
+                        if body_lines:
+                            header_map.setdefault(first, min(body_lines))
+                    collect(const)
+
+        collect(code)
+        if user_line + self.line_offset in header_map:
+            return header_map[user_line + self.line_offset] - self.line_offset
+        best = None
+        for ln in sorted(executable):
+            if ln >= user_line + self.line_offset:
+                best = ln
+                break
+        if best is None:
+            return user_line
+        return best - self.line_offset
+
+    def _set_breakpoints(self, breakpoints: List[Any]) -> None:
+        self.clear_all_breaks()
+        for bp in breakpoints:
+            if not isinstance(bp, int):
+                continue
+            if not (1 <= bp <= self.user_line_count):
+                continue
+            eff = self._effective_break_line(bp)
+            self.set_break(VIRTUAL_FILENAME, eff + self.line_offset)
+
+    def _alloc_ref(self, v: Any) -> int:
+        self._refs.append(v)
+        return len(self._refs) - 1
+
     def _capture_locals(self, frame: Any) -> Dict[str, Any]:
+        self._refs = [None]
         result: Dict[str, Any] = {}
         for k, v in frame.f_locals.items():
             if k.startswith("__") and k.endswith("__"):
                 continue
             if k == "self" and type(v).__name__ == "Solution":
                 continue
-            result[k] = summarize_value(v, self.tree_cls, self.list_cls)
+            result[k] = summarize_value(v, self.tree_cls, self.list_cls, alloc_ref=self._alloc_ref)
         return result
 
+    # ------------------------------------------------------------------
+    # bdb overrides
+    # ------------------------------------------------------------------
     def user_line(self, frame: Any) -> None:
+        self._check_run_limits()
         if not self._is_user_frame(frame):
-            # Never stop in harness preamble/epilogue or stdlib.
-            self.set_continue()
+            # Step in progress (stopframe is None): scan to the next line event
+            # until we land back in user code. Keep tracing enabled.
+            if self.stopframe is None:
+                self._set_stopinfo(None, None)
             return
+        self._pause(frame)
 
-        # Lazy-resolve TreeNode / ListNode classes from the running module globals.
+    def user_return(self, frame: Any, return_value: Any) -> None:
+        self._check_run_limits()
+        if self._stepping_out or (self._stepping and self.stopframe is frame):
+            # Stepping out (or over) reached the end of this frame: hand off to
+            # the caller. Stop at the caller's next line event; if the caller
+            # returns without one, this handoff repeats via the return event.
+            caller = frame.f_back
+            if self._is_user_frame(caller):
+                self._stepping = True
+                self._stepping_out = False
+                self._set_stopinfo(caller, None)
+            elif caller is None or caller is self.botframe:
+                # Let the run finish normally.
+                self.set_continue()
+            else:
+                # Skip through non-user callers until a user frame is reached.
+                self._stepping = False
+                self._stepping_out = True
+                self.set_return(caller)
+        # Spurious return events while step-scanning (stopframe None): ignore.
+
+    def _pause(self, frame: Any) -> None:
+        """Emit a stopped event and serve commands until resume/quit."""
         if self.tree_cls is None:
             self.tree_cls = frame.f_globals.get("TreeNode")
             self.list_cls = frame.f_globals.get("ListNode")
@@ -208,49 +522,59 @@ class LeetCodeDebugger(bdb.Bdb):
                 "line": user_line_no,
                 "function": frame.f_code.co_name,
                 "locals": self._capture_locals(frame),
-                "stdout": self.stdout_buf.getvalue(),
+                "stdout": self._stdout_delta(),
             }
         )
 
-        # Wait for the next debugger command while paused on this frame.
         while True:
-            raw = self.proto_in.readline()
-            if not raw:
+            try:
+                line = sys.stdin.readline()
+            except Exception:
+                line = ""
+            if not line:
+                # EOF from client: treat as quit.
                 self.daemon_quitting = True
                 self.set_quit()
                 return
-            raw = raw.strip()
-            if not raw:
+            line = line.strip()
+            if not line:
                 continue
             try:
-                msg = json.loads(raw)
+                msg = json.loads(line)
             except Exception as e:
                 self.emit({"event": "error", "message": f"Invalid JSON: {e}"})
                 continue
-
+            if not isinstance(msg, dict):
+                self.emit({"event": "error", "message": "Expected JSON object"})
+                continue
             cmd = msg.get("cmd")
             if cmd == "continue":
+                self._stepping = False
                 self._stepping_out = False
-                self.set_continue()
+                self._resume_continue()
                 return
             elif cmd == "stepOver":
+                self._stepping = True
                 self._stepping_out = False
-                self.set_next(frame)
+                # Stop at the next line event in this frame or after it returns;
+                # no same-line suppression, so single-line loop bodies re-stop.
+                self._set_stopinfo(frame, None)
                 return
             elif cmd == "stepInto":
+                self._stepping = True
                 self._stepping_out = False
-                self.set_step()
+                # Stop at the very next line event anywhere; user_line skips
+                # non-user frames until user code is reached.
+                self._set_stopinfo(None, None)
                 return
             elif cmd == "stepOut":
+                self._stepping = False
                 self._stepping_out = True
                 self.set_return(frame)
                 return
             elif cmd == "setBreakpoints":
                 bps = msg.get("breakpoints") or []
-                self.clear_all_breaks()
-                for bp in bps:
-                    if isinstance(bp, int) and 1 <= bp <= self.user_line_count:
-                        self.set_break(VIRTUAL_FILENAME, bp + self.line_offset)
+                self._set_breakpoints(bps)
             elif cmd == "eval":
                 expr = msg.get("expr", "")
                 try:
@@ -258,11 +582,32 @@ class LeetCodeDebugger(bdb.Bdb):
                     self.emit(
                         {
                             "event": "evalResult",
-                            "result": summarize_value(val, self.tree_cls, self.list_cls),
+                            "result": summarize_value(val, self.tree_cls, self.list_cls, alloc_ref=self._alloc_ref),
                         }
                     )
-                except Exception as e:
+                except BaseException as e:
                     self.emit({"event": "evalResult", "error": f"{type(e).__name__}: {e}"})
+            elif cmd == "expand":
+                req_id = msg.get("reqId")
+                ref = msg.get("ref")
+                start = max(0, int(msg.get("start") or 0))
+                count = min(128, max(1, int(msg.get("count") or 32)))
+                if not isinstance(ref, int) or ref <= 0 or ref >= len(self._refs):
+                    self.emit({"event": "expandResult", "reqId": req_id, "ref": ref, "value": None, "error": "Invalid or expired ref."})
+                else:
+                    target = self._refs[ref]
+                    self.emit(
+                        {
+                            "event": "expandResult",
+                            "reqId": req_id,
+                            "ref": ref,
+                            "value": summarize_value(
+                                target, self.tree_cls, self.list_cls,
+                                depth=0, max_depth=2, max_items=count,
+                                alloc_ref=self._alloc_ref, start=start,
+                            ),
+                        }
+                    )
             elif cmd == "quit":
                 self.daemon_quitting = True
                 self.set_quit()
@@ -274,15 +619,39 @@ class LeetCodeDebugger(bdb.Bdb):
             else:
                 self.emit({"event": "error", "message": f"Unknown command while paused: {cmd}"})
 
-    def user_return(self, frame: Any, return_value: Any) -> None:
-        if self._stepping_out:
-            self._stepping_out = False
-            caller = frame.f_back
-            if self._is_user_frame(caller):
-                self.set_step()
-            else:
-                self.set_continue()
+    def _resume_continue(self) -> None:
+        """Continue running: breakpoints only, but keep the abort tracer alive."""
+        # Full bdb tracing with breakpoint support; dispatch_line below checks
+        # the abort flag on every line event.
+        self._set_stopinfo(self.botframe, None, -1)
 
+    def dispatch_line(self, frame: Any) -> Any:
+        """Check the async abort/limit flags before bdb's own line handling."""
+        self._check_run_limits()
+        return super().dispatch_line(frame)
+
+    def _traced_call(self, fn: Any, args: List[Any]) -> Any:
+        """Run one user call under the debugger (call-plan path).
+
+        Each design-problem method call is traced separately; a step that runs
+        off the end of one call stops on the first user line of the next.
+        """
+        stepping = self._stepping or self._stepping_out
+        if stepping:
+            self._stepping = True
+            self._stepping_out = False
+            self._set_stopinfo(None, None)
+        else:
+            self._set_stopinfo(self.botframe, None, -1)
+        sys.settrace(self.trace_dispatch if (self.breaks or stepping) else self._run_tracer)
+        try:
+            return fn(*args)
+        finally:
+            sys.settrace(None)
+
+    # ------------------------------------------------------------------
+    # Session lifecycle
+    # ------------------------------------------------------------------
     def run_session(self, req: Dict[str, Any]) -> None:
         meta_data = req["metaData"]
         if isinstance(meta_data, str):
@@ -303,8 +672,18 @@ class LeetCodeDebugger(bdb.Bdb):
 
         self.line_offset = 0
         self.user_line_count = user_line_count
+        self._stepping = False
         self._stepping_out = False
         self.stdout_buf = io.StringIO()
+        self.stdout_sent = 0
+        self.abort_flag = False
+        self.abort_reason = None
+        self._steps = 0
+        self._deadline = 0.0
+        if MAX_SECONDS:
+            import time
+
+            self._deadline = time.monotonic() + MAX_SECONDS
 
         # Populate linecache so bdb.set_break() and tracebacks see the virtual source.
         lines_with_nl = source.splitlines(True)
@@ -317,9 +696,7 @@ class LeetCodeDebugger(bdb.Bdb):
 
         self.reset()
         self.clear_all_breaks()
-        for bp in breakpoints:
-            if isinstance(bp, int) and 1 <= bp <= self.user_line_count:
-                self.set_break(VIRTUAL_FILENAME, bp)
+        self._set_breakpoints(breakpoints)
 
         try:
             compiled = compile(source, VIRTUAL_FILENAME, "exec")
@@ -336,6 +713,9 @@ class LeetCodeDebugger(bdb.Bdb):
 
         exec_globals = get_base_globals()
         exec_globals["__name__"] = "__main__"
+        plan = req.get("plan")
+        if isinstance(plan, dict) and plan.get("nodeShape"):
+            exec_globals["Node"] = make_node_class(plan["nodeShape"])
         self.tree_cls = exec_globals.get("TreeNode")
         self.list_cls = exec_globals.get("ListNode")
 
@@ -345,24 +725,46 @@ class LeetCodeDebugger(bdb.Bdb):
         error_str: Optional[str] = None
         return_val: Any = None
         aborted = False
+        timed_out = False
 
+        self._in_run = True
         try:
             # Define Solution and deserialize test inputs without trace overhead.
             exec(compiled, exec_globals, exec_globals)
-            args = deserialize_args(meta, test_case, exec_globals)
-            sol = exec_globals["Solution"]()
-            fn = getattr(sol, meta["name"])
+            if isinstance(plan, dict):
+                # Call-plan path: decoding/encoding happen untraced inside
+                # run_plan; only the user calls go through _traced_call.
+                self.botframe = sys._getframe()
+                self.quitting = False
+                return_val = run_plan(plan, exec_globals, self._traced_call)
+            else:
+                # Legacy metaData path (clients that do not send a plan).
+                args = deserialize_args(meta, test_case, exec_globals)
+                sol = exec_globals["Solution"]()
+                fn = getattr(sol, meta["name"])
 
-            self.botframe = sys._getframe()
-            if self.breaks:
-                sys.settrace(self.trace_dispatch)
-                self.set_continue()
-            raw_res = fn(*args)
-            sys.settrace(None)
-            return_val = serialize_return(meta, args, raw_res, exec_globals)
+                self.botframe = sys._getframe()
+                self.quitting = False
+                # Always keep a tracer installed so quit/start can abort a running
+                # session (infinite loops) — full bdb tracing when breakpoints are
+                # set, the lightweight run tracer (abort/limits only) otherwise.
+                sys.settrace(self.trace_dispatch if self.breaks else self._run_tracer)
+                self._set_stopinfo(self.botframe, None, -1)
+                raw_res = fn(*args)
+                sys.settrace(None)
+                return_val = serialize_return(meta, args, raw_res, exec_globals)
         except bdb.BdbQuit:
             aborted = True
-        except Exception as e:
+        except _AbortRun:
+            aborted = True
+            sys.settrace(None)
+        except _TimeLimitExceeded:
+            timed_out = True
+            sys.settrace(None)
+        except BaseException as e:
+            # User code raised a BaseException (sys.exit, KeyboardInterrupt,
+            # custom BaseException subclasses, or a plain Exception): report it
+            # as a run error instead of killing the daemon.
             tb_lines = traceback.format_exception(type(e), e, e.__traceback__)
             error_str = "".join(tb_lines)
         finally:
@@ -370,60 +772,92 @@ class LeetCodeDebugger(bdb.Bdb):
             sys.settrace(None)
             sys.stdout = old_stdout
             sys.stderr = old_stderr
+            self._in_run = False
+        self._refs: List[Any] = [None]
 
-        if not aborted or self.pending_start is None:
+        if aborted and (self.abort_reason is not None or self.daemon_quitting):
+            # Aborted by quit/start: no exited event (matches previous protocol).
+            return
+        if timed_out:
             self.emit(
                 {
                     "event": "exited",
-                    "returnValue": return_val,
-                    "stdout": self.stdout_buf.getvalue(),
-                    "error": error_str,
+                    "returnValue": None,
+                    "stdout": self._stdout_event_text(),
+                    "error": "Time limit exceeded",
                 }
             )
+            return
+        self.emit(
+            {
+                "event": "exited",
+                "returnValue": return_val,
+                "stdout": self._stdout_event_text(),
+                "error": error_str,
+            }
+        )
 
 
 def main() -> None:
-    proto_in = sys.stdin
+    import queue
+    import select
+
     proto_out = sys.stdout
     # Pre-warm LeetCode preamble imports + ListNode/TreeNode once at startup.
     get_base_globals()
-    dbg = LeetCodeDebugger(proto_in, proto_out)
+
+    dbg = LeetCodeDebugger(proto_out)
     dbg.emit({"event": "ready"})
 
+    def read_stdin_nonblocking() -> None:
+        """Read any immediately-available stdin lines; returns True if quit."""
+        try:
+            while select.select([sys.stdin], [], [], 0)[0]:
+                raw = sys.stdin.readline()
+                if not raw:
+                    dbg.daemon_quitting = True
+                    return
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    msg = json.loads(raw)
+                except Exception as e:
+                    dbg.emit({"event": "error", "message": f"Invalid JSON: {e}"})
+                    continue
+                if not isinstance(msg, dict):
+                    dbg.emit({"event": "error", "message": "Expected JSON object"})
+                    continue
+                cmd = msg.get("cmd")
+                if cmd == "quit":
+                    dbg.daemon_quitting = True
+                    return
+                if cmd == "start":
+                    dbg.pending_start = msg
+                elif cmd == "eval":
+                    dbg.emit({"event": "error", "message": "eval outside of a paused session"})
+                elif cmd in ("continue", "stepOver", "stepInto", "stepOut", "setBreakpoints"):
+                    dbg.emit({"event": "error", "message": f"Command {cmd} requires a paused session"})
+                else:
+                    dbg.emit({"event": "error", "message": f"Unknown command: {cmd}"})
+        except Exception:
+            pass
+
     while not dbg.daemon_quitting:
+        read_stdin_nonblocking()
         if dbg.pending_start is not None:
             msg = dbg.pending_start
             dbg.pending_start = None
-        else:
-            raw = proto_in.readline()
-            if not raw:
-                break
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                msg = json.loads(raw)
-            except Exception as e:
-                dbg.emit({"event": "error", "message": f"Invalid JSON: {e}"})
-                continue
-
-        cmd = msg.get("cmd")
-        if cmd == "start":
-            try:
-                dbg.run_session(msg)
-            except Exception as e:
-                dbg.emit(
-                    {
-                        "event": "exited",
-                        "returnValue": None,
-                        "stdout": "",
-                        "error": f"{type(e).__name__}: {e}",
-                    }
-                )
-        elif cmd == "quit":
-            break
-        else:
-            dbg.emit({"event": "error", "message": f"Unknown command: {cmd}"})
+            dbg.abort_flag = False
+            dbg.abort_reason = None
+            dbg.run_session(msg)
+            continue
+        # Idle between sessions: blocking-ish wait with a small timeout so the
+        # host can deliver stdin; select covers the wait.
+        try:
+            select.select([sys.stdin], [], [], 0.1)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

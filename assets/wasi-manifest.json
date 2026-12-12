@@ -1,0 +1,17 @@
+{
+  "llvm.wasm.dr": {
+    "sha256": "cd5890c5121c2b497ffcda19b73fc55e6931058f6c47dde1b98f06cec2ca7c67",
+    "drBytes": 18224280,
+    "rawBytes": 52338719
+  },
+  "rustc.wasm.dr": {
+    "sha256": "7d6e1da47fe8881223c49defe6165882f629eab7fb4d0e6383e59034460281dd",
+    "drBytes": 30423658,
+    "rawBytes": 95427808
+  },
+  "swift-frontend.wasm.dr": {
+    "sha256": "37c37a9b187db2c0f331a5bbb05da5f6ac5384baa1893f24e92f5a931bcc1dd9",
+    "drBytes": 32130904,
+    "rawBytes": 161035469
+  }
+}

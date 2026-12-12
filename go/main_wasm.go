@@ -47,6 +47,13 @@ func main() {
 			})
 			return nil
 		}
+		switch cmd.Cmd {
+		case "quit", "start":
+			// Abort a running session promptly; the command itself is queued
+			// for the debug loop (or dropped if the queue is full — the abort
+			// already happened).
+			rt.abortFlag.Store(true)
+		}
 		select {
 		case <-done:
 			return nil

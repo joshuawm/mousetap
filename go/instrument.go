@@ -29,11 +29,22 @@ var knownStdlibImports = map[string]string{
 	"cmp":     "cmp",
 }
 
+// debugEntryFuncName is the name user-level `func main` is renamed to, so that
+// yaegi's implicit "execute func main on Eval" never fires and the session can
+// invoke the user entry point exactly once.
+const debugEntryFuncName = "__lc_user_main"
+
+// debugLineFile is the filename used in //line directives emitted into the
+// instrumented source. Leading slash keeps it stable when the interpreter is
+// given a nested source path.
+const debugLineFile = "/solution.go"
+
 type instrumentResult struct {
 	Code          string
 	UserLineCount int
 	HasTreeNode   bool
 	HasListNode   bool
+	RenamedMain   bool
 }
 
 func hasPackageDecl(src string) bool {
@@ -82,7 +93,7 @@ func instrumentUserCode(rawCode string) (*instrumentResult, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "solution.go", src, 0)
 	if err != nil {
-		return nil, err
+		return nil, userParseError(err, lineOffset)
 	}
 
 	// Track existing imports and top-level type declarations.
@@ -134,9 +145,17 @@ func instrumentUserCode(rawCode string) (*instrumentResult, error) {
 	}
 
 	// Instrument all top-level function declarations.
+	renamedMain := false
 	for _, decl := range file.Decls {
 		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
 			fnName := fd.Name.Name
+			if fd.Recv == nil && fnName == "main" {
+				// Rename user main so the interpreter's implicit "run main on
+				// Eval" never executes it; the session calls it exactly once.
+				fd.Name.Name = debugEntryFuncName
+				renamedMain = true
+				fnName = debugEntryFuncName
+			}
 			scope := collectFuncScope(fd.Recv, fd.Type)
 			fd.Body = inst.instrumentFuncBody(fd.Body, scope, fnName)
 		}
@@ -225,18 +244,106 @@ func instrumentUserCode(rawCode string) (*instrumentResult, error) {
 		return nil, fmt.Errorf("print instrumented AST: %w", err)
 	}
 
+	code := addLineDirectives(buf.String(), file, fset, lineOffset, userLineCount)
+
 	return &instrumentResult{
-		Code:          buf.String(),
+		Code:          code,
 		UserLineCount: userLineCount,
 		HasTreeNode:   hasTreeNode,
 		HasListNode:   hasListNode,
+		RenamedMain:   renamedMain,
 	}, nil
+}
+
+// addLineDirectives re-parses the printed instrumented code and splices
+// "//line <file>:<userline>" comments before every statement (and declaration)
+// whose original user position is known. The interpreter then reports compile
+// errors and panic positions in user coordinates.
+func addLineDirectives(code string, fileA *ast.File, fsetA *token.FileSet, lineOffset, userLineCount int) string {
+	fsetB := token.NewFileSet()
+	fileB, err := parser.ParseFile(fsetB, "inst.go", code, 0)
+	if err != nil {
+		return code // should not happen; fall back to untagged code
+	}
+
+	// The printed AST and the instrumented AST have identical structure (the
+	// printer only reformats), so a pre-order walk of both yields node pairs in
+	// lockstep.
+	var stmtsA []token.Position
+	ast.Inspect(fileA, func(n ast.Node) bool {
+		switch n.(type) {
+		case ast.Stmt, ast.Decl:
+			stmtsA = append(stmtsA, fsetA.Position(n.Pos()))
+		}
+		return true
+	})
+	var stmtsB []token.Position
+	ast.Inspect(fileB, func(n ast.Node) bool {
+		switch n.(type) {
+		case ast.Stmt, ast.Decl:
+			stmtsB = append(stmtsB, fsetB.Position(n.Pos()))
+		}
+		return true
+	})
+	if len(stmtsA) != len(stmtsB) || len(stmtsA) == 0 {
+		return code
+	}
+
+	lineUser := map[int]int{}
+	for i := range stmtsA {
+		pa := stmtsA[i]
+		if !pa.IsValid() {
+			continue
+		}
+		u := pa.Line - lineOffset
+		if u < 1 || u > userLineCount {
+			continue
+		}
+		out := stmtsB[i].Line
+		if out < 1 {
+			continue
+		}
+		if _, exists := lineUser[out]; !exists {
+			lineUser[out] = u
+		}
+	}
+	if len(lineUser) == 0 {
+		return code
+	}
+
+	lines := strings.Split(code, "\n")
+	var sb strings.Builder
+	// A directive at the very top pins the whole file (imports, aliases,
+	// declarations) to one interpreter source name; without it yaegi's gta
+	// treats symbols across //line regions as different packages and fails
+	// with "constant definition loop" or "incomplete type" panics.
+	sb.WriteString("//line ")
+	sb.WriteString(debugLineFile)
+	sb.WriteString(":1\n")
+	current := 1
+	for i, ln := range lines {
+		lineNo := i + 1
+		if u, ok := lineUser[lineNo]; ok && u != current {
+			sb.WriteString("//line ")
+			sb.WriteString(debugLineFile)
+			sb.WriteByte(':')
+			sb.WriteString(strconv.Itoa(u))
+			sb.WriteByte('\n')
+			current = u
+		}
+		sb.WriteString(ln)
+		if i < len(lines)-1 {
+			sb.WriteByte('\n')
+		}
+	}
+	return sb.String()
 }
 
 type astInstrumentor struct {
 	fset          *token.FileSet
 	lineOffset    int
 	userLineCount int
+	tmpCount      int
 }
 
 func (a *astInstrumentor) userLine(pos token.Pos) int {
@@ -318,6 +425,19 @@ func extractDefinedNames(st ast.Stmt) []string {
 	return nil
 }
 
+// makeYieldStmt returns `lcdebug_rt.Yield()` — the per-loop-iteration abort /
+// time-limit / event-loop-yield check that runs regardless of breakpoints.
+func makeYieldStmt() ast.Stmt {
+	return &ast.ExprStmt{
+		X: &ast.CallExpr{
+			Fun: &ast.SelectorExpr{
+				X:   ast.NewIdent("lcdebug_rt"),
+				Sel: ast.NewIdent("Yield"),
+			},
+		},
+	}
+}
+
 func makeStepStmt(line int, fnName string, scope []string) ast.Stmt {
 	// if lcdebug_rt.ShouldStop(line) {
 	//     lcdebug_rt.Pause(line, "fnName", map[string]any{"x": x, ...})
@@ -391,8 +511,8 @@ func (a *astInstrumentor) instrumentFuncBody(body *ast.BlockStmt, scope []string
 		},
 	}
 	inner := a.instrumentStmtList(body.List, scope, fnName)
-	out := make([]ast.Stmt, 0, len(inner)+2)
-	out = append(out, enterStmt, deferStmt)
+	out := make([]ast.Stmt, 0, len(inner)+3)
+	out = append(out, enterStmt, deferStmt, makeYieldStmt())
 	out = append(out, inner...)
 	return &ast.BlockStmt{List: out}
 }
@@ -411,6 +531,132 @@ func (a *astInstrumentor) instrumentFuncLitsInNode(node ast.Node, outerScope []s
 	})
 }
 
+// rewriteMultiAssign rewrites `a, b = e1, e2` (plain assignment with equal LHS/RHS
+// arity) into temporaries evaluated first, then a single tuple assignment. This
+// works around a yaegi bug where RHS elements of a multi-assignment interact with
+// LHS writes (e.g. `root.Left, root.Right = invertTree(root.Right), invertTree(root.Left)`
+// corrupts the tree) and preserves the Go evaluation order: all index/pointer
+// operands on the LHS and all RHS expressions are evaluated before any assignment.
+//
+// It returns nil when the statement does not need a rewrite. Define forms (`:=`)
+// are left untouched: fresh locals are assigned after full RHS evaluation and
+// behave correctly in the interpreter.
+func (a *astInstrumentor) rewriteMultiAssign(st ast.Stmt) []ast.Stmt {
+	s, ok := st.(*ast.AssignStmt)
+	if !ok || s.Tok != token.ASSIGN || len(s.Lhs) < 2 || len(s.Rhs) != len(s.Lhs) {
+		return nil
+	}
+	needs := false
+	for _, lhs := range s.Lhs {
+		if _, isIdent := lhs.(*ast.Ident); !isIdent {
+			needs = true
+			break
+		}
+	}
+	if !needs {
+		for _, rhs := range s.Rhs {
+			if exprHasCallOrIndex(rhs) {
+				needs = true
+				break
+			}
+		}
+	}
+	if !needs {
+		return nil
+	}
+
+	var out []ast.Stmt
+	newLhs := make([]ast.Expr, len(s.Lhs))
+	// Phase 1a: evaluate LHS index/pointer operands (left to right), so later
+	// assignments cannot affect them.
+	for i, lhs := range s.Lhs {
+		newLhs[i] = a.snapshotLhsOperand(lhs, &out)
+	}
+	// Phase 1b: evaluate all RHS expressions into temporaries (left to right).
+	newRhs := make([]ast.Expr, len(s.Rhs))
+	for i, rhs := range s.Rhs {
+		name := "__dbg_t" + strconv.Itoa(a.tmpCount)
+		a.tmpCount++
+		out = append(out, &ast.AssignStmt{
+			Lhs: []ast.Expr{ast.NewIdent(name)},
+			Tok: token.DEFINE,
+			Rhs: []ast.Expr{rhs},
+		})
+		newRhs[i] = ast.NewIdent(name)
+	}
+	// Phase 2: carry out the assignments left to right.
+	out = append(out, &ast.AssignStmt{
+		Lhs: newLhs,
+		Tok: token.ASSIGN,
+		Rhs: newRhs,
+	})
+	return out
+}
+
+// snapshotLhsOperand hoists operand evaluation for index expressions and
+// non-trivial selector/pointer bases into a temporary, returning the LHS
+// expression rewritten to use it.
+func (a *astInstrumentor) snapshotLhsOperand(lhs ast.Expr, out *[]ast.Stmt) ast.Expr {
+	switch e := lhs.(type) {
+	case *ast.IndexExpr:
+		idx := a.snapshotLhsOperand(e.Index, out)
+		if idx == e.Index {
+			return e
+		}
+		return &ast.IndexExpr{X: e.X, Index: idx}
+	case *ast.SelectorExpr:
+		base := a.snapshotLhsOperand(e.X, out)
+		if base == e.X {
+			return e
+		}
+		return &ast.SelectorExpr{X: base, Sel: e.Sel}
+	case *ast.ParenExpr:
+		inner := a.snapshotLhsOperand(e.X, out)
+		if inner == e.X {
+			return e
+		}
+		return &ast.ParenExpr{X: inner}
+	case *ast.StarExpr:
+		base := a.snapshotLhsOperand(e.X, out)
+		if base == e.X {
+			return e
+		}
+		return &ast.StarExpr{X: base}
+	}
+	if exprHasCallOrIndex(lhs) {
+		// Operand expression with side effects (e.g. arr[next()] = v): hoist it.
+		name := "__dbg_i" + strconv.Itoa(a.tmpCount)
+		a.tmpCount++
+		*out = append(*out, &ast.AssignStmt{
+			Lhs: []ast.Expr{ast.NewIdent(name)},
+			Tok: token.DEFINE,
+			Rhs: []ast.Expr{lhs},
+		})
+		return ast.NewIdent(name)
+	}
+	return lhs
+}
+
+// exprHasCallOrIndex reports whether e contains a call or index expression
+// outside of function literals (whose bodies do not run during evaluation).
+func exprHasCallOrIndex(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr, *ast.IndexExpr, *ast.IndexListExpr:
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 func (a *astInstrumentor) instrumentStmtList(stmts []ast.Stmt, scope []string, fnName string) []ast.Stmt {
 	curScope := scope
 	out := make([]ast.Stmt, 0, len(stmts)*2)
@@ -426,12 +672,16 @@ func (a *astInstrumentor) instrumentStmtList(stmts []ast.Stmt, scope []string, f
 				a.instrumentFuncLitsInNode(s.Init, curScope, fnName)
 			}
 			a.instrumentFuncLitsInNode(s.Cond, loopScope, fnName)
-			a.instrumentFuncLitsInNode(s.Post, loopScope, fnName)
+			if s.Post != nil {
+				a.instrumentFuncLitsInNode(s.Post, loopScope, fnName)
+			}
 			bodyStmts := a.instrumentStmtList(s.Body.List, loopScope, fnName)
 			if line > 0 {
 				bodyStmts = append([]ast.Stmt{makeStepStmt(line, fnName, loopScope)}, bodyStmts...)
 			}
-			s.Body = &ast.BlockStmt{List: bodyStmts}
+			// Abort/yield check at the top of every iteration, even without
+			// breakpoints, so quit and the time limit always make progress.
+			s.Body = &ast.BlockStmt{List: append([]ast.Stmt{makeYieldStmt()}, bodyStmts...)}
 			out = append(out, s)
 
 		case *ast.RangeStmt:
@@ -451,7 +701,7 @@ func (a *astInstrumentor) instrumentStmtList(stmts []ast.Stmt, scope []string, f
 			if line > 0 {
 				bodyStmts = append([]ast.Stmt{makeStepStmt(line, fnName, loopScope)}, bodyStmts...)
 			}
-			s.Body = &ast.BlockStmt{List: bodyStmts}
+			s.Body = &ast.BlockStmt{List: append([]ast.Stmt{makeYieldStmt()}, bodyStmts...)}
 			out = append(out, s)
 
 		case *ast.IfStmt:
@@ -526,8 +776,15 @@ func (a *astInstrumentor) instrumentStmtList(stmts []ast.Stmt, scope []string, f
 			if line > 0 {
 				out = append(out, makeStepStmt(line, fnName, curScope))
 			}
-			a.instrumentFuncLitsInNode(st, curScope, fnName)
-			out = append(out, st)
+			if group := a.rewriteMultiAssign(st); group != nil {
+				for _, ns := range group {
+					a.instrumentFuncLitsInNode(ns, curScope, fnName)
+					out = append(out, ns)
+				}
+			} else {
+				a.instrumentFuncLitsInNode(st, curScope, fnName)
+				out = append(out, st)
+			}
 			curScope = addVars(curScope, extractDefinedNames(st)...)
 		}
 	}

@@ -5,11 +5,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
+	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // TreeNode matches LeetCode's Go binary tree definition.
@@ -44,6 +50,10 @@ type protoCmd struct {
 	TestCase    string          `json:"testCase,omitempty"`
 	Breakpoints []int           `json:"breakpoints,omitempty"`
 	Expr        string          `json:"expr,omitempty"`
+	ReqID       any             `json:"reqId,omitempty"`
+	Ref         int             `json:"ref,omitempty"`
+	Start       int             `json:"start,omitempty"`
+	Count       int             `json:"count,omitempty"`
 }
 
 type metaParam struct {
@@ -81,6 +91,18 @@ type DebugRuntime struct {
 	stdout      bytes.Buffer
 	userLines   int
 	inSession   bool
+
+	// Fast, lock-free abort flag checked by every instrumentation hook.
+	abortFlag atomic.Bool
+	// superseded marks a run cut short by a new "start" (its exited event
+	// carries "Stopped by user"; the extension drops it by generation).
+	superseded atomic.Bool
+	// hookCount counts hook invocations for the step budget / time limit.
+	hookCount atomic.Int64
+	// deadlineNs is the wall-clock deadline (unix nanos) for the current run.
+	deadlineNs atomic.Int64
+	// lastYieldNs tracks the last event-loop yield (wasm only).
+	lastYieldNs atomic.Int64
 }
 
 var activeRT *DebugRuntime
@@ -109,12 +131,58 @@ func (rt *DebugRuntime) resetSession(breakpoints []int, userLines int) {
 	rt.stdout.Reset()
 	rt.userLines = userLines
 	rt.inSession = true
+	// Time limit for a single run: generous default, overridable via env.
+	limitMs := int64(debugTimeLimitMs())
+	rt.abortFlag.Store(false)
+	rt.superseded.Store(false)
+	rt.hookCount.Store(0)
+	rt.deadlineNs.Store(time.Now().Add(time.Duration(limitMs) * time.Millisecond).UnixNano())
+	rt.lastYieldNs.Store(0)
+}
+
+func debugTimeLimitMs() int {
+	if v := os.Getenv("LCDBG_TIME_LIMIT_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 60000 // 60s default
 }
 
 func (rt *DebugRuntime) writeStdout(s string) {
+	// The interpreter prints "N:M: panic: fn(...)" labels to its stderr stream
+	// before unwinding; real Go does not print these into program stdout, so
+	// drop them here (the panic itself is reported via the exited event).
+	if isPanicLabel(s) {
+		return
+	}
 	rt.mu.Lock()
 	rt.stdout.WriteString(s)
 	rt.mu.Unlock()
+}
+
+// isPanicLabel matches yaegi's per-frame panic lines: optional "path:" prefix,
+// "N:M: panic: fn(...)", optionally followed by a newline.
+func isPanicLabel(s string) bool {
+	t := strings.TrimSuffix(strings.TrimSpace(s), "\n")
+	if !strings.Contains(t, ": panic: ") {
+		return false
+	}
+	idx := strings.Index(t, ": panic: ")
+	head := t[:idx]
+	// head ends in a numeric position segment, optionally preceded by a
+	// filename: "2:16", "/solution.go:2", "src/proj/solution.go:2:14".
+	lastColon := strings.LastIndexByte(head, ':')
+	if lastColon < 0 {
+		return false
+	}
+	for _, c := range head[lastColon+1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	tail := t[idx+len(": panic: "):]
+	return strings.HasSuffix(tail, "(...)")
 }
 
 func (rt *DebugRuntime) getStdout() string {
@@ -130,6 +198,7 @@ func rtEnter(fnName string) int {
 	if rt == nil {
 		return 0
 	}
+	rt.checkAbort()
 	rt.mu.Lock()
 	rt.depth++
 	d := rt.depth
@@ -149,11 +218,66 @@ func rtExit(_ int) {
 	rt.mu.Unlock()
 }
 
+// rtYield implements the periodic event-loop yield + abort + time-limit checks.
+// It is invoked from loop heads every few iterations, independent of breakpoints.
+// In wasm the time.Sleep parks the (single-threaded) Go runtime so pending JS
+// callbacks — including "quit"/"start" commands — get delivered.
+func rtYield() {
+	rt := activeRT
+	if rt == nil {
+		return
+	}
+	if rt.abortFlag.Load() {
+		panic(abortSignal{})
+	}
+	n := rt.hookCount.Add(1)
+	if n%yieldInterval == 0 {
+		now := time.Now().UnixNano()
+		last := rt.lastYieldNs.Load()
+		if last == 0 || now-last > yieldMinIntervalNs {
+			if rt.lastYieldNs.CompareAndSwap(last, now) {
+				// Positive duration is required: Sleep(0) does not reach the
+				// wasm timer, so JS callbacks would never interleave.
+				time.Sleep(50 * time.Microsecond)
+			}
+		}
+	}
+	rt.checkTimeLimit()
+}
+
+// checkAbort panics with abortSignal if the session was aborted (quit/start).
+func (rt *DebugRuntime) checkAbort() {
+	if rt.abortFlag.Load() {
+		panic(abortSignal{})
+	}
+}
+
+// checkTimeLimit enforces the per-run time limit.
+func (rt *DebugRuntime) checkTimeLimit() {
+	dl := rt.deadlineNs.Load()
+	if dl > 0 && time.Now().UnixNano() > dl {
+		panic(timeLimitExceeded{})
+	}
+}
+
+type timeLimitExceeded struct{}
+
+func (timeLimitExceeded) Error() string { return "Time limit exceeded" }
+
+const (
+	yieldInterval      = 1000                         // hook calls between yield checks
+	yieldMinIntervalNs = 20 * int64(time.Millisecond) // min wall time between yields
+)
+
 func rtShouldStop(line int) bool {
 	rt := activeRT
 	if rt == nil {
 		return false
 	}
+	if rt.abortFlag.Load() {
+		return true
+	}
+	rt.checkTimeLimit()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if rt.aborted {
@@ -179,6 +303,9 @@ func rtPause(line int, fnName string, locals map[string]any) {
 	if rt == nil {
 		return
 	}
+	if rt.abortFlag.Load() {
+		panic(abortSignal{})
+	}
 	rt.mu.Lock()
 	if rt.aborted {
 		rt.mu.Unlock()
@@ -188,12 +315,18 @@ func rtPause(line int, fnName string, locals map[string]any) {
 	stdoutSnap := rt.stdout.String()
 	rt.mu.Unlock()
 
+	refTable := []any{nil}
+	allocRef := func(v any) int {
+		refTable = append(refTable, v)
+		return len(refTable) - 1
+	}
+
 	summarized := make(map[string]any, len(locals))
 	for k, v := range locals {
 		if strings.HasPrefix(k, "__dbg") || k == "_" {
 			continue
 		}
-		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{})
+		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{}, allocRef, 0)
 	}
 
 	rt.emitFn(map[string]any{
@@ -248,13 +381,42 @@ func rtPause(line int, fnName string, locals map[string]any) {
 			} else {
 				rt.emitFn(map[string]any{
 					"event":  "evalResult",
-					"result": summarizeValue(val, 0, 3, 32, map[uintptr]bool{}),
+					"result": summarizeValue(val, 0, 3, 32, map[uintptr]bool{}, allocRef, 0),
+				})
+			}
+		case "expand":
+			if cmd.Ref <= 0 || cmd.Ref >= len(refTable) {
+				rt.emitFn(map[string]any{
+					"event": "expandResult",
+					"reqId": cmd.ReqID,
+					"ref":   cmd.Ref,
+					"value": nil,
+					"error": "Invalid or expired ref.",
+				})
+			} else {
+				start := cmd.Start
+				if start < 0 {
+					start = 0
+				}
+				count := cmd.Count
+				if count <= 0 {
+					count = 32
+				}
+				if count > 128 {
+					count = 128
+				}
+				rt.emitFn(map[string]any{
+					"event": "expandResult",
+					"reqId": cmd.ReqID,
+					"ref":   cmd.Ref,
+					"value": summarizeValue(refTable[cmd.Ref], 0, 2, count, map[uintptr]bool{}, allocRef, start),
 				})
 			}
 		case "quit":
 			rt.mu.Lock()
 			rt.aborted = true
 			rt.mu.Unlock()
+			rt.abortFlag.Store(true)
 			panic(abortSignal{})
 		case "start":
 			c := cmd
@@ -262,6 +424,8 @@ func rtPause(line int, fnName string, locals map[string]any) {
 			rt.pending = &c
 			rt.aborted = true
 			rt.mu.Unlock()
+			rt.superseded.Store(true)
+			rt.abortFlag.Store(true)
 			panic(abortSignal{})
 		default:
 			rt.emitFn(map[string]any{
@@ -277,6 +441,23 @@ func rtPause(line int, fnName string, locals map[string]any) {
 // ============================================================================
 // Value Summarization (matches dbg_daemon.py protocol exactly)
 // ============================================================================
+
+func dIntVal(n int) map[string]any {
+	return map[string]any{"k": "int", "v": strconv.Itoa(n)}
+}
+
+func dFloatVal(f float64) map[string]any {
+	if math.IsNaN(f) {
+		return map[string]any{"k": "float", "v": "NaN"}
+	}
+	if math.IsInf(f, 1) {
+		return map[string]any{"k": "float", "v": "Inf"}
+	}
+	if math.IsInf(f, -1) {
+		return map[string]any{"k": "float", "v": "-Inf"}
+	}
+	return map[string]any{"k": "float", "v": f}
+}
 
 func serializeTreeSummary(root *TreeNode, maxNodes int) []any {
 	if root == nil {
@@ -322,170 +503,253 @@ func serializeListSummary(head *ListNode, maxNodes int) []any {
 		out = append(out, cur.Val)
 		cur = cur.Next
 	}
-	if cur != nil && len(out) >= maxNodes {
-		out = append(out, "...")
+	return out
+}
+
+func serializeTreeDVal(root *TreeNode, maxNodes int) []any {
+	if root == nil {
+		return []any{}
+	}
+	out := make([]any, 0, 16)
+	q := []*TreeNode{root}
+	seen := map[*TreeNode]bool{}
+	head := 0
+	count := 0
+	for head < len(q) && count < maxNodes {
+		cur := q[head]
+		head++
+		if cur == nil {
+			out = append(out, nil)
+		} else {
+			if seen[cur] {
+				out = append(out, map[string]any{"k": "raw", "text": "<cycle>"})
+				continue
+			}
+			seen[cur] = true
+			out = append(out, dIntVal(cur.Val))
+			count++
+			q = append(q, cur.Left, cur.Right)
+		}
+	}
+	for len(out) > 0 && out[len(out)-1] == nil {
+		out = out[:len(out)-1]
 	}
 	return out
 }
 
-func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]bool) any {
+func serializeListDVal(head *ListNode, maxNodes int) ([]any, int) {
+	out := make([]any, 0, 16)
+	seen := map[*ListNode]int{}
+	cur := head
+	cycleTo := -1
+	for cur != nil && len(out) < maxNodes {
+		if idx, ok := seen[cur]; ok {
+			cycleTo = idx
+			break
+		}
+		seen[cur] = len(out)
+		out = append(out, dIntVal(cur.Val))
+		cur = cur.Next
+	}
+	return out, cycleTo
+}
+
+func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]bool, allocRef func(any) int, start int) any {
 	if val == nil {
-		return nil
+		return map[string]any{"k": "null", "t": "nil"}
 	}
 
 	// Fast path for TreeNode / ListNode pointers.
 	if tn, ok := val.(*TreeNode); ok {
 		if tn == nil {
-			return nil
+			return map[string]any{"k": "null", "t": "*TreeNode"}
 		}
 		return map[string]any{
-			"$type": "TreeNode",
-			"val":   tn.Val,
-			"tree":  serializeTreeSummary(tn, 64),
+			"k":     "tree",
+			"val":   dIntVal(tn.Val),
+			"nodes": serializeTreeDVal(tn, 64),
 		}
 	}
 	if ln, ok := val.(*ListNode); ok {
 		if ln == nil {
-			return nil
+			return map[string]any{"k": "null", "t": "*ListNode"}
 		}
-		return map[string]any{
-			"$type": "ListNode",
-			"val":   ln.Val,
-			"list":  serializeListSummary(ln, 64),
+		nodes, cycleTo := serializeListDVal(ln, 64)
+		res := map[string]any{
+			"k":     "list",
+			"val":   dIntVal(ln.Val),
+			"nodes": nodes,
 		}
+		if cycleTo >= 0 {
+			res["cycleTo"] = cycleTo
+		}
+		return res
 	}
 
 	switch v := val.(type) {
 	case bool:
-		return v
+		return map[string]any{"k": "bool", "v": v}
 	case int:
-		return v
+		return map[string]any{"k": "int", "v": strconv.Itoa(v)}
 	case int8:
-		return int(v)
+		return map[string]any{"k": "int", "v": strconv.FormatInt(int64(v), 10), "t": "int8"}
 	case int16:
-		return int(v)
+		return map[string]any{"k": "int", "v": strconv.FormatInt(int64(v), 10), "t": "int16"}
 	case int32:
-		return int(v)
+		return map[string]any{"k": "int", "v": strconv.FormatInt(int64(v), 10), "t": "int32"}
 	case int64:
-		return v
+		return map[string]any{"k": "int", "v": strconv.FormatInt(v, 10), "t": "int64"}
 	case uint:
-		return v
+		return map[string]any{"k": "int", "v": strconv.FormatUint(uint64(v), 10), "t": "uint"}
 	case uint8:
-		return int(v)
+		return map[string]any{"k": "int", "v": strconv.FormatUint(uint64(v), 10), "t": "byte"}
 	case uint16:
-		return int(v)
+		return map[string]any{"k": "int", "v": strconv.FormatUint(uint64(v), 10), "t": "uint16"}
 	case uint32:
-		return v
+		return map[string]any{"k": "int", "v": strconv.FormatUint(uint64(v), 10), "t": "uint32"}
 	case uint64:
-		return v
+		return map[string]any{"k": "int", "v": strconv.FormatUint(v, 10), "t": "uint64"}
 	case float32:
-		return float64(v)
+		return dFloatVal(float64(v))
 	case float64:
-		return v
+		return dFloatVal(v)
 	case string:
 		if len(v) > 256 {
-			return v[:256] + "..."
+			return map[string]any{"k": "str", "v": v[:256], "len": len(v), "trunc": true}
 		}
-		return v
+		return map[string]any{"k": "str", "v": v}
+	case []byte:
+		if v == nil {
+			return map[string]any{"k": "null", "t": "[]byte"}
+		}
+		lim := len(v)
+		if lim > 32 {
+			lim = 32
+		}
+		return map[string]any{"k": "bytes", "v": hex.EncodeToString(v[:lim]), "len": len(v), "t": "[]byte"}
 	}
 
 	rv := reflect.ValueOf(val)
 	if !rv.IsValid() {
-		return nil
+		return map[string]any{"k": "null", "t": "nil"}
 	}
 
-	if depth >= maxDepth {
-		s := fmt.Sprintf("%v", val)
-		if len(s) > 120 {
-			return s[:120] + "..."
+	attachRef := func(m map[string]any, trunc bool) map[string]any {
+		if trunc && allocRef != nil {
+			m["ref"] = allocRef(val)
 		}
-		return s
+		return m
 	}
 
 	switch rv.Kind() {
 	case reflect.Pointer:
 		if rv.IsNil() {
-			return nil
+			return map[string]any{"k": "null", "t": rv.Type().String()}
 		}
 		ptr := rv.Pointer()
 		if seen[ptr] {
-			return "<cycle>"
+			return map[string]any{"k": "raw", "text": "<cycle>"}
+		}
+		if depth >= maxDepth {
+			return attachRef(map[string]any{"k": "ptr", "t": rv.Type().String(), "addr": fmt.Sprintf("0x%x", ptr)}, true)
 		}
 		seen[ptr] = true
 		defer delete(seen, ptr)
-		return summarizeValue(rv.Elem().Interface(), depth+1, maxDepth, maxItems, seen)
+		return summarizeValue(rv.Elem().Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0)
 
 	case reflect.Slice, reflect.Array:
+		tName := rv.Type().String()
 		if rv.Kind() == reflect.Slice {
 			if rv.IsNil() {
-				return nil
+				return map[string]any{"k": "null", "t": tName}
 			}
 			ptr := rv.Pointer()
 			if ptr != 0 && rv.Len() > 0 {
 				if seen[ptr] {
-					return "<cycle>"
+					return map[string]any{"k": "raw", "text": "<cycle>"}
 				}
 				seen[ptr] = true
 				defer delete(seen, ptr)
 			}
 		}
 		n := rv.Len()
-		limit := n
-		if limit > maxItems {
-			limit = maxItems
+		if depth >= maxDepth {
+			return attachRef(map[string]any{"k": "seq", "t": tName, "len": n, "items": []any{}}, n > 0)
 		}
-		items := make([]any, 0, limit+1)
-		for i := 0; i < limit; i++ {
-			items = append(items, summarizeValue(rv.Index(i).Interface(), depth+1, maxDepth, maxItems, seen))
+		if start > n {
+			start = n
 		}
-		if n > maxItems {
-			items = append(items, fmt.Sprintf("... (%d more)", n-maxItems))
+		end := start + maxItems
+		if end > n {
+			end = n
 		}
-		return items
+		items := make([]any, 0, end-start)
+		for i := start; i < end; i++ {
+			items = append(items, summarizeValue(rv.Index(i).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0))
+		}
+		return attachRef(map[string]any{"k": "seq", "t": tName, "len": n, "items": items}, end < n)
 
 	case reflect.Map:
+		tName := rv.Type().String()
 		if rv.IsNil() {
-			return nil
+			return map[string]any{"k": "null", "t": tName}
 		}
 		ptr := rv.Pointer()
 		if seen[ptr] {
-			return "<cycle>"
+			return map[string]any{"k": "raw", "text": "<cycle>"}
+		}
+		n := rv.Len()
+		if depth >= maxDepth {
+			return attachRef(map[string]any{"k": "map", "t": tName, "len": n, "entries": []any{}}, n > 0)
 		}
 		seen[ptr] = true
 		defer delete(seen, ptr)
-		out := make(map[string]any)
 		keys := rv.MapKeys()
-		for i, k := range keys {
-			if i >= maxItems {
-				out["..."] = fmt.Sprintf("(%d more)", len(keys)-maxItems)
-				break
-			}
-			ks := fmt.Sprintf("%v", k.Interface())
-			out[ks] = summarizeValue(rv.MapIndex(k).Interface(), depth+1, maxDepth, maxItems, seen)
+		if start > len(keys) {
+			start = len(keys)
 		}
-		return out
+		end := start + maxItems
+		if end > len(keys) {
+			end = len(keys)
+		}
+		entries := make([]any, 0, end-start)
+		for i := start; i < end; i++ {
+			k := keys[i]
+			entries = append(entries, []any{
+				summarizeValue(k.Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0),
+				summarizeValue(rv.MapIndex(k).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0),
+			})
+		}
+		return attachRef(map[string]any{"k": "map", "t": tName, "len": n, "entries": entries}, end < len(keys))
 
 	case reflect.Struct:
 		rt := rv.Type()
-		out := make(map[string]any, rv.NumField())
+		tName := rt.Name()
+		if tName == "" {
+			tName = rt.String()
+		}
+		if depth >= maxDepth {
+			return attachRef(map[string]any{"k": "struct", "t": tName, "fields": []any{}}, rv.NumField() > 0)
+		}
+		fields := make([]any, 0, rv.NumField())
 		for i := 0; i < rv.NumField(); i++ {
 			f := rt.Field(i)
 			if !f.IsExported() {
 				continue
 			}
-			out[f.Name] = summarizeValue(rv.Field(i).Interface(), depth+1, maxDepth, maxItems, seen)
+			fields = append(fields, []any{f.Name, summarizeValue(rv.Field(i).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0)})
 		}
-		return out
+		return map[string]any{"k": "struct", "t": tName, "fields": fields}
 
 	case reflect.Func:
-		return "<func>"
+		return map[string]any{"k": "fn", "name": rv.Type().String()}
 	}
 
 	s := fmt.Sprintf("%v", val)
 	if len(s) > 160 {
-		return s[:160] + "..."
+		s = s[:160] + "..."
 	}
-	return s
+	return map[string]any{"k": "raw", "t": rv.Type().String(), "text": s}
 }
 
 // ============================================================================

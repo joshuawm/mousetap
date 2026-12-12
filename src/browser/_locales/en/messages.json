@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "Mousetap"
+  },
+  "extDescription": {
+    "message": "In-page local step-by-step debugger for LeetCode (Monaco breakpoints, variables, and data structure visualization)."
+  },
+  "actionTitle": {
+    "message": "Open Mousetap"
+  }
+}

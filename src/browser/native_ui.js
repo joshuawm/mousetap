@@ -1,0 +1,1928 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 unkernel contributors
+// Native in-page LeetCode Debugger UI (VS Code-style UX):
+//   - Top toolbar native Debug button (next to Run/Submit)
+//   - Floating draggable VS Code Debug Control Bar at top-center of Code Editor
+//     (Continue / Step Over / Step Into / Step Out / Restart / Stop)
+//   - Bottom "调试 / Debug" tab & Shadow DOM panel with:
+//       * VARIABLES (auto-cleared on Stop/Exit/Error, TreeNode SVG & ListNode viz)
+//       * WATCH (pinned expressions auto-evaluated on every pause)
+//       * DEBUG CONSOLE (return/error banner, stdout, and one-off > eval prompt)
+
+(() => {
+  if (window.__LC_DEBUG_NATIVE_UI__) return;
+  window.__LC_DEBUG_NATIVE_UI__ = true;
+
+  const isZh = window.location.hostname.endsWith(".cn") || (document.documentElement.lang || "").startsWith("zh");
+  const L = {
+    debugBtn: "Debug",
+    tabTitle: isZh ? "调试" : "Debug",
+    varsIdle: isZh ? "未在调试，断点暂停后在此显示变量" : "Not debugging. Variables appear here when paused.",
+    varsRunning: isZh ? "运行中，等待断点暂停..." : "Running, waiting for breakpoint...",
+    noLocalsInFrame: isZh ? "当前栈帧暂无局部变量" : "No local variables in current frame.",
+    idleHint: isZh
+      ? "点击行号左侧打断点，按顶部 Debug 开始调试"
+      : "Click the gutter to set breakpoints, then press Debug.",
+    running: isZh ? "正在启动调试..." : "Starting debug session...",
+    stopped: isZh ? "已停止" : "Stopped.",
+    watchEmpty: isZh ? "点击 + 添加 Watch 表达式" : "Click + to add watch expressions",
+    watchPlaceholder: isZh ? "输入表达式按 Enter 添加..." : "Expression to watch (Enter)...",
+    evalPlaceholder: isZh ? "输入表达式求值 (Enter)..." : "Evaluate expression (Enter)...",
+    evalNeedPause: isZh ? "请先暂停后再求值。" : "Pause at a breakpoint or step before evaluating.",
+    varsTitle: isZh ? "变量" : "Variables",
+    watchTitle: isZh ? "监视" : "Watch",
+    watchAdd: isZh ? "添加监视表达式" : "Add watch expression",
+    consoleTitle: isZh ? "输出" : "Output",
+    consoleEmpty: isZh ? "返回值、标准输出和求值结果会显示在这里" : "Return value, stdout and eval results appear here.",
+    stateIdle: isZh ? "就绪" : "Ready",
+    stateStarting: isZh ? "初始化中" : "Initializing",
+    stateRunning: isZh ? "运行中" : "Running",
+    statePaused: isZh ? "已暂停" : "Paused",
+    stateDone: isZh ? "已完成" : "Finished",
+    stateError: isZh ? "出错" : "Error",
+    returnLabel: isZh ? "返回值" : "Return",
+    errorLabel: isZh ? "错误" : "Error",
+    notAvail: "<not available>",
+    bpsTitle: isZh ? "断点" : "Breakpoints",
+    bpsEmpty: isZh ? "点击行号左侧添加断点" : "Click the gutter to add breakpoints.",
+    bpLine: (n) => (isZh ? `第 ${n} 行` : `Line ${n}`),
+    bpRemove: isZh ? "移除断点" : "Remove breakpoint",
+    bpClearAll: isZh ? "移除全部断点" : "Remove all breakpoints",
+    btnContinue: isZh ? "继续 (F8)" : "Continue (F8)",
+    btnStepOver: isZh ? "单步跳过 (F10)" : "Step Over (F10)",
+    btnStepInto: isZh ? "单步进入 (F11)" : "Step Into (F11)",
+    btnStepOut: isZh ? "单步跳出 (Shift+F11)" : "Step Out (Shift+F11)",
+    btnRestart: isZh ? "重新调试" : "Restart",
+    btnStart: isZh ? "开始调试" : "Start debugging",
+    btnStop: isZh ? "停止" : "Stop",
+  };
+
+  // Step-control icons shared by the floating VS Code-style bar and the
+  // IDEA-style toolbar in the Debug panel header.
+  const ICONS = {
+    continue: `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <rect x="2.5" y="3" width="2" height="10" rx="0.5"/>
+        <path d="M6.2 3.2a.6.6 0 0 1 .93-.5l6.1 4.8a.6.6 0 0 1 0 .94l-6.1 4.8a.6.6 0 0 1-.93-.5V3.2z"/>
+      </svg>`,
+    stepOver: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.5 9.5a5.5 5.5 0 0 1 10.2-2.2"/>
+        <polyline points="13.5 3.8 13 7.6 9.3 7"/>
+        <circle cx="8" cy="12.2" r="1.5" fill="currentColor" stroke="none"/>
+      </svg>`,
+    stepInto: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="8" y1="2.2" x2="8" y2="9.5"/>
+        <polyline points="4.8 6.8 8 10 11.2 6.8"/>
+        <circle cx="8" cy="13" r="1.5" fill="currentColor" stroke="none"/>
+      </svg>`,
+    stepOut: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="8" y1="9.8" x2="8" y2="2.5"/>
+        <polyline points="4.8 5.2 8 2 11.2 5.2"/>
+        <circle cx="8" cy="13" r="1.5" fill="currentColor" stroke="none"/>
+      </svg>`,
+    restart: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M13 8a5 5 0 1 1-1.4-3.5"/>
+        <polyline points="13 2.5 13 6 9.5 6"/>
+      </svg>`,
+    stop: `<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/>
+      </svg>`,
+  };
+
+  function stepButtonsHtml(prefix) {
+    return `
+      <button id="${prefix}-continue" class="vbtn blue" type="button" title="${L.btnContinue}" aria-label="${L.btnContinue}">${ICONS.continue}</button>
+      <button id="${prefix}-over" class="vbtn blue" type="button" title="${L.btnStepOver}" aria-label="${L.btnStepOver}">${ICONS.stepOver}</button>
+      <button id="${prefix}-into" class="vbtn blue" type="button" title="${L.btnStepInto}" aria-label="${L.btnStepInto}">${ICONS.stepInto}</button>
+      <button id="${prefix}-out" class="vbtn blue" type="button" title="${L.btnStepOut}" aria-label="${L.btnStepOut}">${ICONS.stepOut}</button>
+      <span class="sep"></span>
+      <button id="${prefix}-restart" class="vbtn green" type="button" title="${L.btnRestart}" aria-label="${L.btnRestart}">${ICONS.restart}</button>
+      <button id="${prefix}-stop" class="vbtn red" type="button" title="${L.btnStop}" aria-label="${L.btnStop}">${ICONS.stop}</button>
+    `;
+  }
+
+  function queryStepButtons(root, prefix) {
+    const $ = (id) => root.getElementById(`${prefix}-${id}`);
+    return {
+      btnContinue: $("continue"),
+      btnStepOver: $("over"),
+      btnStepInto: $("into"),
+      btnStepOut: $("out"),
+      btnRestart: $("restart"),
+      btnStop: $("stop"),
+    };
+  }
+
+  // .vbtn / .sep rules embedded in both shadow roots (each defines
+  // --hover, --sep, --blue, --green, --red).
+  const STEP_BUTTON_CSS = `
+        .vbtn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 30px;
+          height: 28px;
+          border: none;
+          border-radius: 5px;
+          background: transparent;
+          cursor: pointer;
+          padding: 0;
+          flex-shrink: 0;
+          transition: background 0.1s;
+        }
+        .vbtn:hover:not(:disabled) { background: var(--hover); }
+        .vbtn:disabled { opacity: 0.3; cursor: default; }
+        .vbtn:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+        .vbtn.blue { color: var(--blue); }
+        .vbtn.green { color: var(--green); }
+        .vbtn.red { color: var(--red); }
+        .sep {
+          width: 1px;
+          height: 16px;
+          background: var(--sep);
+          margin: 0 3px;
+          flex-shrink: 0;
+        }
+  `;
+
+  // Compiler-generated range-for temporaries (clang: __range1/__begin1/__end1,
+  // GCC: __for_range/__for_begin/__for_end); hidden from C/C++ Variables.
+  const CPP_ARTIFICIAL_LOCAL_RE = /^__(?:for_)?(?:range|begin|end)\d*$/;
+
+  // ==========================================================================
+  // State
+  // ==========================================================================
+
+  const state = {
+    slug: "",
+    metaData: null,
+    language: "javascript",
+    breakpoints: [],
+    // line -> source text, sent by page_bridge with each breakpoint change
+    bpSnippets: {},
+    activeLine: null,
+    activeFunction: "",
+    sessionState: "idle", // "idle" | "running" | "paused"
+    runtimeLabel: "",
+    statusClass: "ready",
+    statusText: L.idleHint,
+    stdout: "",
+    runId: null,
+    pauseId: 0,
+    requestId: 0,
+    // false until the program first pauses or exits: status events before
+    // that are runtime boot/compile steps, shown as "Initializing".
+    booted: false,
+    starting: false,
+    panelOpen: false,
+    usingFallbackDrawer: false,
+    // Watch list: [{ id, expr, value, error, hasValue }]
+    watches: [],
+    nextWatchId: 1,
+    // Sequential eval queue: [{ kind: 'watch'|'console', id?, expr }]
+    evalQueue: [],
+    activeEval: null,
+    prevLocals: null,
+  };
+
+  let port = null;
+  let topBtnEl = null;
+  let tabBtnEl = null;
+  let panelHostEl = null;
+  let floatingBarEl = null;
+  let floatDom = null;
+  let dom = null;
+  let observedTabbar = null;
+  let floatCustomPos = null; // { left, top } once user drags the floating bar
+
+  // ==========================================================================
+  // Visualizers (delegated to shared LcValueView in value_view.js)
+  // ==========================================================================
+
+  const VV = globalThis.LcValueView;
+  let nextExpandReqId = 1;
+  const pendingExpands = new Map();
+
+  function clearPendingExpands(reason = "Session advanced") {
+    for (const { reject } of pendingExpands.values()) reject(new Error(reason));
+    pendingExpands.clear();
+  }
+
+  function requestExpand(ref, start = 0, count = 32) {
+    if (!globalThis.LC_LANGUAGES[state.language]?.capabilities.expand) {
+      return Promise.reject(new Error("Expansion is unavailable for this runtime."));
+    }
+    if (state.sessionState !== "paused") {
+      return Promise.reject(new Error("Not paused"));
+    }
+    const reqId = nextExpandReqId++;
+    return new Promise((resolve, reject) => {
+      pendingExpands.set(reqId, { resolve, reject });
+      sendPortCmd("expand", { reqId, ref, start, count });
+    });
+  }
+
+  const renderTreeSvg = (arr) => VV.renderTreeSvg(arr);
+  const renderListDiagram = (arr, cycleTo) => VV.renderListDiagram(arr, cycleTo);
+  const renderValueElement = (val, opts) => VV.renderValue(val, { onExpand: requestExpand, ...opts });
+
+  // ==========================================================================
+  // Background Port Communication
+  // ==========================================================================
+
+  function ensurePort() {
+    if (port) return port;
+    port = chrome.runtime.connect({ name: "lc-debug-native" });
+    port.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (!state.runId || msg.runId !== state.runId) return;
+      if (msg.type === "EVENT") {
+        if (msg.event.event === "stopped") state.pauseId = msg.pauseId;
+        if (["evalResult", "expandResult"].includes(msg.event.event) && msg.pauseId !== state.pauseId) return;
+        handleAdapterEvent(msg.event);
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      port = null;
+      if (state.sessionState !== "idle") {
+        clearSessionRuntimeUI();
+      }
+    });
+    return port;
+  }
+
+  function sendPortCmd(cmd, payload = {}) {
+    const p = ensurePort();
+    p.postMessage({ cmd, payload, runId: state.runId, pauseId: state.pauseId, requestId: ++state.requestId });
+  }
+
+  // ==========================================================================
+  // Eval Queue (coordinates Watch auto-eval & Console eval without collisions)
+  // ==========================================================================
+
+  function resetEvalQueue() {
+    state.evalQueue = [];
+    state.activeEval = null;
+  }
+
+  function enqueueEval(item) {
+    state.evalQueue.push(item);
+    pumpEvalQueue();
+  }
+
+  function pumpEvalQueue() {
+    if (state.activeEval || state.evalQueue.length === 0) return;
+    if (state.sessionState !== "paused") {
+      state.evalQueue = [];
+      return;
+    }
+    state.activeEval = state.evalQueue.shift();
+    sendPortCmd("eval", { expr: state.activeEval.expr });
+  }
+
+  function evaluateAllWatches() {
+    if (state.sessionState !== "paused" || state.watches.length === 0) return;
+    for (const w of state.watches) {
+      enqueueEval({ kind: "watch", id: w.id, expr: w.expr });
+    }
+  }
+
+  function clearWatchValues() {
+    for (const w of state.watches) {
+      w.hasValue = false;
+      w.value = undefined;
+      w.error = null;
+    }
+    renderWatches();
+  }
+
+  // ==========================================================================
+  // Monaco Bridge Sync
+  // ==========================================================================
+
+  function initMonacoBridge() {
+    window.__LC_DEBUG_CONTENT__?.ensurePageBridge?.();
+    window.postMessage({ type: "LC_DEBUG_INIT_MONACO" }, "*");
+  }
+
+  function setMonacoActiveLine(line) {
+    state.activeLine = line;
+    window.postMessage({ type: "LC_DEBUG_SET_ACTIVE_LINE", line }, "*");
+    renderBreakpoints();
+  }
+
+  function revealEditorLine(line) {
+    window.postMessage({ type: "LC_DEBUG_REVEAL_LINE", line }, "*");
+  }
+
+  function removeBreakpoint(line) {
+    window.postMessage({ type: "LC_DEBUG_TOGGLE_BREAKPOINT", line }, "*");
+  }
+
+  function clearAllBreakpoints() {
+    window.postMessage({ type: "LC_DEBUG_CLEAR_BREAKPOINTS" }, "*");
+  }
+
+  function resetMonacoBridge() {
+    state.breakpoints = [];
+    state.activeLine = null;
+    window.postMessage({ type: "LC_DEBUG_RESET" }, "*");
+    updateControls();
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "LC_DEBUG_BREAKPOINTS_CHANGED") {
+      state.breakpoints = Array.isArray(msg.breakpoints) ? msg.breakpoints : [];
+      state.bpSnippets = msg.snippets && typeof msg.snippets === "object" ? msg.snippets : {};
+      updateControls();
+      renderBreakpoints();
+      if (state.sessionState === "paused" || state.sessionState === "running") {
+        sendPortCmd("setBreakpoints", { breakpoints: state.breakpoints });
+      }
+    } else if (msg.type === "LC_DEBUG_MONACO_ATTACHED") {
+      if (Array.isArray(msg.breakpoints)) {
+        state.breakpoints = msg.breakpoints;
+        if (msg.snippets && typeof msg.snippets === "object") state.bpSnippets = msg.snippets;
+        updateControls();
+        renderBreakpoints();
+      }
+    }
+  });
+
+  // ==========================================================================
+  // Rendering & State Transitions
+  // ==========================================================================
+
+  function isDarkTheme() {
+    if (document.documentElement.classList.contains("dark")) return true;
+    const bg = getComputedStyle(document.body).backgroundColor || "";
+    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    if (m) {
+      const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+      return lum < 128;
+    }
+    return true;
+  }
+
+  function syncThemeClasses() {
+    const dark = isDarkTheme();
+    const theme = dark ? "dark" : "light";
+    if (topBtnEl) topBtnEl.dataset.theme = theme;
+    if (tabBtnEl) tabBtnEl.dataset.theme = theme;
+    const tabDivider = document.getElementById("lc-debug-tab-divider");
+    if (tabDivider) tabDivider.dataset.theme = theme;
+    if (panelHostEl) panelHostEl.classList.toggle("light", !dark);
+    if (floatingBarEl) floatingBarEl.classList.toggle("light", !dark);
+  }
+
+  const HEADLINES = {
+    ready: () => L.stateIdle,
+    starting: () => L.stateStarting,
+    running: () => L.stateRunning,
+    paused: () => L.statePaused,
+    done: () => L.stateDone,
+    error: () => L.stateError,
+  };
+
+  function setStatus(cls, text) {
+    state.statusClass = cls;
+    state.statusText = text;
+    if (dom) {
+      dom.statusDot.className = `status-dot ${cls}`;
+      dom.headline.className = `headline ${cls}`;
+      dom.headlineText.textContent = (HEADLINES[cls] || HEADLINES.ready)();
+      dom.statusMsg.textContent = text;
+      dom.statusMsg.title = text;
+    }
+  }
+
+  // LeetCode "Test Result"-style block: coloured label above a fill box.
+  function resultText(value) {
+    if (value?.k === "int" && typeof value.v === "string" && /^-?\d+$/.test(value.v)) return value.v;
+    if (value?.k === "seq" && Array.isArray(value.items)) {
+      const parts = value.items.map(resultText);
+      if (value.len > parts.length) parts.push("…");
+      return `[${parts.join(",")}]`;
+    }
+    if (["bool", "float", "str", "char"].includes(value?.k)) return JSON.stringify(value.v);
+    if (value?.k === "null") return "null";
+    return JSON.stringify(value);
+  }
+
+  function showResult(ok, text, vizEl = null) {
+    if (!dom) return;
+    const b = dom.resultBanner;
+    b.innerHTML = "";
+    b.className = `result-banner ${ok ? "ok" : "err"}`;
+    const label = document.createElement("div");
+    label.className = "out-label";
+    label.textContent = ok ? L.returnLabel : L.errorLabel;
+    const box = document.createElement("div");
+    box.className = "result-box";
+    box.textContent = text;
+    if (vizEl) {
+      const viz = document.createElement("div");
+      viz.className = "viz-box";
+      viz.appendChild(vizEl);
+      box.appendChild(viz);
+    }
+    b.append(label, box);
+    b.style.display = "block";
+  }
+
+  function clearVariables(msg = L.varsIdle) {
+    state.prevLocals = null;
+    if (!dom) return;
+    dom.varList.innerHTML = `<div class="empty-state">${msg}</div>`;
+  }
+
+  function clearSessionRuntimeUI(statusCls = "ready", statusMsg = L.stopped) {
+    state.runId = null;
+    state.starting = false;
+    clearPendingExpands();
+    state.sessionState = "idle";
+    resetEvalQueue();
+    setMonacoActiveLine(null);
+    clearVariables(L.varsIdle);
+    clearWatchValues();
+    updateControls();
+    setStatus(statusCls, statusMsg);
+  }
+
+  function positionFloatingBar() {
+    if (!floatingBarEl) return;
+    if (floatCustomPos) {
+      floatingBarEl.style.left = `${floatCustomPos.left}px`;
+      floatingBarEl.style.top = `${floatCustomPos.top}px`;
+      floatingBarEl.style.transform = "none";
+      return;
+    }
+    // Center over the Code Editor pane (VS Code style: top-center of editor)
+    const editorEl = document.querySelector(".monaco-editor");
+    if (editorEl) {
+      const r = editorEl.getBoundingClientRect();
+      if (r.width > 160 && r.height > 80) {
+        const centerX = Math.round(r.left + r.width / 2);
+        const topY = Math.max(8, Math.round(r.top + 6));
+        floatingBarEl.style.left = `${centerX}px`;
+        floatingBarEl.style.top = `${topY}px`;
+        floatingBarEl.style.transform = "translateX(-50%)";
+        return;
+      }
+    }
+    floatingBarEl.style.left = "50%";
+    floatingBarEl.style.top = "54px";
+    floatingBarEl.style.transform = "translateX(-50%)";
+  }
+
+  function updateControls() {
+    syncThemeClasses();
+    const paused = state.sessionState === "paused";
+    const active = state.sessionState === "running" || paused;
+
+    if (topBtnEl) {
+      topBtnEl.classList.toggle("lc-dbg-active", active);
+      topBtnEl.classList.toggle("lc-dbg-paused", paused);
+      const label = topBtnEl.querySelector(".lc-dbg-btn-label");
+      if (label) {
+        label.textContent = paused ? "Paused" : active ? "Debugging" : L.debugBtn;
+      }
+    }
+
+    if (tabBtnEl) {
+      tabBtnEl.classList.toggle("lc-dbg-tab-running", active);
+      const badge = tabBtnEl.querySelector(".lc-dbg-tab-dot");
+      if (badge) {
+        badge.style.display = active ? "inline-block" : "none";
+        badge.style.background = paused ? "#ffa116" : "#28c244";
+      }
+    }
+
+    if (floatingBarEl && floatDom) {
+      floatingBarEl.style.display = active ? "flex" : "none";
+      if (active) positionFloatingBar();
+    }
+
+    for (const c of [floatDom, dom?.controls]) {
+      if (!c) continue;
+      c.btnContinue.disabled = !paused;
+      c.btnStepOver.disabled = !paused;
+      c.btnStepInto.disabled = !paused;
+      c.btnStepOut.disabled = !paused;
+      c.btnRestart.disabled = state.starting;
+      c.btnStop.disabled = !active;
+    }
+
+    if (dom) {
+      // While idle the panel's restart button starts a fresh session.
+      const restartTitle = active ? L.btnRestart : L.btnStart;
+      dom.controls.btnRestart.title = restartTitle;
+      dom.controls.btnRestart.setAttribute("aria-label", restartTitle);
+      // Runtime name (e.g. "unkernel (cpp)") stays available as a tooltip
+      // on the status headline instead of a header chip.
+      dom.headline.title = state.runtimeLabel || "";
+    }
+    if (panelHostEl) panelHostEl.dataset.runtime = state.runtimeLabel || "";
+  }
+
+  function bindStepButtons(c) {
+    c.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
+    c.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
+    c.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));
+    c.btnStepOut.addEventListener("click", () => sendStepCommand("stepOut"));
+    c.btnRestart.addEventListener("click", () => {
+      if (state.sessionState !== "idle") sendPortCmd("quit");
+      startNativeDebug();
+    });
+    c.btnStop.addEventListener("click", () => sendStepCommand("quit"));
+  }
+
+  function renderBreakpoints() {
+    if (!dom) return;
+    const bps = [...state.breakpoints].sort((a, b) => a - b);
+    dom.bpCount.textContent = bps.length ? String(bps.length) : "";
+    dom.bpClearBtn.style.display = bps.length ? "inline-flex" : "none";
+    dom.bpList.innerHTML = "";
+    if (bps.length === 0) {
+      dom.bpList.innerHTML = `<div class="empty-state">${L.bpsEmpty}</div>`;
+      return;
+    }
+    const pausedLine = state.sessionState === "paused" ? state.activeLine : null;
+    for (const line of bps) {
+      const row = document.createElement("div");
+      row.className = `bp-row${line === pausedLine ? " hit" : ""}`;
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+
+      const dot = document.createElement("span");
+      dot.className = "bp-dot";
+      const lineEl = document.createElement("span");
+      lineEl.className = "bp-line";
+      lineEl.textContent = L.bpLine(line);
+      const code = document.createElement("span");
+      code.className = "bp-code";
+      code.textContent = String(state.bpSnippets[line] ?? "").trim();
+      code.title = code.textContent;
+
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "watch-rm";
+      rm.title = L.bpRemove;
+      rm.setAttribute("aria-label", L.bpRemove);
+      rm.textContent = "×";
+      rm.addEventListener("click", (e) => {
+        e.stopPropagation();
+        removeBreakpoint(line);
+      });
+
+      row.addEventListener("click", () => revealEditorLine(line));
+      row.addEventListener("keydown", (e) => {
+        if (e.target !== row) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          revealEditorLine(line);
+        } else if (e.key === "Delete" || e.key === "Backspace") {
+          e.preventDefault();
+          removeBreakpoint(line);
+        }
+      });
+      row.append(dot, lineEl, code, rm);
+      dom.bpList.appendChild(row);
+    }
+  }
+
+  function renderVariables(locals) {
+    if (!dom) return;
+    dom.varList.innerHTML = "";
+    let entries = Object.entries(locals || {});
+    if (state.language === "cpp" || state.language === "c") {
+      entries = entries.filter(([name]) => !CPP_ARTIFICIAL_LOCAL_RE.test(name));
+    }
+    if (entries.length === 0) {
+      state.prevLocals = {};
+      dom.varList.innerHTML = `<div class="empty-state">${L.noLocalsInFrame}</div>`;
+      return;
+    }
+    const prev = state.prevLocals;
+    for (const [name, val] of entries) {
+      const isRich = VV.isRichDVal(val);
+      const changed = Boolean(prev && Object.prototype.hasOwnProperty.call(prev, name) && !VV.dvalEqual(prev[name], val));
+      const row = document.createElement("div");
+      row.className = `kv-row${isRich ? " rich" : ""}`;
+      const nameEl = document.createElement("span");
+      nameEl.className = "var-name";
+      nameEl.textContent = name;
+      row.appendChild(VV.renderNode(val, { changed, onExpand: requestExpand }, nameEl));
+      dom.varList.appendChild(row);
+    }
+    state.prevLocals = locals || {};
+  }
+
+  function renderWatches() {
+    if (!dom) return;
+    dom.watchList.innerHTML = "";
+    if (state.watches.length === 0) {
+      dom.watchList.innerHTML = `<div class="empty-state">${L.watchEmpty}</div>`;
+      return;
+    }
+    for (const w of state.watches) {
+      const isRich =
+        w.hasValue &&
+        !w.error &&
+        VV.isRichDVal(w.value);
+
+      const row = document.createElement("div");
+      row.className = `kv-row watch-row${isRich ? " rich" : ""}`;
+
+      const line = document.createElement("div");
+      line.className = "kv-line";
+
+      const exprEl = document.createElement("span");
+      exprEl.className = "watch-expr";
+      exprEl.textContent = w.expr;
+      line.appendChild(exprEl);
+
+      const sep = document.createElement("span");
+      sep.className = "var-sep";
+      sep.textContent = "=";
+      line.appendChild(sep);
+
+      if (!w.hasValue) {
+        const na = document.createElement("span");
+        na.className = "val-null";
+        na.textContent = L.notAvail;
+        line.appendChild(na);
+      } else if (w.error) {
+        const err = document.createElement("span");
+        err.className = "val-err";
+        err.textContent = w.error;
+        line.appendChild(err);
+      } else if (!isRich) {
+        line.appendChild(renderValueElement(w.value));
+      }
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "watch-rm";
+      rmBtn.title = "Remove watch";
+      rmBtn.textContent = "×";
+      rmBtn.addEventListener("click", () => {
+        state.watches = state.watches.filter((x) => x.id !== w.id);
+        renderWatches();
+      });
+      line.appendChild(rmBtn);
+      row.appendChild(line);
+
+      if (isRich) {
+        row.appendChild(renderValueElement(w.value));
+      }
+
+      dom.watchList.appendChild(row);
+    }
+  }
+
+  function addWatchExpression(rawExpr) {
+    const expr = (rawExpr || "").trim();
+    if (!expr) return;
+    const item = {
+      id: state.nextWatchId++,
+      expr,
+      value: undefined,
+      error: null,
+      hasValue: false,
+    };
+    state.watches.push(item);
+    renderWatches();
+    if (state.sessionState === "paused") {
+      enqueueEval({ kind: "watch", id: item.id, expr: item.expr });
+    }
+  }
+
+  function appendConsoleEval(expr, ev) {
+    if (!dom) return;
+    const item = document.createElement("div");
+    item.className = "eval-item";
+    const exprEl = document.createElement("div");
+    exprEl.className = "eval-expr";
+    exprEl.textContent = `> ${expr}`;
+    item.appendChild(exprEl);
+    if (ev.error) {
+      const errEl = document.createElement("div");
+      errEl.className = "eval-err";
+      errEl.textContent = `Error: ${ev.error}`;
+      item.appendChild(errEl);
+    } else {
+      item.appendChild(renderValueElement(ev.result));
+    }
+    dom.evalHistory.appendChild(item);
+    dom.consoleScroll.scrollTop = dom.consoleScroll.scrollHeight;
+  }
+
+  // ==========================================================================
+  // Debug Actions & Event Handling
+  // ==========================================================================
+
+  function handleAdapterEvent(ev) {
+    if (!ev || typeof ev !== "object") return;
+    switch (ev.event) {
+      case "ready":
+        setStatus(
+          state.sessionState === "idle" ? "ready" : state.booted ? "running" : "starting",
+          `${state.runtimeLabel || state.language} ready`
+        );
+        break;
+      case "status":
+        setStatus(state.booted ? "running" : "starting", ev.message || "Working...");
+        break;
+      case "stopped":
+        state.sessionState = "paused";
+        state.booted = true;
+        state.activeFunction = ev.function || "";
+        resetEvalQueue();
+        clearPendingExpands("Stepped");
+        setMonacoActiveLine(ev.line ?? null);
+        if (ev.stdout) {
+          state.stdout += ev.stdout;
+          if (dom) dom.consoleOutput.textContent = state.stdout;
+        }
+        renderVariables(ev.locals);
+        updateControls();
+        setStatus("paused", `Paused at ${state.activeFunction || "<frame>"} : line ${ev.line}`);
+        evaluateAllWatches();
+        break;
+      case "evalResult": {
+        const cur = state.activeEval;
+        state.activeEval = null;
+        if (cur?.kind === "watch") {
+          const w = state.watches.find((x) => x.id === cur.id);
+          if (w) {
+            w.hasValue = true;
+            w.error = ev.error || null;
+            w.value = ev.result;
+            renderWatches();
+          }
+        } else if (cur?.kind === "console") {
+          appendConsoleEval(cur.expr, ev);
+        }
+        pumpEvalQueue();
+        break;
+      }
+      case "expandResult": {
+        const p = pendingExpands.get(ev.reqId);
+        if (p) {
+          pendingExpands.delete(ev.reqId);
+          if (ev.error) p.reject(new Error(ev.error));
+          else p.resolve(ev.value);
+        }
+        break;
+      }
+      case "exited":
+        state.runId = null;
+        state.sessionState = "idle";
+        resetEvalQueue();
+        clearPendingExpands("Stepped");
+        setMonacoActiveLine(null);
+        clearVariables(L.varsIdle);
+        clearWatchValues();
+        if (ev.stdout) {
+          state.stdout += ev.stdout;
+          if (dom) dom.consoleOutput.textContent = state.stdout;
+        }
+        updateControls();
+        if (ev.error) {
+          showResult(false, String(ev.error));
+          setStatus("error", isZh ? "运行/编译出错（见右侧输出）" : "Exited with error (see Output)");
+        } else {
+          const retType = state.metaData?.return?.type;
+          let vizEl = null;
+          if (retType === "TreeNode" && Array.isArray(ev.returnValue)) vizEl = renderTreeSvg(ev.returnValue);
+          else if (retType === "ListNode" && Array.isArray(ev.returnValue)) vizEl = renderListDiagram(ev.returnValue);
+          const text = resultText(ev.returnValue);
+          showResult(true, text, vizEl);
+          setStatus("done", `Return = ${text}`);
+        }
+        break;
+      case "error":
+        clearSessionRuntimeUI("error", ev.message || "Debugger error");
+        showResult(false, ev.message || "Unknown debugger error");
+        break;
+    }
+  }
+
+  async function startNativeDebug() {
+    if (state.starting) return;
+    ensureMounted();
+    openDebugPanel();
+
+    state.starting = true;
+    const runId = crypto.randomUUID();
+    state.runId = runId;
+    state.pauseId = 0;
+    clearPendingExpands();
+    state.stdout = "";
+    resetEvalQueue();
+    state.sessionState = "running";
+    setMonacoActiveLine(null);
+    clearWatchValues();
+    if (dom) {
+      dom.consoleOutput.textContent = "";
+      dom.evalHistory.innerHTML = "";
+      dom.resultBanner.style.display = "none";
+      clearVariables(L.running);
+    }
+    updateControls();
+    state.booted = false;
+    setStatus("starting", L.running);
+
+    try {
+      const contentApi = window.__LC_DEBUG_CONTENT__;
+      if (!contentApi?.getProblemState) {
+        throw new Error("LeetCode page extractor not ready.");
+      }
+      const prob = await contentApi.getProblemState();
+      if (state.runId !== runId) return;
+      if (!prob?.ok) {
+        throw new Error(prob?.error || "Failed to read LeetCode problem state.");
+      }
+      state.metaData = prob.metaData || {};
+      state.language = prob.language;
+      const spec = globalThis.LC_LANGUAGES[state.language];
+      state.runtimeLabel = `${spec.backend} (${spec.id})`;
+      updateControls();
+
+      sendPortCmd("start", {
+        language: state.language,
+        metaData: state.metaData,
+        code: prob.code || "",
+        testCase: prob.testCase || "",
+        breakpoints: state.breakpoints,
+      });
+    } catch (err) {
+      if (state.runId === runId) clearSessionRuntimeUI("error", err?.message || String(err));
+    } finally {
+      if (state.runId === runId) state.starting = false;
+      updateControls();
+    }
+  }
+
+  function sendStepCommand(cmd) {
+    if (cmd === "quit") {
+      sendPortCmd("quit");
+      clearSessionRuntimeUI("ready", L.stopped);
+      return;
+    }
+    if (state.sessionState !== "paused") return;
+    clearPendingExpands();
+    resetEvalQueue();
+    state.sessionState = "running";
+    if (cmd === "continue") clearVariables(L.varsRunning);
+    updateControls();
+    setStatus("running", `Executing ${cmd}...`);
+    sendPortCmd(cmd);
+  }
+
+  // ==========================================================================
+  // Floating VS Code Debug Control Bar (Shadow DOM, Draggable)
+  // ==========================================================================
+
+  function ensureFloatingBar() {
+    if (floatingBarEl && document.contains(floatingBarEl)) return floatingBarEl;
+    if (!floatingBarEl) {
+      floatingBarEl = document.createElement("div");
+      floatingBarEl.id = "lc-debug-floating-bar";
+      const root = floatingBarEl.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = `
+        :host {
+          --bar-bg: #303030;
+          --bar-border: rgba(255, 255, 255, 0.1);
+          --bar-shadow: 0 4px 16px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
+          --hover: rgba(255, 255, 255, 0.1);
+          --sep: rgba(255, 255, 255, 0.12);
+          --grip: rgba(219, 221, 226, 0.4);
+          --blue: #3b9eff;
+          --green: #28c244;
+          --red: #f8615c;
+          position: fixed;
+          z-index: 10000;
+          display: none;
+          align-items: center;
+          gap: 2px;
+          padding: 3px 4px;
+          border-radius: 8px;
+          background: var(--bar-bg);
+          border: 1px solid var(--bar-border);
+          box-shadow: var(--bar-shadow);
+          user-select: none;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        :host(.light) {
+          --bar-bg: #ffffff;
+          --bar-border: rgba(0, 0, 0, 0.08);
+          --bar-shadow: 0 4px 16px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08);
+          --hover: rgba(0, 10, 32, 0.05);
+          --sep: rgba(0, 0, 0, 0.08);
+          --grip: rgba(60, 60, 67, 0.36);
+          --blue: #007bff;
+          --green: #01b328;
+          --red: #ef4743;
+        }
+        .grip {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 14px;
+          height: 24px;
+          color: var(--grip);
+          cursor: grab;
+        }
+        .grip:active { cursor: grabbing; }
+        ${STEP_BUTTON_CSS}
+      `;
+      root.appendChild(style);
+
+      const frag = document.createElement("div");
+      frag.style.cssText = "display:flex;align-items:center;gap:2px;";
+      frag.innerHTML = `
+        <div id="f-grip" class="grip" title="Drag toolbar">
+          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+            <circle cx="3" cy="3" r="1.1"/><circle cx="7" cy="3" r="1.1"/>
+            <circle cx="3" cy="7" r="1.1"/><circle cx="7" cy="7" r="1.1"/>
+            <circle cx="3" cy="11" r="1.1"/><circle cx="7" cy="11" r="1.1"/>
+          </svg>
+        </div>
+        ${stepButtonsHtml("f")}
+      `;
+      root.appendChild(frag);
+
+      floatDom = { grip: root.getElementById("f-grip"), ...queryStepButtons(root, "f") };
+
+      bindStepButtons(floatDom);
+
+      // Drag behavior on grip
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let origLeft = 0;
+      let origTop = 0;
+      floatDom.grip.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        dragging = true;
+        const rect = floatingBarEl.getBoundingClientRect();
+        origLeft = rect.left;
+        origTop = rect.top;
+        startX = e.clientX;
+        startY = e.clientY;
+        floatingBarEl.style.transform = "none";
+        floatingBarEl.style.left = `${origLeft}px`;
+        floatingBarEl.style.top = `${origTop}px`;
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (!dragging) return;
+        const left = Math.max(4, Math.min(window.innerWidth - 180, origLeft + (e.clientX - startX)));
+        const top = Math.max(4, Math.min(window.innerHeight - 40, origTop + (e.clientY - startY)));
+        floatCustomPos = { left, top };
+        floatingBarEl.style.left = `${left}px`;
+        floatingBarEl.style.top = `${top}px`;
+      });
+      window.addEventListener("mouseup", () => {
+        dragging = false;
+      });
+    }
+
+    if (document.body && floatingBarEl.parentElement !== document.body) {
+      document.body.appendChild(floatingBarEl);
+    }
+    return floatingBarEl;
+  }
+
+  // ==========================================================================
+  // Bottom Shadow DOM Panel Builder (Variables + Watch + Debug Console)
+  // ==========================================================================
+
+  function buildPanelShadowDom(host) {
+    const root = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+      ${VV.STYLES}
+      :host {
+        /* LeetCode dark tokens (measured from leetcode.com) */
+        --bg: #262626;
+        --fill-1: rgba(255, 255, 255, 0.06);
+        --fill-2: rgba(255, 255, 255, 0.14);
+        --fill-3: rgba(255, 255, 255, 0.1);
+        --divider: rgba(255, 255, 255, 0.1);
+        --text: #f5f5f5;
+        --label-2: rgba(239, 241, 246, 0.75);
+        --label-3: rgba(219, 221, 226, 0.6);
+        --label-4: rgba(219, 221, 226, 0.36);
+        --green: #28c244;
+        --red: #f8615c;
+        --orange: #ffa116;
+        --blue: #3b9eff;
+        --green-bg: rgba(40, 194, 68, 0.12);
+        --red-bg: rgba(248, 97, 92, 0.12);
+        --var-name: #f5f5f5;
+        --val-num: #ffa116;
+        --val-str: #28c244;
+        --val-bool: #3b9eff;
+        --hover: var(--fill-3);
+        --sep: var(--divider);
+        --mono: Menlo, Monaco, Consolas, "Courier New", monospace;
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+        font-size: 14px;
+        box-sizing: border-box;
+        overflow: hidden;
+      }
+      :host(.light) {
+        --bg: #ffffff;
+        --fill-1: rgba(0, 0, 0, 0.02);
+        --fill-2: rgba(0, 10, 32, 0.08);
+        --fill-3: rgba(0, 10, 32, 0.05);
+        --divider: rgba(0, 0, 0, 0.08);
+        --text: #262626;
+        --label-2: rgba(60, 60, 67, 0.75);
+        --label-3: rgba(60, 60, 67, 0.6);
+        --label-4: rgba(60, 60, 67, 0.36);
+        --green: #01b328;
+        --red: #ef4743;
+        --orange: #e68a00;
+        --blue: #007bff;
+        --green-bg: rgba(1, 179, 40, 0.08);
+        --red-bg: rgba(239, 71, 67, 0.08);
+        --var-name: #262626;
+        --val-num: #c06c00;
+        --val-str: #01892a;
+        --val-bool: #007bff;
+      }
+      * { box-sizing: border-box; }
+      button { font-family: inherit; }
+
+      /* Header: LeetCode "Test Result" style headline + meta chips */
+      .infobar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 16px 8px;
+        flex-shrink: 0;
+        min-width: 0;
+      }
+      .headline {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 16px;
+        font-weight: 600;
+        color: var(--label-2);
+        flex-shrink: 0;
+      }
+      .headline.starting { color: var(--label-2); }
+      .headline.running { color: var(--blue); }
+      .headline.paused { color: var(--orange); }
+      .headline.done { color: var(--green); }
+      .headline.error { color: var(--red); }
+      .status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        background: currentColor;
+      }
+      .status-dot.starting, .status-dot.running { animation: lc-pulse 1.1s ease-in-out infinite; }
+      @keyframes lc-pulse { 50% { opacity: 0.3; } }
+      @media (prefers-reduced-motion: reduce) { .status-dot.starting, .status-dot.running { animation: none; } }
+      .status-msg {
+        color: var(--label-3);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 13px;
+        min-width: 0;
+        flex: 1;
+      }
+      /* IDEA-style step toolbar inside the panel header */
+      .toolbar { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-right: -4px; }
+      ${STEP_BUTTON_CSS}
+      .close-btn {
+        display: none;
+        width: 24px;
+        height: 24px;
+        align-items: center;
+        justify-content: center;
+        border: none;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--label-3);
+        cursor: pointer;
+        font-size: 14px;
+      }
+      .close-btn:hover { background: var(--fill-3); color: var(--text); }
+      :host(.drawer-mode) .close-btn { display: inline-flex; }
+
+      /* Body: two columns separated by a LeetCode-style hairline */
+      .body {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+        border-top: 1px solid var(--divider);
+      }
+      .col {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .col + .col { border-left: 1px solid var(--divider); }
+      .pane-section {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .pane-section.vars-sec { flex: 1.3; }
+      .pane-section.watch-sec { flex: 1; border-top: 1px solid var(--divider); }
+      .pane-section.bp-sec { flex: 0 1 auto; max-height: 40%; }
+      .pane-section.out-sec-wrap { flex: 1; border-top: 1px solid var(--divider); }
+      .bp-sec .scroll { gap: 2px; padding-bottom: 8px; }
+      .sec-count { margin-left: 6px; color: var(--label-4); font-variant-numeric: tabular-nums; }
+      .sec-title { display: inline-flex; align-items: center; }
+      .bp-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 26px;
+        padding: 0 4px 0 8px;
+        border-radius: 6px;
+        font-size: 13px;
+        cursor: pointer;
+        flex-shrink: 0;
+        outline: none;
+      }
+      .bp-row:hover, .bp-row:focus-visible { background: var(--fill-3); }
+      .bp-row:focus-visible { box-shadow: inset 0 0 0 1px var(--blue); }
+      .bp-row.hit { background: rgba(255, 161, 22, 0.14); }
+      .bp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
+      .bp-row.hit .bp-dot { background: var(--orange); }
+      .bp-line { color: var(--label-3); font-size: 12px; flex-shrink: 0; min-width: 44px; font-variant-numeric: tabular-nums; }
+      .bp-code {
+        flex: 1;
+        min-width: 0;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--label-2);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .bp-row:hover .watch-rm, .bp-row:focus-within .watch-rm { opacity: 1; }
+      .sec-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 32px;
+        padding: 0 10px 0 16px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--label-3);
+        flex-shrink: 0;
+      }
+      .sec-action {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border: none;
+        background: transparent;
+        color: var(--label-3);
+        cursor: pointer;
+        padding: 0;
+        border-radius: 5px;
+      }
+      .sec-action:hover { background: var(--fill-3); color: var(--text); }
+      .scroll {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+        padding: 0 16px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .empty-state {
+        color: var(--label-4);
+        font-size: 13px;
+        padding: 2px 0;
+      }
+
+      /* Variable / watch rows: LeetCode testcase value boxes */
+      .kv-row {
+        padding: 6px 12px;
+        border-radius: 8px;
+        background: var(--fill-3);
+        font-family: var(--mono);
+        font-size: 13px;
+        line-height: 20px;
+        flex-shrink: 0;
+      }
+      .kv-line {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        min-width: 0;
+      }
+      .var-name, .watch-expr { color: var(--var-name); font-weight: 600; flex-shrink: 0; }
+      .var-sep { color: var(--label-3); flex-shrink: 0; }
+      .val-wrap { min-width: 0; word-break: break-all; }
+      .var-type { color: var(--label-3); font-size: 12px; }
+      .val-num { color: var(--val-num); }
+      .val-bool { color: var(--val-bool); }
+      .val-str { color: var(--val-str); }
+      .val-null { color: var(--label-3); font-style: italic; }
+      .val-err { color: var(--red); font-size: 12px; font-family: var(--sans); }
+      .val-json { color: var(--text); }
+      .watch-rm {
+        margin-left: auto;
+        align-self: center;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        border: none;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--label-3);
+        cursor: pointer;
+        font-size: 14px;
+        opacity: 0;
+        padding: 0;
+        flex-shrink: 0;
+      }
+      .watch-row:hover .watch-rm, .watch-rm:focus-visible { opacity: 1; }
+      .watch-rm:hover { color: var(--red); background: var(--fill-3); }
+      .watch-add-form { display: none; padding: 0 16px 8px; }
+      .watch-add-form.open { display: flex; }
+
+      /* Inputs: LeetCode fill boxes with focus ring */
+      .watch-input, .eval-input {
+        flex: 1;
+        min-width: 0;
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid transparent;
+        background: var(--fill-3);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 13px;
+        outline: none;
+        transition: border-color 0.12s, background 0.12s;
+      }
+      .watch-input:focus, .eval-input:focus { border-color: var(--blue); background: transparent; }
+      .watch-input::placeholder, .eval-input::placeholder { color: var(--label-4); font-family: var(--sans); }
+
+      /* Visualizers */
+      .viz-box {
+        margin-top: 6px;
+        padding: 6px;
+        background: var(--bg);
+        border-radius: 6px;
+        overflow-x: auto;
+      }
+      .tree-edge { stroke: var(--label-4); stroke-width: 1.5; }
+      .tree-node-circle { fill: var(--bg); stroke: var(--blue); stroke-width: 1.6; }
+      .tree-node-circle.root { stroke: var(--orange); stroke-width: 2; }
+      .tree-node-circle.cycle { stroke: var(--red); }
+      .tree-node-text { fill: var(--text); font-size: 11px; text-anchor: middle; dominant-baseline: central; font-family: var(--mono); }
+      .list-diagram { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; padding: 2px 0; }
+      .list-node { display: inline-flex; border: 1px solid var(--blue); border-radius: 5px; overflow: hidden; background: var(--bg); color: var(--text); }
+      .list-node.head { border-color: var(--orange); }
+      .list-node-val { padding: 2px 7px; font-family: var(--mono); font-size: 12px; }
+      .list-node-next { padding: 2px 4px; background: var(--fill-3); color: var(--label-3); }
+      .list-arrow { color: var(--label-3); font-size: 12px; }
+      .list-null { color: var(--label-3); font-family: var(--mono); font-size: 12px; }
+
+      /* Output column: Return / Stdout blocks like LeetCode Test Result */
+      .out-label { font-size: 12px; font-weight: 500; color: var(--label-3); margin-bottom: 6px; }
+      .result-banner {
+        display: none;
+        flex-shrink: 0;
+      }
+      .result-box {
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: var(--fill-3);
+        font-family: var(--mono);
+        font-size: 13px;
+        line-height: 20px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .result-banner.ok .out-label { color: var(--green); }
+      .result-banner.err .out-label { color: var(--red); }
+      .result-banner.err .result-box { background: var(--red-bg); color: var(--red); }
+      .out-sec { flex-shrink: 0; }
+      .out-sec:has(.console-out:empty) { display: none; }
+      .console-out {
+        margin: 0;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: var(--fill-3);
+        font-family: var(--mono);
+        font-size: 13px;
+        line-height: 20px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        color: var(--text);
+        overflow-x: auto;
+      }
+      #p-eval-history { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+      #p-eval-history:empty { display: none; }
+      .eval-item {
+        flex-shrink: 0;
+        font-family: var(--mono);
+        font-size: 13px;
+        line-height: 20px;
+        padding: 6px 12px;
+        border-radius: 8px;
+        background: var(--fill-3);
+      }
+      .eval-expr { color: var(--label-3); }
+      .eval-err { color: var(--red); }
+      .console-empty { display: none; }
+      .scroll.out:not(:has(.result-banner[style*="block"])):has(.console-out:empty):has(#p-eval-history:empty) .console-empty { display: block; }
+      .console-prompt {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 16px 10px;
+        flex-shrink: 0;
+      }
+      .prompt-chevron { color: var(--label-3); font-family: var(--mono); font-size: 13px; }
+      .sec-action:focus-visible, .close-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+    `;
+    root.appendChild(style);
+
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;";
+    wrap.innerHTML = `
+      <div class="infobar">
+        <span id="p-headline" class="headline">
+          <span id="p-dot" class="status-dot ready"></span>
+          <span id="p-headline-text">${L.stateIdle}</span>
+        </span>
+        <span id="p-status" class="status-msg">${L.idleHint}</span>
+        <div class="toolbar" role="toolbar">${stepButtonsHtml("p")}</div>
+        <button id="p-close" class="close-btn" type="button" title="Close" aria-label="Close">✕</button>
+      </div>
+      <div class="body">
+        <div class="col">
+          <div class="pane-section vars-sec">
+            <div class="sec-head"><span>${L.varsTitle}</span></div>
+            <div id="p-vars" class="scroll"><div class="empty-state">${L.varsIdle}</div></div>
+          </div>
+          <div class="pane-section watch-sec">
+            <div class="sec-head">
+              <span>${L.watchTitle}</span>
+              <button id="p-watch-add-btn" class="sec-action" type="button" title="${L.watchAdd}" aria-label="${L.watchAdd}">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+              </button>
+            </div>
+            <form id="p-watch-form" class="watch-add-form">
+              <input id="p-watch-input" class="watch-input" type="text" placeholder="${L.watchPlaceholder}" autocomplete="off" spellcheck="false" />
+            </form>
+            <div id="p-watches" class="scroll"><div class="empty-state">${L.watchEmpty}</div></div>
+          </div>
+        </div>
+        <div class="col">
+          <div class="pane-section bp-sec">
+            <div class="sec-head">
+              <span class="sec-title">${L.bpsTitle}<span id="p-bp-count" class="sec-count"></span></span>
+              <button id="p-bp-clear" class="sec-action" type="button" title="${L.bpClearAll}" aria-label="${L.bpClearAll}" style="display:none">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>
+              </button>
+            </div>
+            <div id="p-bps" class="scroll"><div class="empty-state">${L.bpsEmpty}</div></div>
+          </div>
+          <div class="pane-section out-sec-wrap">
+          <div class="sec-head"><span>${L.consoleTitle}</span></div>
+          <div id="p-console-scroll" class="scroll out">
+            <div id="p-result" class="result-banner"></div>
+            <div class="out-sec">
+              <div class="out-label">Stdout</div>
+              <pre id="p-console" class="console-out"></pre>
+            </div>
+            <div id="p-eval-history"></div>
+            <div class="empty-state console-empty">${L.consoleEmpty}</div>
+          </div>
+          <form id="p-eval-form" class="console-prompt">
+            <span class="prompt-chevron">&gt;</span>
+            <input id="p-eval-input" class="eval-input" type="text" placeholder="${L.evalPlaceholder}" autocomplete="off" spellcheck="false" />
+          </form>
+          </div>
+        </div>
+      </div>
+    `;
+    root.appendChild(wrap);
+
+    const $ = (id) => root.getElementById(id);
+    dom = {
+      btnClose: $("p-close"),
+      controls: queryStepButtons(root, "p"),
+      bpList: $("p-bps"),
+      bpCount: $("p-bp-count"),
+      bpClearBtn: $("p-bp-clear"),
+      statusDot: $("p-dot"),
+      headline: $("p-headline"),
+      headlineText: $("p-headline-text"),
+      statusMsg: $("p-status"),
+      varList: $("p-vars"),
+      watchAddBtn: $("p-watch-add-btn"),
+      watchForm: $("p-watch-form"),
+      watchInput: $("p-watch-input"),
+      watchList: $("p-watches"),
+      consoleScroll: $("p-console-scroll"),
+      resultBanner: $("p-result"),
+      consoleOutput: $("p-console"),
+      evalHistory: $("p-eval-history"),
+      evalForm: $("p-eval-form"),
+      evalInput: $("p-eval-input"),
+    };
+
+    dom.btnClose.addEventListener("click", () => closeDebugPanel());
+    bindStepButtons(dom.controls);
+    dom.bpClearBtn.addEventListener("click", () => clearAllBreakpoints());
+
+    dom.watchAddBtn.addEventListener("click", () => {
+      dom.watchForm.classList.add("open");
+      dom.watchInput.focus();
+    });
+    dom.watchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        dom.watchForm.classList.remove("open");
+        dom.watchInput.value = "";
+      }
+    });
+    dom.watchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const expr = dom.watchInput.value.trim();
+      dom.watchInput.value = "";
+      dom.watchForm.classList.remove("open");
+      if (expr) addWatchExpression(expr);
+    });
+
+    dom.evalForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const expr = dom.evalInput.value.trim();
+      if (!expr) return;
+      if (state.sessionState !== "paused") {
+        appendConsoleEval(expr, { error: L.evalNeedPause });
+        return;
+      }
+      enqueueEval({ kind: "console", expr });
+      dom.evalInput.select();
+    });
+
+    return root;
+  }
+
+  // ==========================================================================
+  // Page Styles & Native Anchor Discovery
+  // ==========================================================================
+
+  function ensureHostStyles() {
+    if (document.getElementById("lc-debug-native-host-css")) return;
+    const style = document.createElement("style");
+    style.id = "lc-debug-native-host-css";
+    style.textContent = `
+      /* Top toolbar button: same shell as LeetCode's Run/Submit group
+         (bg-fill-tertiary, 5px radius, 32px tall, 14px/500 text). */
+      #lc-debug-native-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 32px;
+        padding: 0 12px;
+        border: none;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #f5f5f5;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 1;
+        cursor: pointer;
+        user-select: none;
+        white-space: nowrap;
+        transition: background 0.12s, color 0.12s;
+      }
+      #lc-debug-native-btn[data-theme="light"] {
+        background: rgba(0, 0, 0, 0.04);
+        color: #1a1a1a;
+      }
+      #lc-debug-native-btn:hover { background: rgba(255, 255, 255, 0.14); }
+      #lc-debug-native-btn[data-theme="light"]:hover { background: rgba(0, 0, 0, 0.08); }
+      #lc-debug-native-btn:focus-visible { outline: 2px solid #007bff; outline-offset: 1px; }
+      #lc-debug-native-btn .lc-dbg-btn-icon { color: #ffa116; flex-shrink: 0; }
+      #lc-debug-native-btn.lc-dbg-active .lc-dbg-btn-icon { color: #28c244; }
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-active .lc-dbg-btn-icon { color: #01b328; }
+      #lc-debug-native-btn.lc-dbg-active { color: #28c244; }
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-active { color: #01b328; }
+      #lc-debug-native-btn.lc-dbg-paused,
+      #lc-debug-native-btn.lc-dbg-paused .lc-dbg-btn-icon { color: #ffa116; }
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-paused,
+      #lc-debug-native-btn[data-theme="light"].lc-dbg-paused .lc-dbg-btn-icon { color: #e68a00; }
+
+      /* Bottom tab: mirrors .flexlayout__tab_button (4px 8px, 14px, 5px radius,
+         coloured FA-style icon, selected = label-1 + 500 weight). */
+      #lc-debug-tab-divider {
+        width: 1px;
+        height: 14px;
+        margin: 0 2px;
+        align-self: center;
+        background: rgba(255, 255, 255, 0.1);
+        flex-shrink: 0;
+      }
+      #lc-debug-tab-divider[data-theme="light"] { background: rgba(0, 0, 0, 0.08); }
+      #lc-debug-tab-btn {
+        position: relative;
+        z-index: 2;
+        flex-shrink: 0;
+        pointer-events: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 28px;
+        padding: 4px 8px;
+        border-radius: 5px;
+        font-size: 14px;
+        font-weight: 400;
+        line-height: 20px;
+        color: rgba(255, 255, 255, 0.6);
+        cursor: pointer;
+        user-select: none;
+        white-space: nowrap;
+        transition: background 0.12s, color 0.12s;
+      }
+      #lc-debug-tab-btn[data-theme="light"] { color: rgba(0, 0, 0, 0.55); }
+      #lc-debug-tab-btn:hover { background: rgba(255, 255, 255, 0.06); }
+      #lc-debug-tab-btn[data-theme="light"]:hover { background: rgba(0, 0, 0, 0.04); }
+      #lc-debug-tab-btn.lc-dbg-tab-active { color: #f5f5f5; font-weight: 500; }
+      #lc-debug-tab-btn[data-theme="light"].lc-dbg-tab-active { color: #1a1a1a; }
+      #lc-debug-tab-btn .lc-dbg-tab-icon { color: #ffa116; flex-shrink: 0; }
+      #lc-debug-tab-btn .lc-dbg-tab-dot {
+        display: none;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        margin-left: 2px;
+        background: #28c244;
+      }
+      #lc-debug-panel-host.lc-dbg-panel-inline {
+        position: absolute;
+        inset: 0;
+        min-height: 0;
+        overflow: hidden;
+        z-index: 30;
+        display: none;
+      }
+      #lc-debug-panel-host.lc-dbg-panel-drawer {
+        position: fixed;
+        right: 12px;
+        bottom: 12px;
+        width: min(680px, calc(100vw - 24px));
+        height: 290px;
+        z-index: 9999;
+        border-radius: 8px;
+        overflow: hidden;
+        border: 1px solid rgba(128, 128, 128, 0.2);
+        box-shadow: 0 4px 24px rgba(0, 0, 0, 0.24);
+        display: none;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function findTopToolbarAnchor() {
+    const ideTop = document.getElementById("ide-top-btns");
+    if (ideTop) return { container: ideTop };
+
+    const submitBtn = document.querySelector('[data-e2e-locator="console-submit-button"]');
+    const runBtn = document.querySelector('[data-e2e-locator="console-run-button"]');
+    const refBtn = submitBtn || runBtn;
+    if (refBtn) {
+      let group = refBtn.parentElement;
+      if (group?.parentElement && group.parentElement.children.length <= 8) {
+        const cls = group.parentElement.className || "";
+        if (typeof cls === "string" && cls.includes("flex")) {
+          group = group.parentElement;
+        }
+      }
+      if (group) return { container: group };
+    }
+    return null;
+  }
+
+  function findBottomPanelAnchor() {
+    const tabButtons = Array.from(document.querySelectorAll(".flexlayout__tab_button"));
+    const matchBtn = tabButtons.find((el) => {
+      const t = (el.textContent || "").trim();
+      return (
+        t.includes("测试结果") ||
+        t.includes("测试用例") ||
+        t.includes("Test Result") ||
+        t.includes("Testcase")
+      );
+    });
+    if (matchBtn) {
+      const tabbar =
+        matchBtn.closest(".flexlayout__tabset_tabbar_inner_tab_container") ||
+        matchBtn.parentElement;
+      const tabset = matchBtn.closest(".flexlayout__tabset");
+      let contentContainer = tabset?.querySelector(".flexlayout__tabset_content") || null;
+      if (!contentContainer && tabset) {
+        const barRect = tabset.getBoundingClientRect();
+        const tabs = Array.from(document.querySelectorAll(".flexlayout__tab"));
+        const matchTab = tabs.find((tab) => {
+          const r = tab.getBoundingClientRect();
+          return (
+            r.width > 120 &&
+            r.height > 60 &&
+            Math.abs(r.left - barRect.left) < 40 &&
+            r.top >= barRect.top - 10
+          );
+        });
+        if (matchTab) contentContainer = matchTab;
+      }
+      if (tabbar && contentContainer) {
+        return { tabbar, contentContainer };
+      }
+    }
+    return null;
+  }
+
+  function createTopButton() {
+    const btn = document.createElement("button");
+    btn.id = "lc-debug-native-btn";
+    btn.type = "button";
+    btn.title = isZh ? "猫步 · 本地单步调试" : "Mousetap — Local step-by-step debugger";
+    btn.innerHTML = `
+      <svg class="lc-dbg-btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/>
+        <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/>
+        <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/>
+        <path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/>
+        <path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/>
+        <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/>
+        <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
+      </svg>
+      <span class="lc-dbg-btn-label">${L.debugBtn}</span>
+    `;
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (state.sessionState === "idle") {
+        startNativeDebug();
+      } else {
+        openDebugPanel();
+      }
+    });
+    return btn;
+  }
+
+  function bindTabButtonEvents(tab) {
+    if (!tab || tab.dataset.lcTabBound === "1") return;
+    tab.dataset.lcTabBound = "1";
+    tab.tabIndex = 0;
+    tab.setAttribute("aria-selected", state.panelOpen ? "true" : "false");
+    const activateTab = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      openDebugPanel();
+    };
+    const stopPropagationOnly = (e) => {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    };
+    // flexlayout-react initiates tab drag/capture on pointerdown/mousedown and swallows click
+    tab.addEventListener("pointerdown", activateTab);
+    tab.addEventListener("mousedown", activateTab);
+    tab.addEventListener("touchstart", activateTab, { passive: false });
+    tab.addEventListener("click", activateTab);
+    tab.addEventListener("pointerup", stopPropagationOnly);
+    tab.addEventListener("mouseup", stopPropagationOnly);
+    tab.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        openDebugPanel();
+      }
+    });
+  }
+
+  function createTabButton() {
+    const tab = document.createElement("div");
+    tab.id = "lc-debug-tab-btn";
+    tab.setAttribute("role", "tab");
+    tab.innerHTML = `
+      <svg class="lc-dbg-tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/>
+        <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/>
+        <path d="M12 20v-9"/><path d="M6 13H2"/><path d="M22 13h-4"/>
+        <path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
+        <path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/>
+      </svg>
+      <span>${L.tabTitle}</span>
+      <span class="lc-dbg-tab-dot"></span>
+    `;
+    bindTabButtonEvents(tab);
+    return tab;
+  }
+
+  function ensurePanelHost() {
+    if (!panelHostEl) {
+      panelHostEl = document.createElement("div");
+      panelHostEl.id = "lc-debug-panel-host";
+      // LeetCode's flexlayout tabset (our ancestor) has a non-passive wheel
+      // handler that cancels the event, so the panel's own scroll areas never
+      // scrolled. Stop wheel/touch events at the host; the browser still
+      // scrolls the inner .scroll element under the pointer.
+      for (const type of ["wheel", "touchmove"]) {
+        panelHostEl.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+      }
+      buildPanelShadowDom(panelHostEl);
+      renderBreakpoints();
+    }
+    return panelHostEl;
+  }
+
+  chrome.runtime.onMessage.addListener(message => {
+    if (message.type === "OPEN_DEBUG") {
+      ensureMounted();
+      openDebugPanel();
+    }
+  });
+
+  function openDebugPanel() {
+    state.panelOpen = true;
+    ensureMounted();
+    if (panelHostEl) {
+      panelHostEl.style.display = "flex";
+      if (!state.usingFallbackDrawer && panelHostEl.parentElement) {
+        panelHostEl.parentElement.scrollTop = 0;
+      }
+    }
+    if (tabBtnEl) {
+      tabBtnEl.classList.add("lc-dbg-tab-active");
+      tabBtnEl.setAttribute("aria-selected", "true");
+    }
+  }
+
+  function closeDebugPanel() {
+    state.panelOpen = false;
+    if (panelHostEl) panelHostEl.style.display = "none";
+    if (tabBtnEl) {
+      tabBtnEl.classList.remove("lc-dbg-tab-active");
+      tabBtnEl.setAttribute("aria-selected", "false");
+    }
+  }
+
+  function ensureMounted() {
+    if (!window.__LC_DEBUG_CONTENT__?.getProblemSlug?.()) return;
+    ensureHostStyles();
+    initMonacoBridge();
+    ensureFloatingBar();
+
+    if (!topBtnEl || !document.contains(topBtnEl)) {
+      const topAnchor = findTopToolbarAnchor();
+      if (topAnchor) {
+        topBtnEl = document.getElementById("lc-debug-native-btn") || createTopButton();
+        topAnchor.container.appendChild(topBtnEl);
+      }
+    }
+
+    const host = ensurePanelHost();
+    const bottomAnchor = findBottomPanelAnchor();
+
+    if (bottomAnchor) {
+      state.usingFallbackDrawer = false;
+      host.classList.remove("lc-dbg-panel-drawer", "drawer-mode");
+      host.classList.add("lc-dbg-panel-inline");
+
+      if (!tabBtnEl || !document.contains(tabBtnEl)) {
+        tabBtnEl = document.getElementById("lc-debug-tab-btn") || createTabButton();
+        bindTabButtonEvents(tabBtnEl);
+        const divider = document.getElementById("lc-debug-tab-divider") || document.createElement("div");
+        divider.id = "lc-debug-tab-divider";
+        bottomAnchor.tabbar.appendChild(divider);
+        bottomAnchor.tabbar.appendChild(tabBtnEl);
+      }
+
+      if (observedTabbar !== bottomAnchor.tabbar) {
+        observedTabbar = bottomAnchor.tabbar;
+        const isDebugTabTarget = (target) =>
+          Boolean(target && target.closest && target.closest("#lc-debug-tab-btn, #lc-debug-tab-divider"));
+        const onTabbarInteract = (e) => {
+          if (isDebugTabTarget(e.target)) return;
+          closeDebugPanel();
+        };
+        bottomAnchor.tabbar.addEventListener("pointerdown", onTabbarInteract, true);
+        bottomAnchor.tabbar.addEventListener("mousedown", onTabbarInteract, true);
+        bottomAnchor.tabbar.addEventListener("click", onTabbarInteract, true);
+      }
+
+      const containerStyle = getComputedStyle(bottomAnchor.contentContainer);
+      if (containerStyle.position === "static") {
+        bottomAnchor.contentContainer.style.position = "relative";
+      }
+      if (host.parentElement !== bottomAnchor.contentContainer) {
+        bottomAnchor.contentContainer.appendChild(host);
+      }
+    } else {
+      state.usingFallbackDrawer = true;
+      host.classList.remove("lc-dbg-panel-inline");
+      host.classList.add("lc-dbg-panel-drawer", "drawer-mode");
+      if (host.parentElement !== document.body && document.body) {
+        document.body.appendChild(host);
+      }
+    }
+
+    host.style.display = state.panelOpen ? "flex" : "none";
+    updateControls();
+  }
+
+  // ==========================================================================
+  // Keyboard Shortcuts, Resize & SPA Route Watcher
+  // ==========================================================================
+
+  window.addEventListener("keydown", (e) => {
+    if (state.sessionState !== "paused") return;
+    if (e.key === "F8") {
+      e.preventDefault();
+      sendStepCommand("continue");
+    } else if (e.key === "F10") {
+      e.preventDefault();
+      sendStepCommand("stepOver");
+    } else if (e.key === "F11") {
+      e.preventDefault();
+      sendStepCommand(e.shiftKey ? "stepOut" : "stepInto");
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (state.sessionState !== "idle") positionFloatingBar();
+  });
+
+  function checkRouteChange() {
+    const slug = window.__LC_DEBUG_CONTENT__?.getProblemSlug?.() || "";
+    if (slug && slug !== state.slug) {
+      if (state.slug) {
+        if (state.sessionState !== "idle") sendStepCommand("quit");
+        resetMonacoBridge();
+        state.metaData = null;
+      }
+      state.slug = slug;
+    }
+  }
+
+  let mountTimer = null;
+  function scheduleMount() {
+    if (mountTimer) return;
+    mountTimer = setTimeout(() => {
+      mountTimer = null;
+      checkRouteChange();
+      ensureMounted();
+    }, 250);
+  }
+
+  // Follow LeetCode's light/dark toggle (class on <html>) immediately.
+  new MutationObserver(syncThemeClasses).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+
+  const observer = new MutationObserver(scheduleMount);
+  if (document.body) {
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  checkRouteChange();
+  ensureMounted();
+  setTimeout(ensureMounted, 1200);
+  setTimeout(ensureMounted, 3000);
+})();

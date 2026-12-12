@@ -1,9 +1,15 @@
 # Generated disk images, bundles, build dirs, and logs
 *.ext4
 *.erofs
+*.kwsnap*
 *.tar
 *.log
 *.wasm
+*.wasm.dr
 __pycache__/
-extension/vendor/
 cpp-clang/build-clang-wasm/
+test_cdp_shots/
+dist/
+assets/*.stage-*/
+dogfood-output/
+node_modules/

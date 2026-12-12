@@ -9,9 +9,12 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ASSETS_DIR="$LC_DIR/assets"
-MKFS_EROFS="/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
+MKFS_EROFS="${MKFS_EROFS:-mkfs.erofs}"
 TAR_OUT="$ASSETS_DIR/lang-java.tar"
 EROFS_OUT="$ASSETS_DIR/lang-java.erofs"
+if [ "${1:-}" = "--kotlin-base" ]; then
+    EROFS_OUT="$ASSETS_DIR/kotlin-base.erofs"
+fi
 UPDATE_ONLY=0
 if [ "${1:-}" = "--update-classes" ] && [ -f "$EROFS_OUT" ]; then
     UPDATE_ONLY=1
@@ -28,14 +31,16 @@ else
 fi
 
 node --experimental-wasm-jspi - "$LC_DIR" "$EROFS_OUT" "$UPDATE_ONLY" <<'EOF'
-import { createKernel, directBackend, fetchDistro, nodeFs } from "/data/unkernel/js/node.ts";
+const { sdk, kernel } = await import(`${process.argv[2]}/scripts/sdk.mjs`);
+const { createKernel, directBackend, fetchDistro, nodeFs } = sdk;
 
 const lcDir = process.argv[2];
 const erofsOut = process.argv[3];
 const updateOnly = process.argv[4] === "1";
 
-const distro = updateOnly ? erofsOut : await fetchDistro("alpine");
+const distro = updateOnly ? erofsOut : process.env.ALPINE_EROFS || await fetchDistro("alpine");
 const vm = await createKernel({
+	kernel,
 	distro,
 	net: updateOnly ? undefined : directBackend(),
 	mounts: {
@@ -50,20 +55,48 @@ if ! grep -q '^[^#].*community' /etc/apk/repositories; then
     MAIN_URL=$(grep '^[^#].*/main' /etc/apk/repositories | head -n 1)
     echo "$MAIN_URL" | sed 's|/main$|/community|' >> /etc/apk/repositories
 fi
-echo "[guest] Installing openjdk21-jdk..."
-apk add --no-cache openjdk21-jdk
+echo "[guest] Installing openjdk21-jdk + runtime deps..."
+apk add --no-cache openjdk21-jdk zlib libstdc++ libgcc
 
-echo "[guest] Trimming unneeded JDK files (jmods, src.zip, man, demo, legal)..."
+echo "[guest] Building minimal jlink runtime (java.base, java.compiler, jdk.compiler, java.management)..."
 JVM_DIR=/usr/lib/jvm/java-21-openjdk
+rm -rf /opt/lc-debug/jre
+"$JVM_DIR/bin/jlink" \
+    -J-XX:TieredStopAtLevel=1 -J-XX:CICompilerCount=1 \
+    --add-modules java.base,java.compiler,jdk.compiler,java.management${erofsOut.endsWith("kotlin-base.erofs") ? ",java.desktop,java.logging,java.naming,jdk.unsupported,jdk.zipfs" : ""} \
+    --strip-java-debug-attributes \
+    --no-header-files \
+    --no-man-pages \
+    --compress=zip-0 \
+    --output /opt/lc-debug/jre
+
+# Remove ct.sym (only for javac --release <older>) and unused tools/CDS archives
+rm -f \
+    /opt/lc-debug/jre/lib/ct.sym \
+    /opt/lc-debug/jre/lib/server/classes*.jsa \
+    /opt/lc-debug/jre/bin/keytool \
+    /opt/lc-debug/jre/bin/serialver
+
+echo "[guest] Purging full openjdk21-jdk and X11/ALSA/font deps..."
+apk del --no-cache openjdk21-jdk
+ln -sf /opt/lc-debug/jre/bin/java /usr/bin/java
+ln -sf /opt/lc-debug/jre/bin/javac /usr/bin/javac
+
+echo "[guest] Pruning apk, docs, and unused libs..."
 rm -rf \
-    "$JVM_DIR/jmods" \
-    "$JVM_DIR/lib/src.zip" \
-    "$JVM_DIR/man" \
-    "$JVM_DIR/demo" \
-    "$JVM_DIR/legal" \
-    "$JVM_DIR/include" \
     /usr/share/doc \
-    /usr/share/man
+    /usr/share/man \
+    /usr/share/info \
+    /usr/share/ca-certificates \
+    /usr/share/apk \
+    /etc/ssl \
+    /etc/apk \
+    /lib/apk \
+    /sbin/apk \
+    /usr/lib/libapk.so* \
+    /usr/lib/libcrypto.so* \
+    /usr/lib/libssl.so* \
+    /usr/lib/libbrotli*.so*
 `;
 
 const guestScript = `
@@ -107,13 +140,13 @@ try {
 		process.exit(res.exitCode);
 	}
 } finally {
-	try { vm.kill(); } catch {}
+	await vm.stop();
 }
 process.exit(0);
 EOF
 
-echo "[make_java_erofs] Building $EROFS_OUT with mkfs.erofs..."
-"$MKFS_EROFS" -L kwroot -zzstd,3 -C65536 --tar=f "$EROFS_OUT.tmp" "$TAR_OUT"
+echo "[make_java_erofs] Building $EROFS_OUT with mkfs.erofs (-zzstd,19 -C65536)..."
+"$MKFS_EROFS" -L kwroot -zzstd,19 -C65536 --tar=f "$EROFS_OUT.tmp" "$TAR_OUT"
 mv -f "$EROFS_OUT.tmp" "$EROFS_OUT"
 rm -f "$TAR_OUT"
 ls -lh "$EROFS_OUT"

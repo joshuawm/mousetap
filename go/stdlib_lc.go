@@ -45,6 +45,37 @@ func capturedPrintln(a ...any) (int, error) {
 	return len(s), nil
 }
 
+// _sortInterfaceWrapper is an interface wrapper for sort.Interface, mirroring the
+// shape yaegi's stdlib exports (fields prefixed W, first field IValue). It lets
+// interpreted user types (e.g. custom Len/Less/Swap) satisfy the binary
+// sort.Sort/Stable/Reverse parameters.
+type _sortInterfaceWrapper struct {
+	IValue interface{}
+	WLen   func() int
+	WLess  func(i, j int) bool
+	WSwap  func(i, j int)
+}
+
+func (W _sortInterfaceWrapper) Len() int           { return W.WLen() }
+func (W _sortInterfaceWrapper) Less(i, j int) bool { return W.WLess(i, j) }
+func (W _sortInterfaceWrapper) Swap(i, j int)      { W.WSwap(i, j) }
+
+// _heapInterfaceWrapper is an interface wrapper for container/heap.Interface.
+type _heapInterfaceWrapper struct {
+	IValue interface{}
+	WLen   func() int
+	WLess  func(i, j int) bool
+	WPop   func() any
+	WPush  func(x any)
+	WSwap  func(i, j int)
+}
+
+func (W _heapInterfaceWrapper) Len() int           { return W.WLen() }
+func (W _heapInterfaceWrapper) Less(i, j int) bool { return W.WLess(i, j) }
+func (W _heapInterfaceWrapper) Pop() any           { return W.WPop() }
+func (W _heapInterfaceWrapper) Push(x any)         { W.WPush(x) }
+func (W _heapInterfaceWrapper) Swap(i, j int)      { W.WSwap(i, j) }
+
 // buildCuratedSymbols returns a compact, LeetCode-focused Go stdlib + lcdebug/rt symbol map.
 func buildCuratedSymbols() interp.Exports {
 	return interp.Exports{
@@ -55,6 +86,7 @@ func buildCuratedSymbols() interp.Exports {
 			"Exit":       reflect.ValueOf(rtExit),
 			"ShouldStop": reflect.ValueOf(rtShouldStop),
 			"Pause":      reflect.ValueOf(rtPause),
+			"Yield":      reflect.ValueOf(rtYield),
 		},
 		"fmt/fmt": {
 			"Print":    reflect.ValueOf(capturedPrint),
@@ -82,32 +114,33 @@ func buildCuratedSymbols() interp.Exports {
 			"StringSlice":   reflect.ValueOf((*sort.StringSlice)(nil)),
 			"Float64Slice":  reflect.ValueOf((*sort.Float64Slice)(nil)),
 			"Interface":     reflect.ValueOf((*sort.Interface)(nil)),
+			"_Interface":    reflect.ValueOf((*_sortInterfaceWrapper)(nil)),
 		},
 		"math/math": {
-			"MaxInt":    reflect.ValueOf(math.MaxInt),
-			"MinInt":    reflect.ValueOf(math.MinInt),
-			"MaxInt32":  reflect.ValueOf(math.MaxInt32),
-			"MinInt32":  reflect.ValueOf(math.MinInt32),
-			"MaxInt64":  reflect.ValueOf(math.MaxInt64),
-			"MinInt64":  reflect.ValueOf(math.MinInt64),
-			"MaxUint32": reflect.ValueOf(math.MaxUint32),
+			"MaxInt":     reflect.ValueOf(math.MaxInt),
+			"MinInt":     reflect.ValueOf(math.MinInt),
+			"MaxInt32":   reflect.ValueOf(math.MaxInt32),
+			"MinInt32":   reflect.ValueOf(math.MinInt32),
+			"MaxInt64":   reflect.ValueOf(math.MaxInt64),
+			"MinInt64":   reflect.ValueOf(math.MinInt64),
+			"MaxUint32":  reflect.ValueOf(math.MaxUint32),
 			"MaxFloat64": reflect.ValueOf(math.MaxFloat64),
-			"Inf":       reflect.ValueOf(math.Inf),
-			"NaN":       reflect.ValueOf(math.NaN),
-			"IsNaN":     reflect.ValueOf(math.IsNaN),
-			"IsInf":     reflect.ValueOf(math.IsInf),
-			"Abs":       reflect.ValueOf(math.Abs),
-			"Max":       reflect.ValueOf(math.Max),
-			"Min":       reflect.ValueOf(math.Min),
-			"Sqrt":      reflect.ValueOf(math.Sqrt),
-			"Pow":       reflect.ValueOf(math.Pow),
-			"Floor":     reflect.ValueOf(math.Floor),
-			"Ceil":      reflect.ValueOf(math.Ceil),
-			"Round":     reflect.ValueOf(math.Round),
-			"Log":       reflect.ValueOf(math.Log),
-			"Log2":      reflect.ValueOf(math.Log2),
-			"Log10":     reflect.ValueOf(math.Log10),
-			"Mod":       reflect.ValueOf(math.Mod),
+			"Inf":        reflect.ValueOf(math.Inf),
+			"NaN":        reflect.ValueOf(math.NaN),
+			"IsNaN":      reflect.ValueOf(math.IsNaN),
+			"IsInf":      reflect.ValueOf(math.IsInf),
+			"Abs":        reflect.ValueOf(math.Abs),
+			"Max":        reflect.ValueOf(math.Max),
+			"Min":        reflect.ValueOf(math.Min),
+			"Sqrt":       reflect.ValueOf(math.Sqrt),
+			"Pow":        reflect.ValueOf(math.Pow),
+			"Floor":      reflect.ValueOf(math.Floor),
+			"Ceil":       reflect.ValueOf(math.Ceil),
+			"Round":      reflect.ValueOf(math.Round),
+			"Log":        reflect.ValueOf(math.Log),
+			"Log2":       reflect.ValueOf(math.Log2),
+			"Log10":      reflect.ValueOf(math.Log10),
+			"Mod":        reflect.ValueOf(math.Mod),
 		},
 		"math/bits/bits": {
 			"OnesCount":     reflect.ValueOf(bits.OnesCount),
@@ -181,12 +214,13 @@ func buildCuratedSymbols() interp.Exports {
 			"ToUpper":  reflect.ValueOf(unicode.ToUpper),
 		},
 		"container/heap/heap": {
-			"Init":      reflect.ValueOf(heap.Init),
-			"Push":      reflect.ValueOf(heap.Push),
-			"Pop":       reflect.ValueOf(heap.Pop),
-			"Fix":       reflect.ValueOf(heap.Fix),
-			"Remove":    reflect.ValueOf(heap.Remove),
-			"Interface": reflect.ValueOf((*heap.Interface)(nil)),
+			"Init":       reflect.ValueOf(heap.Init),
+			"Push":       reflect.ValueOf(heap.Push),
+			"Pop":        reflect.ValueOf(heap.Pop),
+			"Fix":        reflect.ValueOf(heap.Fix),
+			"Remove":     reflect.ValueOf(heap.Remove),
+			"Interface":  reflect.ValueOf((*heap.Interface)(nil)),
+			"_Interface": reflect.ValueOf((*_heapInterfaceWrapper)(nil)),
 		},
 		"container/list/list": {
 			"New":     reflect.ValueOf(list.New),

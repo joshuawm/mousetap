@@ -25,6 +25,118 @@ const FILES = {
     path: path.join(ROOT, "lang-cpp.erofs"),
     mime: "application/octet-stream",
   },
+  "/lang-rust.erofs": {
+    path: path.join(ROOT, "lang-rust.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-php.erofs": {
+    path: path.join(ROOT, "lang-php.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-ruby.erofs": {
+    path: path.join(ROOT, "lang-ruby.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-csharp.erofs": {
+    path: path.join(ROOT, "lang-csharp.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-kotlin.erofs": {
+    path: path.join(ROOT, "lang-kotlin.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-dart.erofs": {
+    path: path.join(ROOT, "lang-dart.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-swift.erofs": {
+    path: path.join(ROOT, "lang-swift.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-beam.erofs": {
+    path: path.join(ROOT, "lang-beam.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-racket.erofs": {
+    path: path.join(ROOT, "lang-racket.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/lang-scala.erofs": {
+    path: path.join(ROOT, "lang-scala.erofs"),
+    mime: "application/octet-stream",
+  },
+  "/snap-python.kwsnap.dr": {
+    path: path.join(ROOT, "snap-python.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-java.kwsnap.dr": {
+    path: path.join(ROOT, "snap-java.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-cpp.kwsnap.dr": {
+    path: path.join(ROOT, "snap-cpp.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-rust.kwsnap.dr": {
+    path: path.join(ROOT, "snap-rust.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-php.kwsnap.dr": {
+    path: path.join(ROOT, "snap-php.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-ruby.kwsnap.dr": {
+    path: path.join(ROOT, "snap-ruby.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-csharp.kwsnap.dr": {
+    path: path.join(ROOT, "snap-csharp.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-kotlin.kwsnap.dr": {
+    path: path.join(ROOT, "snap-kotlin.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-dart.kwsnap.dr": {
+    path: path.join(ROOT, "snap-dart.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-swift.kwsnap.dr": {
+    path: path.join(ROOT, "snap-swift.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-erlang.kwsnap.dr": {
+    path: path.join(ROOT, "snap-erlang.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-elixir.kwsnap.dr": {
+    path: path.join(ROOT, "snap-elixir.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-racket.kwsnap.dr": {
+    path: path.join(ROOT, "snap-racket.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/snap-scala.kwsnap.dr": {
+    path: path.join(ROOT, "snap-scala.kwsnap.dr"),
+    mime: "application/octet-stream",
+  },
+  "/llvm.wasm.dr": {
+    path: path.join(ROOT, "llvm.wasm.dr"),
+    mime: "application/octet-stream",
+  },
+  "/rustc.wasm.dr": {
+    path: path.join(ROOT, "rustc.wasm.dr"),
+    mime: "application/octet-stream",
+  },
+  "/swift-frontend.wasm.dr": {
+    path: path.join(ROOT, "swift-frontend.wasm.dr"),
+    mime: "application/octet-stream",
+  },
+  "/wasi-manifest.json": {
+    path: path.join(ROOT, "wasi-manifest.json"),
+    mime: "application/json",
+  },
   "/go_dbg.wasm": {
     path: path.join(ROOT, "../go/go_dbg.wasm"),
     mime: "application/wasm",

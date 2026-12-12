@@ -1,0 +1,795 @@
+{
+  "_comment": "Shared call-plan compatibility cases. metaData is copied from LeetCode (languages lists trimmed). Each case runs through src/protocol/problem_spec.js and every language listed under code. expect.unsupported means the planner must reject it before any VM starts.",
+  "cases": [
+    {
+      "name": "fn_two_sum",
+      "category": "function/array",
+      "metaData": {
+        "name": "twoSum",
+        "params": [
+          {
+            "name": "nums",
+            "type": "integer[]"
+          },
+          {
+            "name": "target",
+            "type": "integer"
+          }
+        ],
+        "return": {
+          "type": "integer[]"
+        }
+      },
+      "testCase": "[2,7,11,15]\n9",
+      "expect": {
+        "value": [
+          0,
+          1
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def twoSum(self, nums: List[int], target: int) -> List[int]:\n        seen = {}\n        for i, x in enumerate(nums):\n            if target - x in seen:\n                return [seen[target - x], i]\n            seen[x] = i\n",
+        "cpp": "class Solution {\npublic:\n    vector<int> twoSum(vector<int>& nums, int target) {\n        unordered_map<int, int> seen;\n        for (int i = 0; i < (int)nums.size(); ++i) {\n            if (seen.count(target - nums[i])) return {seen[target - nums[i]], i};\n            seen[nums[i]] = i;\n        }\n        return {};\n    }\n};\n",
+        "java": "class Solution {\n    public int[] twoSum(int[] nums, int target) {\n        Map<Integer, Integer> seen = new HashMap<>();\n        for (int i = 0; i < nums.length; i++) {\n            if (seen.containsKey(target - nums[i])) return new int[]{seen.get(target - nums[i]), i};\n            seen.put(nums[i], i);\n        }\n        return new int[0];\n    }\n}\n"
+      }
+    },
+    {
+      "name": "fn_long_exact",
+      "category": "function/long",
+      "metaData": {
+        "name": "addOne",
+        "params": [
+          {
+            "name": "x",
+            "type": "long"
+          }
+        ],
+        "return": {
+          "type": "long"
+        }
+      },
+      "testCase": "9007199254740993",
+      "expect": {
+        "value": 9007199254740994
+      },
+      "code": {
+        "python": "class Solution:\n    def addOne(self, x: int) -> int:\n        return x + 1\n",
+        "cpp": "class Solution {\npublic:\n    long long addOne(long long x) { return x + 1; }\n};\n",
+        "java": "class Solution {\n    public long addOne(long x) { return x + 1; }\n}\n"
+      }
+    },
+    {
+      "name": "fn_rotate_in_place",
+      "category": "function/output.paramindex",
+      "metaData": {
+        "name": "rotate",
+        "params": [
+          {
+            "name": "nums",
+            "type": "integer[]"
+          },
+          {
+            "name": "k",
+            "type": "integer"
+          }
+        ],
+        "return": {
+          "type": "void"
+        },
+        "output": {
+          "paramindex": 0
+        }
+      },
+      "testCase": "[1,2,3,4,5,6,7]\n3",
+      "expect": {
+        "value": [
+          5,
+          6,
+          7,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def rotate(self, nums: List[int], k: int) -> None:\n        k %= len(nums)\n        nums[:] = nums[-k:] + nums[:-k]\n",
+        "cpp": "class Solution {\npublic:\n    void rotate(vector<int>& nums, int k) {\n        k %= nums.size();\n        std::rotate(nums.begin(), nums.end() - k, nums.end());\n    }\n};\n",
+        "java": "class Solution {\n    public void rotate(int[] nums, int k) {\n        int n = nums.length;\n        k %= n;\n        int[] copy = nums.clone();\n        for (int i = 0; i < n; i++) nums[(i + k) % n] = copy[i];\n    }\n}\n"
+      }
+    },
+    {
+      "name": "fn_list_of_lists",
+      "category": "function/list<list<integer>>",
+      "metaData": {
+        "name": "generate",
+        "params": [
+          {
+            "name": "numRows",
+            "type": "integer"
+          }
+        ],
+        "return": {
+          "type": "list<list<integer>>"
+        }
+      },
+      "testCase": "4",
+      "expect": {
+        "value": [
+          [
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            2,
+            1
+          ],
+          [
+            1,
+            3,
+            3,
+            1
+          ]
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def generate(self, numRows: int) -> List[List[int]]:\n        rows = [[1]]\n        for _ in range(numRows - 1):\n            r = rows[-1]\n            rows.append([1] + [r[i] + r[i + 1] for i in range(len(r) - 1)] + [1])\n        return rows\n",
+        "cpp": "class Solution {\npublic:\n    vector<vector<int>> generate(int numRows) {\n        vector<vector<int>> rows{{1}};\n        for (int n = 1; n < numRows; ++n) {\n            vector<int> r{1};\n            for (size_t i = 0; i + 1 < rows.back().size(); ++i) r.push_back(rows.back()[i] + rows.back()[i + 1]);\n            r.push_back(1);\n            rows.push_back(r);\n        }\n        return rows;\n    }\n};\n",
+        "java": "class Solution {\n    public List<List<Integer>> generate(int numRows) {\n        List<List<Integer>> rows = new ArrayList<>();\n        rows.add(Arrays.asList(1));\n        for (int n = 1; n < numRows; n++) {\n            List<Integer> prev = rows.get(rows.size() - 1), r = new ArrayList<>();\n            r.add(1);\n            for (int i = 0; i + 1 < prev.size(); i++) r.add(prev.get(i) + prev.get(i + 1));\n            r.add(1);\n            rows.add(r);\n        }\n        return rows;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "fn_merge_k_lists",
+      "category": "function/ListNode[]",
+      "metaData": {
+        "name": "mergeKLists",
+        "params": [
+          {
+            "name": "lists",
+            "type": "ListNode[]"
+          }
+        ],
+        "return": {
+          "type": "ListNode"
+        }
+      },
+      "testCase": "[[1,4,5],[1,3,4],[2,6]]",
+      "expect": {
+        "value": [
+          1,
+          1,
+          2,
+          3,
+          4,
+          4,
+          5,
+          6
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def mergeKLists(self, lists: List[Optional[ListNode]]) -> Optional[ListNode]:\n        vals = []\n        for node in lists:\n            while node:\n                vals.append(node.val)\n                node = node.next\n        dummy = cur = ListNode()\n        for v in sorted(vals):\n            cur.next = ListNode(v)\n            cur = cur.next\n        return dummy.next\n",
+        "cpp": "class Solution {\npublic:\n    ListNode* mergeKLists(vector<ListNode*>& lists) {\n        vector<int> vals;\n        for (ListNode* n : lists) for (; n; n = n->next) vals.push_back(n->val);\n        sort(vals.begin(), vals.end());\n        ListNode dummy;\n        ListNode* cur = &dummy;\n        for (int v : vals) { cur->next = new ListNode(v); cur = cur->next; }\n        return dummy.next;\n    }\n};\n",
+        "java": "class Solution {\n    public ListNode mergeKLists(ListNode[] lists) {\n        List<Integer> vals = new ArrayList<>();\n        for (ListNode n : lists) for (; n != null; n = n.next) vals.add(n.val);\n        Collections.sort(vals);\n        ListNode dummy = new ListNode(0), cur = dummy;\n        for (int v : vals) { cur.next = new ListNode(v); cur = cur.next; }\n        return dummy.next;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "fn_char_grid",
+      "category": "function/character[][]",
+      "metaData": {
+        "name": "numIslands",
+        "params": [
+          {
+            "name": "grid",
+            "type": "character[][]"
+          }
+        ],
+        "return": {
+          "type": "integer"
+        }
+      },
+      "testCase": "[[\"1\",\"1\",\"0\"],[\"0\",\"1\",\"0\"],[\"0\",\"0\",\"1\"]]",
+      "expect": {
+        "value": 2
+      },
+      "code": {
+        "python": "class Solution:\n    def numIslands(self, grid: List[List[str]]) -> int:\n        seen = set()\n        def dfs(r, c):\n            if (r, c) in seen or not (0 <= r < len(grid) and 0 <= c < len(grid[0])) or grid[r][c] != '1':\n                return\n            seen.add((r, c))\n            for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):\n                dfs(r + dr, c + dc)\n        n = 0\n        for r in range(len(grid)):\n            for c in range(len(grid[0])):\n                if grid[r][c] == '1' and (r, c) not in seen:\n                    dfs(r, c)\n                    n += 1\n        return n\n",
+        "cpp": "class Solution {\npublic:\n    void dfs(vector<vector<char>>& g, int r, int c) {\n        if (r < 0 || c < 0 || r >= (int)g.size() || c >= (int)g[0].size() || g[r][c] != '1') return;\n        g[r][c] = '0';\n        dfs(g, r + 1, c); dfs(g, r - 1, c); dfs(g, r, c + 1); dfs(g, r, c - 1);\n    }\n    int numIslands(vector<vector<char>>& grid) {\n        int n = 0;\n        for (int r = 0; r < (int)grid.size(); ++r)\n            for (int c = 0; c < (int)grid[0].size(); ++c)\n                if (grid[r][c] == '1') { dfs(grid, r, c); ++n; }\n        return n;\n    }\n};\n",
+        "java": "class Solution {\n    void dfs(char[][] g, int r, int c) {\n        if (r < 0 || c < 0 || r >= g.length || c >= g[0].length || g[r][c] != '1') return;\n        g[r][c] = '0';\n        dfs(g, r + 1, c); dfs(g, r - 1, c); dfs(g, r, c + 1); dfs(g, r, c - 1);\n    }\n    public int numIslands(char[][] grid) {\n        int n = 0;\n        for (int r = 0; r < grid.length; r++)\n            for (int c = 0; c < grid[0].length; c++)\n                if (grid[r][c] == '1') { dfs(grid, r, c); n++; }\n        return n;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "design_min_stack",
+      "category": "design",
+      "metaData": {
+        "classname": "MinStack",
+        "constructor": {
+          "params": []
+        },
+        "methods": [
+          {
+            "params": [
+              {
+                "type": "integer",
+                "name": "value"
+              }
+            ],
+            "return": {
+              "type": "void"
+            },
+            "name": "push"
+          },
+          {
+            "params": [],
+            "return": {
+              "type": "void"
+            },
+            "name": "pop"
+          },
+          {
+            "params": [],
+            "return": {
+              "type": "integer"
+            },
+            "name": "top"
+          },
+          {
+            "params": [],
+            "return": {
+              "type": "integer"
+            },
+            "name": "getMin"
+          }
+        ],
+        "return": {
+          "type": "boolean"
+        },
+        "systemdesign": true
+      },
+      "testCase": "[\"MinStack\",\"push\",\"push\",\"push\",\"getMin\",\"pop\",\"top\",\"getMin\"]\n[[],[-2],[0],[-3],[],[],[],[]]",
+      "expect": {
+        "value": [
+          null,
+          null,
+          null,
+          null,
+          -3,
+          null,
+          0,
+          -2
+        ]
+      },
+      "code": {
+        "python": "class MinStack:\n    def __init__(self):\n        self.s = []\n        self.m = []\n\n    def push(self, value: int) -> None:\n        self.s.append(value)\n        self.m.append(min(value, self.m[-1]) if self.m else value)\n\n    def pop(self) -> None:\n        self.s.pop()\n        self.m.pop()\n\n    def top(self) -> int:\n        return self.s[-1]\n\n    def getMin(self) -> int:\n        return self.m[-1]\n",
+        "javascript": "class MinStack {\n  constructor() { this.s = []; this.m = []; }\n  push(v) { this.s.push(v); this.m.push(this.m.length ? Math.min(v, this.m[this.m.length - 1]) : v); }\n  pop() { this.s.pop(); this.m.pop(); }\n  top() { return this.s[this.s.length - 1]; }\n  getMin() { return this.m[this.m.length - 1]; }\n}\n",
+        "cpp": "class MinStack {\npublic:\n    vector<int> s, m;\n    MinStack() {}\n    void push(int value) {\n        s.push_back(value);\n        m.push_back(m.empty() ? value : min(value, m.back()));\n    }\n    void pop() { s.pop_back(); m.pop_back(); }\n    int top() { return s.back(); }\n    int getMin() { return m.back(); }\n};\n",
+        "java": "class MinStack {\n    private final Deque<int[]> s = new ArrayDeque<>();\n    public MinStack() {}\n    public void push(int value) {\n        int m = s.isEmpty() ? value : Math.min(value, s.peek()[1]);\n        s.push(new int[]{value, m});\n    }\n    public void pop() { s.pop(); }\n    public int top() { return s.peek()[0]; }\n    public int getMin() { return s.peek()[1]; }\n}\n"
+      }
+    },
+    {
+      "name": "design_lru_cache",
+      "category": "design",
+      "metaData": {
+        "classname": "LRUCache",
+        "maxbytesperline": 200000,
+        "constructor": {
+          "params": [
+            {
+              "type": "integer",
+              "name": "capacity"
+            }
+          ]
+        },
+        "methods": [
+          {
+            "name": "get",
+            "params": [
+              {
+                "type": "integer",
+                "name": "key"
+              }
+            ],
+            "return": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "put",
+            "params": [
+              {
+                "type": "integer",
+                "name": "key"
+              },
+              {
+                "type": "integer",
+                "name": "value"
+              }
+            ],
+            "return": {
+              "type": "void"
+            }
+          }
+        ],
+        "systemdesign": true
+      },
+      "testCase": "[\"LRUCache\",\"put\",\"put\",\"get\",\"put\",\"get\",\"put\",\"get\",\"get\",\"get\"]\n[[2],[1,1],[2,2],[1],[3,3],[2],[4,4],[1],[3],[4]]",
+      "expect": {
+        "value": [
+          null,
+          null,
+          null,
+          1,
+          null,
+          -1,
+          null,
+          -1,
+          3,
+          4
+        ]
+      },
+      "code": {
+        "python": "from collections import OrderedDict\n\nclass LRUCache:\n    def __init__(self, capacity: int):\n        self.cap = capacity\n        self.d = OrderedDict()\n\n    def get(self, key: int) -> int:\n        if key not in self.d:\n            return -1\n        self.d.move_to_end(key)\n        return self.d[key]\n\n    def put(self, key: int, value: int) -> None:\n        self.d[key] = value\n        self.d.move_to_end(key)\n        if len(self.d) > self.cap:\n            self.d.popitem(last=False)\n",
+        "javascript": "var LRUCache = function(capacity) { this.cap = capacity; this.m = new Map(); };\nLRUCache.prototype.get = function(key) {\n  if (!this.m.has(key)) return -1;\n  const v = this.m.get(key); this.m.delete(key); this.m.set(key, v); return v;\n};\nLRUCache.prototype.put = function(key, value) {\n  this.m.delete(key); this.m.set(key, value);\n  if (this.m.size > this.cap) this.m.delete(this.m.keys().next().value);\n};\n",
+        "cpp": "class LRUCache {\npublic:\n    int cap;\n    list<pair<int, int>> order;\n    unordered_map<int, list<pair<int, int>>::iterator> pos;\n    LRUCache(int capacity) : cap(capacity) {}\n    int get(int key) {\n        auto it = pos.find(key);\n        if (it == pos.end()) return -1;\n        order.splice(order.begin(), order, it->second);\n        return it->second->second;\n    }\n    void put(int key, int value) {\n        auto it = pos.find(key);\n        if (it != pos.end()) {\n            it->second->second = value;\n            order.splice(order.begin(), order, it->second);\n            return;\n        }\n        if ((int)order.size() == cap) {\n            pos.erase(order.back().first);\n            order.pop_back();\n        }\n        order.emplace_front(key, value);\n        pos[key] = order.begin();\n    }\n};\n",
+        "java": "class LRUCache extends LinkedHashMap<Integer, Integer> {\n    private final int cap;\n    public LRUCache(int capacity) {\n        super(16, 0.75f, true);\n        cap = capacity;\n    }\n    public int get(int key) { return super.getOrDefault(key, -1); }\n    public void put(int key, int value) { super.put(key, value); }\n    @Override\n    protected boolean removeEldestEntry(Map.Entry<Integer, Integer> e) { return size() > cap; }\n}\n"
+      }
+    },
+    {
+      "name": "design_trie_strings",
+      "category": "design/string args",
+      "metaData": {
+        "classname": "Trie",
+        "constructor": {
+          "params": []
+        },
+        "methods": [
+          {
+            "params": [
+              {
+                "type": "string",
+                "name": "word"
+              }
+            ],
+            "name": "insert",
+            "return": {
+              "type": "void"
+            }
+          },
+          {
+            "params": [
+              {
+                "type": "string",
+                "name": "word"
+              }
+            ],
+            "name": "search",
+            "return": {
+              "type": "boolean"
+            }
+          },
+          {
+            "params": [
+              {
+                "type": "string",
+                "name": "prefix"
+              }
+            ],
+            "name": "startsWith",
+            "return": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "return": {
+          "type": "boolean"
+        },
+        "systemdesign": true
+      },
+      "testCase": "[\"Trie\",\"insert\",\"search\",\"search\",\"startsWith\",\"insert\",\"search\"]\n[[],[\"apple\"],[\"apple\"],[\"app\"],[\"app\"],[\"app\"],[\"app\"]]",
+      "expect": {
+        "value": [
+          null,
+          null,
+          true,
+          false,
+          true,
+          null,
+          true
+        ]
+      },
+      "code": {
+        "python": "class Trie:\n    def __init__(self):\n        self.words = set()\n\n    def insert(self, word: str) -> None:\n        self.words.add(word)\n\n    def search(self, word: str) -> bool:\n        return word in self.words\n\n    def startsWith(self, prefix: str) -> bool:\n        return any(w.startswith(prefix) for w in self.words)\n",
+        "javascript": "class Trie {\n  constructor() { this.w = new Set(); }\n  insert(x) { this.w.add(x); }\n  search(x) { return this.w.has(x); }\n  startsWith(p) { for (const x of this.w) if (x.startsWith(p)) return true; return false; }\n}\n",
+        "cpp": "class Trie {\npublic:\n    set<string> words;\n    Trie() {}\n    void insert(string word) { words.insert(word); }\n    bool search(string word) { return words.count(word) > 0; }\n    bool startsWith(string prefix) {\n        auto it = words.lower_bound(prefix);\n        return it != words.end() && it->compare(0, prefix.size(), prefix) == 0;\n    }\n};\n",
+        "java": "class Trie {\n    private final TreeSet<String> words = new TreeSet<>();\n    public Trie() {}\n    public void insert(String word) { words.add(word); }\n    public boolean search(String word) { return words.contains(word); }\n    public boolean startsWith(String prefix) {\n        String c = words.ceiling(prefix);\n        return c != null && c.startsWith(prefix);\n    }\n}\n"
+      }
+    },
+    {
+      "name": "nary_max_depth",
+      "category": "Node/nary",
+      "metaData": {
+        "name": "maxDepth",
+        "params": [
+          {
+            "name": "root",
+            "type": "integer"
+          }
+        ],
+        "return": {
+          "type": "integer"
+        },
+        "manual": true,
+        "typescriptCustomType": "class _Node {\n    val: number\n    children: _Node[]\n\n    constructor(val?: number, children?: _Node[]) {\n        this.val = (val===undefined ? 0 : val)\n        this.children = (children===undefined ? [] : children)\n    }\n}"
+      },
+      "testCase": "[1,null,3,2,4,null,5,6]",
+      "expect": {
+        "value": 3
+      },
+      "code": {
+        "python": "class Solution:\n    def maxDepth(self, root: 'Node') -> int:\n        if root is None:\n            return 0\n        return 1 + max((self.maxDepth(c) for c in root.children), default=0)\n",
+        "javascript": "var maxDepth = function(root) {\n  if (!root) return 0;\n  let d = 0;\n  for (const c of root.children) d = Math.max(d, maxDepth(c));\n  return d + 1;\n};\n",
+        "cpp": "class Solution {\npublic:\n    int maxDepth(Node* root) {\n        if (!root) return 0;\n        int best = 0;\n        for (Node* c : root->children) best = max(best, maxDepth(c));\n        return best + 1;\n    }\n};\n",
+        "java": "class Solution {\n    public int maxDepth(Node root) {\n        if (root == null) return 0;\n        int best = 0;\n        for (Node c : root.children) best = Math.max(best, maxDepth(c));\n        return best + 1;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "nary_level_order",
+      "category": "Node/nary",
+      "metaData": {
+        "name": "levelOrder",
+        "params": [
+          {
+            "name": "root",
+            "type": "integer"
+          }
+        ],
+        "return": {
+          "type": "list<list<integer>>"
+        },
+        "manual": true,
+        "typescriptCustomType": "class _Node {\n    val: number\n    children: _Node[]\n    \n    constructor(v: number) {\n        this.val = v;\n        this.children = [];\n    }\n}\n"
+      },
+      "testCase": "[1,null,2,3,4,5,null,null,6,7,null,8,null,9,10,null,null,11,null,12,null,13,null,null,14]",
+      "expect": {
+        "value": [
+          [
+            1
+          ],
+          [
+            2,
+            3,
+            4,
+            5
+          ],
+          [
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          [
+            11,
+            12,
+            13
+          ],
+          [
+            14
+          ]
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def levelOrder(self, root: 'Node') -> List[List[int]]:\n        out, level = [], [root] if root else []\n        while level:\n            out.append([n.val for n in level])\n            level = [c for n in level for c in n.children]\n        return out\n",
+        "javascript": "var levelOrder = function(root) {\n  const out = [];\n  let level = root ? [root] : [];\n  while (level.length) {\n    out.push(level.map((n) => n.val));\n    level = level.flatMap((n) => n.children);\n  }\n  return out;\n};\n",
+        "cpp": "class Solution {\npublic:\n    vector<vector<int>> levelOrder(Node* root) {\n        vector<vector<int>> out;\n        if (!root) return out;\n        queue<Node*> q;\n        q.push(root);\n        while (!q.empty()) {\n            vector<int> level;\n            for (int n = q.size(); n > 0; --n) {\n                Node* cur = q.front(); q.pop();\n                level.push_back(cur->val);\n                for (Node* c : cur->children) q.push(c);\n            }\n            out.push_back(level);\n        }\n        return out;\n    }\n};\n",
+        "java": "class Solution {\n    public List<List<Integer>> levelOrder(Node root) {\n        List<List<Integer>> out = new ArrayList<>();\n        if (root == null) return out;\n        Queue<Node> q = new LinkedList<>();\n        q.add(root);\n        while (!q.isEmpty()) {\n            List<Integer> level = new ArrayList<>();\n            for (int n = q.size(); n > 0; n--) {\n                Node cur = q.poll();\n                level.add(cur.val);\n                q.addAll(cur.children);\n            }\n            out.add(level);\n        }\n        return out;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "nary_empty",
+      "category": "Node/nary null",
+      "metaData": {
+        "name": "maxDepth",
+        "params": [
+          {
+            "name": "root",
+            "type": "integer"
+          }
+        ],
+        "return": {
+          "type": "integer"
+        },
+        "manual": true,
+        "typescriptCustomType": "class _Node {\n    val: number\n    children: _Node[]\n}"
+      },
+      "testCase": "[]",
+      "expect": {
+        "value": 0
+      },
+      "code": {
+        "python": "class Solution:\n    def maxDepth(self, root: 'Node') -> int:\n        return 0 if root is None else 1 + max((self.maxDepth(c) for c in root.children), default=0)\n",
+        "javascript": "var maxDepth = function(root) { return root ? 1 + Math.max(0, ...root.children.map(maxDepth)) : 0; };\n",
+        "cpp": "class Solution {\npublic:\n    int maxDepth(Node* root) {\n        if (!root) return 0;\n        int best = 0;\n        for (Node* c : root->children) best = max(best, maxDepth(c));\n        return best + 1;\n    }\n};\n",
+        "java": "class Solution {\n    public int maxDepth(Node root) {\n        if (root == null) return 0;\n        int best = 0;\n        for (Node c : root.children) best = Math.max(best, maxDepth(c));\n        return best + 1;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "clone_graph",
+      "category": "Node/graph",
+      "metaData": {
+        "name": "cloneGraph",
+        "params": [
+          {
+            "name": "edges",
+            "type": "integer[][]"
+          }
+        ],
+        "return": {
+          "type": "boolean"
+        },
+        "manual": true,
+        "typescriptCustomType": "class _Node {\n    val: number\n    neighbors: _Node[]\n\n    constructor(val?: number, neighbors?: _Node[]) {\n        this.val = (val===undefined ? 0 : val)\n        this.neighbors = (neighbors===undefined ? [] : neighbors)\n    }\n}\n"
+      },
+      "testCase": "[[2,4],[1,3],[2,4],[1,3]]",
+      "expect": {
+        "value": [
+          [
+            2,
+            4
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            1,
+            3
+          ]
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def cloneGraph(self, node: Optional['Node']) -> Optional['Node']:\n        if node is None:\n            return None\n        seen = {}\n        def dfs(n):\n            if n in seen:\n                return seen[n]\n            c = Node(n.val)\n            seen[n] = c\n            c.neighbors = [dfs(x) for x in n.neighbors]\n            return c\n        return dfs(node)\n",
+        "javascript": "var cloneGraph = function(node) {\n  const seen = new Map();\n  const dfs = (n) => {\n    if (!n) return null;\n    if (seen.has(n)) return seen.get(n);\n    const c = new _Node(n.val);\n    seen.set(n, c);\n    c.neighbors = n.neighbors.map(dfs);\n    return c;\n  };\n  return dfs(node);\n};\n",
+        "cpp": "class Solution {\npublic:\n    unordered_map<Node*, Node*> copies;\n    Node* cloneGraph(Node* node) {\n        if (!node) return nullptr;\n        if (copies.count(node)) return copies[node];\n        Node* c = new Node(node->val);\n        copies[node] = c;\n        for (Node* nb : node->neighbors) c->neighbors.push_back(cloneGraph(nb));\n        return c;\n    }\n};\n",
+        "java": "class Solution {\n    private final Map<Node, Node> copies = new HashMap<>();\n    public Node cloneGraph(Node node) {\n        if (node == null) return null;\n        if (copies.containsKey(node)) return copies.get(node);\n        Node c = new Node(node.val);\n        copies.put(node, c);\n        for (Node nb : node.neighbors) c.neighbors.add(cloneGraph(nb));\n        return c;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "clone_graph_single_node",
+      "category": "Node/graph edge",
+      "metaData": {
+        "name": "cloneGraph",
+        "params": [
+          {
+            "name": "edges",
+            "type": "integer[][]"
+          }
+        ],
+        "return": {
+          "type": "boolean"
+        },
+        "manual": true,
+        "typescriptCustomType": "class _Node {\n    val: number\n    neighbors: _Node[]\n}\n"
+      },
+      "testCase": "[[]]",
+      "expect": {
+        "value": [
+          []
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def cloneGraph(self, node: Optional['Node']) -> Optional['Node']:\n        return Node(node.val) if node else None\n",
+        "javascript": "var cloneGraph = function(node) { return node ? new _Node(node.val) : null; };\n",
+        "cpp": "class Solution {\npublic:\n    unordered_map<Node*, Node*> copies;\n    Node* cloneGraph(Node* node) {\n        if (!node) return nullptr;\n        if (copies.count(node)) return copies[node];\n        Node* c = new Node(node->val);\n        copies[node] = c;\n        for (Node* nb : node->neighbors) c->neighbors.push_back(cloneGraph(nb));\n        return c;\n    }\n};\n",
+        "java": "class Solution {\n    private final Map<Node, Node> copies = new HashMap<>();\n    public Node cloneGraph(Node node) {\n        if (node == null) return null;\n        if (copies.containsKey(node)) return copies.get(node);\n        Node c = new Node(node.val);\n        copies.put(node, c);\n        for (Node nb : node.neighbors) c.neighbors.add(cloneGraph(nb));\n        return c;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "copy_random_list",
+      "category": "Node/random list",
+      "metaData": {
+        "name": "copyRandomList",
+        "params": [
+          {
+            "name": "head",
+            "type": "ListNode"
+          }
+        ],
+        "return": {
+          "type": "ListNode"
+        },
+        "manual": true,
+        "typescriptCustomType": "class _Node {\n    val: number\n    next: _Node | null\n    random: _Node | null\n\n    constructor(val?: number, next?: _Node, random?: _Node) {\n        this.val = (val===undefined ? 0 : val)\n        this.next = (next===undefined ? null : next)\n        this.random = (random===undefined ? null : random)\n    }\n}\n"
+      },
+      "testCase": "[[7,null],[13,0],[11,4],[10,2],[1,0]]",
+      "expect": {
+        "value": [
+          [
+            7,
+            null
+          ],
+          [
+            13,
+            0
+          ],
+          [
+            11,
+            4
+          ],
+          [
+            10,
+            2
+          ],
+          [
+            1,
+            0
+          ]
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def copyRandomList(self, head: 'Optional[Node]') -> 'Optional[Node]':\n        m = {None: None}\n        cur = head\n        while cur:\n            m[cur] = Node(cur.val)\n            cur = cur.next\n        cur = head\n        while cur:\n            m[cur].next = m[cur.next]\n            m[cur].random = m[cur.random]\n            cur = cur.next\n        return m[head]\n",
+        "javascript": "var copyRandomList = function(head) {\n  const m = new Map([[null, null]]);\n  for (let c = head; c; c = c.next) m.set(c, new _Node(c.val, null, null));\n  for (let c = head; c; c = c.next) { m.get(c).next = m.get(c.next); m.get(c).random = m.get(c.random); }\n  return m.get(head);\n};\n",
+        "cpp": "class Solution {\npublic:\n    Node* copyRandomList(Node* head) {\n        unordered_map<Node*, Node*> m;\n        for (Node* p = head; p; p = p->next) m[p] = new Node(p->val);\n        for (Node* p = head; p; p = p->next) {\n            m[p]->next = p->next ? m[p->next] : nullptr;\n            m[p]->random = p->random ? m[p->random] : nullptr;\n        }\n        return head ? m[head] : nullptr;\n    }\n};\n",
+        "java": "class Solution {\n    public Node copyRandomList(Node head) {\n        Map<Node, Node> m = new HashMap<>();\n        for (Node p = head; p != null; p = p.next) m.put(p, new Node(p.val));\n        for (Node p = head; p != null; p = p.next) {\n            m.get(p).next = m.get(p.next);\n            m.get(p).random = m.get(p.random);\n        }\n        return m.get(head);\n    }\n}\n"
+      }
+    },
+    {
+      "name": "populate_next_right",
+      "category": "Node/tree next",
+      "metaData": {
+        "name": "connect",
+        "params": [
+          {
+            "name": "root",
+            "type": "TreeNode"
+          }
+        ],
+        "return": {
+          "type": "TreeNode"
+        },
+        "structures": [
+          {
+            "name": "TreeNode",
+            "comment": "Definition for a Node.",
+            "members": [
+              {
+                "name": "val",
+                "type": "integer"
+              },
+              {
+                "name": "left",
+                "type": "TreeNode"
+              },
+              {
+                "name": "right",
+                "type": "TreeNode"
+              },
+              {
+                "name": "next",
+                "type": "TreeNode"
+              }
+            ]
+          }
+        ],
+        "manual": true
+      },
+      "testCase": "[1,2,3,4,5,null,7]",
+      "expect": {
+        "value": [
+          1,
+          "#",
+          2,
+          3,
+          "#",
+          4,
+          5,
+          7,
+          "#"
+        ]
+      },
+      "code": {
+        "python": "class Solution:\n    def connect(self, root: 'Optional[Node]') -> 'Optional[Node]':\n        level = [root] if root else []\n        while level:\n            for a, b in zip(level, level[1:]):\n                a.next = b\n            level = [c for n in level for c in (n.left, n.right) if c]\n        return root\n",
+        "javascript": "var connect = function(root) {\n  let level = root ? [root] : [];\n  while (level.length) {\n    for (let i = 0; i + 1 < level.length; i++) level[i].next = level[i + 1];\n    level = level.flatMap((n) => [n.left, n.right].filter(Boolean));\n  }\n  return root;\n};\n",
+        "cpp": "class Solution {\npublic:\n    Node* connect(Node* root) {\n        queue<Node*> q;\n        if (root) q.push(root);\n        while (!q.empty()) {\n            Node* prev = nullptr;\n            for (int n = q.size(); n > 0; --n) {\n                Node* cur = q.front(); q.pop();\n                if (prev) prev->next = cur;\n                prev = cur;\n                if (cur->left) q.push(cur->left);\n                if (cur->right) q.push(cur->right);\n            }\n        }\n        return root;\n    }\n};\n",
+        "java": "class Solution {\n    public Node connect(Node root) {\n        Queue<Node> q = new LinkedList<>();\n        if (root != null) q.add(root);\n        while (!q.isEmpty()) {\n            Node prev = null;\n            for (int n = q.size(); n > 0; n--) {\n                Node cur = q.poll();\n                if (prev != null) prev.next = cur;\n                prev = cur;\n                if (cur.left != null) q.add(cur.left);\n                if (cur.right != null) q.add(cur.right);\n            }\n        }\n        return root;\n    }\n}\n"
+      }
+    },
+    {
+      "name": "unsupported_interactive_guess",
+      "category": "unsupported/interactive",
+      "metaData": {
+        "name": "guessNumber",
+        "params": [
+          {
+            "name": "n",
+            "type": "integer"
+          },
+          {
+            "name": "pick",
+            "type": "integer"
+          }
+        ],
+        "return": {
+          "type": "integer"
+        },
+        "manual": true,
+        "typescriptCustomType": "var guess = (num: number) => {\n    if (num == __pick__) return 0;\n    return (num > __pick__) ? -1 : 1;\n}"
+      },
+      "testCase": "10\n6",
+      "expect": {
+        "unsupported": true
+      }
+    },
+    {
+      "name": "unsupported_nested_integer",
+      "category": "unsupported/NestedInteger",
+      "metaData": {
+        "name": "deserialize",
+        "params": [
+          {
+            "name": "s",
+            "type": "string"
+          }
+        ],
+        "return": {
+          "type": "NestedInteger"
+        },
+        "manual": false
+      },
+      "testCase": "\"324\"",
+      "expect": {
+        "unsupported": true
+      }
+    },
+    {
+      "name": "unsupported_no_entry",
+      "category": "unsupported/iterator",
+      "metaData": {
+        "name": "",
+        "params": [
+          {
+            "name": "nestedList",
+            "type": "list<NestedInteger>"
+          }
+        ],
+        "return": {
+          "type": "integer"
+        },
+        "manual": true
+      },
+      "testCase": "[[1,1],2,[1,1]]",
+      "expect": {
+        "unsupported": true
+      }
+    },
+    {
+      "name": "unsupported_quad_tree",
+      "category": "unsupported/quad tree",
+      "metaData": {
+        "name": "construct",
+        "params": [
+          {
+            "name": "grid",
+            "type": "integer[][]"
+          }
+        ],
+        "return": {
+          "type": "list<list<integer>>"
+        },
+        "manual": true,
+        "typescriptCustomType": "class _Node {\n    val: boolean\n    isLeaf: boolean\n    topLeft: _Node | null\n\ttopRight: _Node | null\n}"
+      },
+      "testCase": "[[0,1],[1,0]]",
+      "expect": {
+        "unsupported": true
+      }
+    }
+  ]
+}
