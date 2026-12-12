@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { openDisk } from "../extension/package-disk.js";
+import { openDisk } from "../src/adapters/package-disk.js";
 
 export function packImages(images, input, directory) {
   const blocks = new Map();

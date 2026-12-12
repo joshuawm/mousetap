@@ -2,7 +2,7 @@
 """Run compat/plan_cases.json through a resident debug daemon on the host.
 
 Every case with code for --lang is sent as a `start` with its call plan
-(built by extension/problem_spec.js via compat/plan_cli.mjs); the exited
+(built by src/protocol/problem_spec.js via compat/plan_cli.mjs); the exited
 returnValue must equal expect.value. With --bp-design, the MinStack case is
 also run with a breakpoint inside push() to check that design-class methods
 are treated as user code (one stop per push call).

@@ -3,7 +3,7 @@
 `content.js` reads Monaco through `page_bridge.js`. A missing buffer fails
 the run. `native_ui.js` owns the page UI. The action opens that same UI.
 `background.js` assigns a session per content port. CDP runs there; other
-commands cross an offscreen port. Both hosts use `core/session.ts`. A port
+commands cross an offscreen port. Both hosts use `src/core/session.ts`. A port
 disconnect invalidates sessions. Offscreen permits two simultaneous runtimes,
 evicts idle guests first and releases completed reusable guests after 60 seconds.
 Active Stop disposes the runtime, terminating the Go worker or killing the VM.
@@ -17,12 +17,12 @@ pause number. Step and Continue invalidate inspection until the next pause.
 Eval replies follow request order; Expand echoes `reqId`. Stale run callbacks
 and stale pause replies are dropped. Events carry `type: EVENT` and `event`.
 The guest wire format remains newline-delimited JSON, not the Chrome envelope.
-`extension/problem_spec.js` normalizes function calls across backends.
+`src/protocol/problem_spec.js` normalizes function calls across backends.
 `capabilities.callPlan` indicates native plan consumption. For other guests and
 Go, `legacyFunctionCommand` projects one function call onto the original
 metadata and raw input lines so long integers avoid a JS number round trip.
 This bridge does not implement design problems or native plan execution.
-`extension/dval.js` defines the tagged local and inspection value contract.
+`src/protocol/dval.js` defines the tagged local and inspection value contract.
 
 ## Runtime upgrades
 

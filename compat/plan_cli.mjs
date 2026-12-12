@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Build call plans with extension/problem_spec.js for non-JS test drivers.
+// Build call plans with src/protocol/problem_spec.js for non-JS test drivers.
 // stdin: JSON array of {metaData, testCase}; stdout: JSON array of
 // {plan} | {error, unsupported}.
-import { buildCallPlan } from "../extension/problem_spec.js";
+import { buildCallPlan } from "../src/protocol/problem_spec.js";
 
 let input = "";
 for await (const chunk of process.stdin) input += chunk;

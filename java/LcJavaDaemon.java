@@ -639,7 +639,7 @@ public class LcJavaDaemon {
         emitExited(capReturnValue(returnVal), capText(stdoutFull, STDOUT_SNIPPET_LIMIT), errorStr);
     }
 
-    /** Call-plan execution (extension/problem_spec.js): same stdout/limit/abort handling as the metaData path. */
+    /** Call-plan execution (src/protocol/problem_spec.js): same stdout/limit/abort handling as the metaData path. */
     private void runPlanSession(Map<String, Object> plan, ClassLoader loader, Class<?> solutionClass,
                                 int userLineCount, List<?> breakpoints) {
         PlanRunner runner;

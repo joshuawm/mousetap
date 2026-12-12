@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { legacyFunctionCommand } from "../problem_spec.js";
+import { legacyFunctionCommand } from "../src/protocol/problem_spec.js";
 
 test("legacy calls preserve raw long inputs, names and parameter order", () => {
   const metaData = {

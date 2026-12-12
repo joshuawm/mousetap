@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { createKernel, nodeFs } from "../../unkernel/js/node.ts";
-import { buildCallPlan } from "../extension/problem_spec.js";
+import { buildCallPlan } from "../src/protocol/problem_spec.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EROFS = path.resolve(__dirname, "../assets/base-thin.erofs");

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Python runtime for call plans built by extension/problem_spec.js.
+"""Python runtime for call plans built by src/protocol/problem_spec.js.
 
 The plan already carries parsed values and a type tree for every argument and
 return value, so this module only maps JSON values to/from Python objects and
-drives the calls. It mirrors extension/lc_runtime.js; keep the wire formats of
+drives the calls. It mirrors src/protocol/lc_runtime.js; keep the wire formats of
 the two in sync (compat sweeps cover both).
 """
 

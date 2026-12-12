@@ -23,8 +23,8 @@
 // arrays, Maps -> object, Sets -> array, cycle markers, depth/size caps.
 
 import { stripTypeScriptTypes } from "./ts_strip.js";
-import { buildCallPlan } from "./problem_spec.js";
-import { createLcRuntime } from "./lc_runtime.js";
+import { buildCallPlan } from "../protocol/problem_spec.js";
+import { createLcRuntime } from "../protocol/lc_runtime.js";
 
 const SOLUTION_URL = "lc-solution.js";
 const HARNESS_URL = "lc-harness.js";

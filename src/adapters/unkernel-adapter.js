@@ -1,4 +1,4 @@
-import { buildCallPlan, legacyFunctionCommand } from "./problem_spec.js";
+import { buildCallPlan, legacyFunctionCommand } from "../protocol/problem_spec.js";
 import { UnkernelProvider } from "./unkernel-provider.js";
 
 export class UnkernelAdapter {

@@ -676,7 +676,7 @@ class TestLargeOutput(DaemonFixture):
 
 
 
-# -- call-plan path (extension/problem_spec.js -> dbg_daemon run_plan) -------
+# -- call-plan path (src/protocol/problem_spec.js -> dbg_daemon run_plan) -------
 PLAN_CLI = os.path.join(os.path.dirname(HERE), "compat", "plan_cli.mjs")
 
 

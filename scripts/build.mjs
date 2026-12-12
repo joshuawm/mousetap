@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } f
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { checkout, definitions, input, revision, root, vendor, verify } from "./assets.mjs";
-import { assetsFor } from "../core/registry.ts";
+import { assetsFor } from "../src/core/registry.ts";
 import { packImages, verifyImages } from "./packages.mjs";
 
 const profile = process.argv[2] === "--profile" ? process.argv[3] : process.argv[2] ?? "store";
@@ -19,10 +19,10 @@ const output = path.join(root, "dist", profile);
 const sdk = path.join(output, "vendor/unkernel");
 rmSync(output, { recursive: true, force: true });
 mkdirSync(sdk, { recursive: true });
-for (const name of readdirSync(path.join(root, "extension"))) {
-  if (["icons", "_locales", "manifest.json"].includes(name) || /\.(js|html)$/.test(name)) {
-    cpSync(path.join(root, "extension", name), path.join(output, name), { recursive: true });
-  }
+const sourceRoot = path.join(root, "src");
+cpSync(path.join(sourceRoot, "browser"), output, { recursive: true });
+for (const directory of ["adapters", "protocol"]) {
+  cpSync(path.join(sourceRoot, directory), path.join(output, directory), { recursive: true });
 }
 const registry = Object.fromEntries(languages.map(spec => [spec.id, spec]));
 const images = assets.filter(file => profile === "full" && file.endsWith(".erofs"));
@@ -34,9 +34,9 @@ if (images.length) {
   }
 }
 writeFileSync(path.join(output, "registry.js"), `globalThis.LC_LANGUAGES = ${JSON.stringify(registry, null, 2)};\n`);
-for (const name of readdirSync(path.join(root, "core"))) {
+for (const name of readdirSync(path.join(sourceRoot, "core"))) {
   if (!name.endsWith(".ts") || name === "registry.ts") continue;
-  const source = readFileSync(path.join(root, "core", name), "utf8");
+  const source = readFileSync(path.join(sourceRoot, "core", name), "utf8");
   writeFileSync(path.join(output, name.replace(/\.ts$/, ".js")), stripTypeScriptTypes(source));
 }
 for (const file of assets) {

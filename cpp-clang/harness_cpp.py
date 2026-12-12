@@ -675,7 +675,7 @@ def generate_harness(
 
 
 # ---------------------------------------------------------------------------
-# Call-plan path (extension/problem_spec.js). Code depends only on the plan's
+# Call-plan path (src/protocol/problem_spec.js). Code depends only on the plan's
 # test-case independent parts (kind, signatures, nodeShape, output); values
 # still arrive at run time through LC_TESTCASE_FILE (plan.inputLines).
 # ---------------------------------------------------------------------------

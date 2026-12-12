@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { packImages, verifyImages } from "../../scripts/packages.mjs";
-import { openDisk } from "../package-disk.js";
+import { packImages, verifyImages } from "../scripts/packages.mjs";
+import { openDisk } from "../src/adapters/package-disk.js";
 
 test("shared blocks preserve unaligned scatter reads and locked disk hashes", async context => {
   const directory = mkdtempSync(join(tmpdir(), "lc-pkg-"));

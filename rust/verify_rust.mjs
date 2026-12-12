@@ -20,7 +20,7 @@ import zlib from "node:zlib";
 import { sdk, kernel } from "../scripts/sdk.mjs";
 const { prepareWasiModule, createKernel, openDisk, serveWasiPrograms, nodeFs } = sdk;
 
-import { validateDVal, validateLocals } from "../extension/dval.js";
+import { validateDVal, validateLocals } from "../src/protocol/dval.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

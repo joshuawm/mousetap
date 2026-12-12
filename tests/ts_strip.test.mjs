@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MIT
-// Node-only test suite for extension/ts_strip.js (line-preserving TS -> JS stripper).
-// Run: node extension/tests/ts_strip.test.mjs
+// Node-only test suite for src/adapters/ts_strip.js (line-preserving TS -> JS stripper).
+// Run: node tests/ts_strip.test.mjs
 // Validates, for every case: identical line count, valid JS syntax (via
 // node:vm Script compile) and, where relevant, executed behavior.
 import vm from "node:vm";
-import { stripTypeScriptTypes } from "../ts_strip.js";
+import { stripTypeScriptTypes } from "../src/adapters/ts_strip.js";
 import { readFileSync } from "node:fs";
 
 const strip = stripTypeScriptTypes;
 // Self-check: the module file must parse and export the stripper.
 {
-  const mod = readFileSync(new URL("../ts_strip.js", import.meta.url), "utf8");
+  const mod = readFileSync(new URL("../src/adapters/ts_strip.js", import.meta.url), "utf8");
   // It is an ES module: a bare `export` is expected, so only report other
   // syntax errors (compile with a module goal via dynamic import below).
   try {
-    await import("../ts_strip.js");
+    await import("../src/adapters/ts_strip.js");
   } catch (e) {
     console.error("FAIL ts_strip.js module load:", e.message);
     process.exit(1);

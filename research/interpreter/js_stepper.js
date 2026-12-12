@@ -15,8 +15,8 @@
 //    finally-block override semantics, labeled statements and generators are
 //    implemented per spec (see test suite).
 
-import { buildCallPlan } from "../../extension/problem_spec.js";
-import { createLcRuntime } from "../../extension/lc_runtime.js";
+import { buildCallPlan } from "../../src/protocol/problem_spec.js";
+import { createLcRuntime } from "../../src/protocol/lc_runtime.js";
 
 export class TreeNode {
   constructor(val = 0, left = null, right = null) {

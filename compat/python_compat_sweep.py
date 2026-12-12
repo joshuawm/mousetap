@@ -53,7 +53,7 @@ def load_plan_cases() -> list[Case]:
 
 
 def build_plans(cases: list[Case]) -> list[dict[str, Any]]:
-    """Build call plans with the production planner (extension/problem_spec.js)."""
+    """Build call plans with the production planner (src/protocol/problem_spec.js)."""
     payload = json.dumps([{"metaData": c.meta, "testCase": c.test_case} for c in cases])
     res = subprocess.run(
         ["node", str(PLAN_CLI)], input=payload, capture_output=True, text=True, check=True

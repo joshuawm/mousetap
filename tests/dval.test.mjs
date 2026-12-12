@@ -23,7 +23,7 @@ import {
   isDVal,
   validateDVal,
   validateLocals,
-} from "../dval.js";
+} from "../src/protocol/dval.js";
 
 test("DVal constructors produce valid DVal objects", () => {
   const sample = {

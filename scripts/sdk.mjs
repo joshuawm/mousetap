@@ -8,7 +8,6 @@ export const sdk = await import(pathToFileURL(path.join(checkout, "js/node.ts"))
 export const kernel = process.env.UNKERNEL_WASM || [
   path.join(root, "assets/unkernel.wasm"),
   path.join(checkout, "vendor/build/bundle/unkernel.wasm"),
-  path.join(root, "extension/vendor/unkernel/unkernel.wasm"),
 ].find(existsSync);
 
 export function guestReference(id) {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { assetsFor, profiles } from "../core/registry.ts";
+import { assetsFor, profiles } from "../src/core/registry.ts";
 
 export const root = path.resolve(import.meta.dirname, "..");
 export const checkout = path.resolve(process.env.UNKERNEL_DIR || path.join(root, "../unkernel"));

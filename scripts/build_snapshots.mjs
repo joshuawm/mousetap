@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sdk, kernel as KERNEL_WASM } from "./sdk.mjs";
-import { languages } from "../core/registry.ts";
+import { languages } from "../src/core/registry.ts";
 import zlib from "node:zlib";
 
 const ROOT = path.resolve(import.meta.dirname, "..");

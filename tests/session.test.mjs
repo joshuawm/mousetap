@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SessionManager } from "../../core/session.ts";
-import { assetsFor, profiles } from "../../core/registry.ts";
+import { SessionManager } from "../src/core/session.ts";
+import { assetsFor, profiles } from "../src/core/registry.ts";
 
 const python = profiles.store.find(spec => spec.id === "python");
 const start = { cmd: "start", sessionId: "tab", runId: "first", pauseId: 0, requestId: 1, payload: { language: "python" } };

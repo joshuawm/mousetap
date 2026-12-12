@@ -19,13 +19,15 @@ The root package has no npm dependencies. Run `npm test` for core tests.
    `LC_ASSET_BASE=/path/to/assets npm run assets:fetch -- store` verifies
    each file before installing it. Omit `-- store` for all languages.
 3. Run `npm run build` and `npm run verify:release`. Load `dist/store` as an
-   unpacked extension, not `extension/`. The ZIP has a root manifest.
+   unpacked extension. The ZIP has a root manifest.
 4. For Full use `npm run build -- full` and `npm run verify:release -- full`.
-   `npm run dev` emits `dist/dev` without packaging.
+   `npm run dev` emits `dist/dev` without packaging. Load only these build
+   outputs in Chrome. All profiles share `src/browser`, `src/adapters`,
+   `src/protocol` and `src/core`. Node tests live separately in `tests/`.
 
 Store includes JavaScript, TypeScript, Go, Python, Java, C and C++.
 Full also includes Rust, Swift, PHP, Ruby, C#, Kotlin, Scala, Dart, Erlang,
-Elixir and Racket. Capabilities differ; see `core/registry.ts`.
+Elixir and Racket. Capabilities differ; see `src/core/registry.ts`.
 The debugger permission controls a disposable V8 target for JS/TS.
 Offscreen hosts other runtimes. Linux guests require a JSPI-capable browser.
 

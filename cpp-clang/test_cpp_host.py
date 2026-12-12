@@ -34,7 +34,7 @@ from harness_cpp import generate_harness, generate_plan_harness, LINE_OFFSET, PR
 ROOT = os.path.dirname(SCRIPT_DIR)
 PLAN_CLI = os.path.join(ROOT, "compat", "plan_cli.mjs")
 PLAN_CASES = os.path.join(ROOT, "compat", "plan_cases.json")
-# When set, run_harness builds a call plan (extension/problem_spec.js) and
+# When set, run_harness builds a call plan (src/protocol/problem_spec.js) and
 # uses generate_plan_harness instead of the legacy metaData generator.
 USE_PLAN = False
 

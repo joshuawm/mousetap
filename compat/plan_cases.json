@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared call-plan compatibility cases. metaData is copied from LeetCode (languages lists trimmed). Each case runs through extension/problem_spec.js and every language listed under code. expect.unsupported means the planner must reject it before any VM starts.",
+  "_comment": "Shared call-plan compatibility cases. metaData is copied from LeetCode (languages lists trimmed). Each case runs through src/protocol/problem_spec.js and every language listed under code. expect.unsupported means the planner must reject it before any VM starts.",
   "cases": [
     {
       "name": "fn_two_sum",

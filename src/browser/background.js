@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 unkernel contributors
-import { CdpJsAdapter } from "./cdp_adapter.js";
+import { CdpJsAdapter } from "./adapters/cdp_adapter.js";
 import "./registry.js";
 import { SessionManager } from "./session.js";
 

@@ -1783,7 +1783,7 @@ class CppDebugDaemon:
         code = req.get("code", "")
         test_case = req.get("testCase", "")
         breakpoints = req.get("breakpoints") or []
-        # Call plan (extension/problem_spec.js); only the C++ generator consumes it so far.
+        # Call plan (src/protocol/problem_spec.js); only the C++ generator consumes it so far.
         plan = req.get("plan")
         self._cur_plan = (
             plan

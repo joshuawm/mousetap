@@ -43,7 +43,7 @@ export class DebugAdapter {
 }
 
 export const DEFAULT_UNKERNEL_CONFIG = {
-  sdkUrl: "./vendor/unkernel/web.js",
+  sdkUrl: new URL("../vendor/unkernel/web.js", import.meta.url).href,
   kernelUrl: "./vendor/unkernel/unkernel.wasm",
   wasiManifestUrl: "./vendor/unkernel/wasi-manifest.json",
 };

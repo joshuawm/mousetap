@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Node-only test suite for extension/js_stepper.js (async AST stepping
-// interpreter). Run: node extension/tests/js_stepper.test.mjs
+// Node-only test suite for research/interpreter/js_stepper.js (async AST stepping
+// interpreter). Run: node tests/js_stepper.test.mjs
 // Exits non-zero on failure.
 //
 // Covers the bug fixes (async array-method callbacks, classes, `new` on user
@@ -10,7 +10,7 @@
 // Map/Set, labeled break, optional chaining, breakpoint & step events inside
 // callbacks and class methods, and TreeNode/ListNode problems.
 
-import { JsSteppingSession, TreeNode, ListNode, buildTreeFromArray, buildListFromArray } from "../../research/interpreter/js_stepper.js";
+import { JsSteppingSession, TreeNode, ListNode, buildTreeFromArray, buildListFromArray } from "../research/interpreter/js_stepper.js";
 
 let fails = 0;
 let passes = 0;

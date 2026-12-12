@@ -26,7 +26,7 @@ const {
   serveWasiPrograms,
 } = sdk;
 
-import { validateDVal, validateLocals } from "../extension/dval.js";
+import { validateDVal, validateLocals } from "../src/protocol/dval.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
