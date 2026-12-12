@@ -16,7 +16,7 @@ for (const [name, ids] of Object.entries(modules)) {
       }
       writeFileSync(file, sdk.wasiHostReference(id));
     }
-    execFileSync("mkfs.erofs", ["--all-root", "-zzstd,level=19", "-C65536", "-L", "kwroot", `${stage}/image`, `${stage}/root`]);
+    execFileSync("mkfs.erofs", ["--force-uid=1000", "--force-gid=1000", "-zzstd,level=9", "-C65536", "-L", "kwroot", `${stage}/image`, `${stage}/root`]);
     execFileSync("fsck.erofs", ["--extract", `${stage}/image`]);
     renameSync(`${stage}/image`, image);
     console.log(`Migrated ${name}`);
