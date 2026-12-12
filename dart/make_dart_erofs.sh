@@ -82,7 +82,7 @@ rm -rf \
     /usr/share/locale \
     /usr/share/perl* \
     /var/lib/apt/lists/* \
-    /var/cache/apt/archives/*
+    /var/cache/apt/archives/* /var/cache/apt/*.bin
 
 du -sh /opt/dart /opt/lc-debug/dart
 

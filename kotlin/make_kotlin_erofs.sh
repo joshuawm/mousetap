@@ -6,14 +6,17 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ASSETS_DIR="$LC_DIR/assets"
-MKFS_EROFS="/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
+MKFS_EROFS="${MKFS_EROFS:-mkfs.erofs}"
 TAR_OUT="$ASSETS_DIR/lang-kotlin.tar"
 EROFS_OUT="$ASSETS_DIR/lang-kotlin.erofs"
-JAVA_EROFS="$ASSETS_DIR/lang-java.erofs"
+JAVA_EROFS="$ASSETS_DIR/kotlin-base.erofs"
+if [ ! -f "$JAVA_EROFS" ]; then
+    sh "$LC_DIR/java/make_java_erofs.sh" --kotlin-base
+fi
 BUILD_DATA="/tmp/lc-kotlin-build-data.img"
 
 mkdir -p "$ASSETS_DIR"
-rm -f "$TAR_OUT" "$EROFS_OUT" "$BUILD_DATA"
+rm -f "$TAR_OUT" "$BUILD_DATA"
 
 echo "[make_kotlin_erofs] Downloading Kotlin 2.1.20 jars on host..."
 HOST_DL="$(mktemp -d)"
@@ -31,14 +34,14 @@ rm -f "$HOST_DL/kt.zip"
 echo "[make_kotlin_erofs] Booting lang-java.erofs in unkernel to add trimmed Kotlin 2.1.20 + LcKotlinDaemon..."
 
 node --experimental-wasm-jspi - "$LC_DIR" "$JAVA_EROFS" "$BUILD_DATA" "$HOST_DL/jars" <<'EOF'
-import { bundledBoot, createImageFromKwsparse, createKernel, nodeFs, openDisk } from "/data/unkernel/js/node.ts";
+const { sdk, kernel: kernelPath } = await import(`${process.argv[2]}/scripts/sdk.mjs`);
+const { bundledBoot, createImageFromKwsparse, createKernel, nodeFs, openDisk } = sdk;
 import fs from "node:fs";
 
 const lcDir = process.argv[2];
 const javaErofs = process.argv[3];
 const buildData = process.argv[4];
 const hostJars = process.argv[5];
-const kernelPath = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
 const mod = await WebAssembly.compile(fs.readFileSync(kernelPath));
 await createImageFromKwsparse(buildData, bundledBoot(mod).datadisk);
 
@@ -55,6 +58,7 @@ const vm = await createKernel({
 
 const guestScript = `
 set -eu
+java --list-modules | grep '^java.desktop@'
 mkdir -p /opt/lc-debug/kotlin
 cp /mnt/jars/*.jar /opt/lc-debug/kotlin/
 chmod 644 /opt/lc-debug/kotlin/*.jar

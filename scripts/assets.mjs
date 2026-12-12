@@ -53,7 +53,10 @@ if (import.meta.main) {
       writeFileSync(input(file), bytes);
     }
   } else if (action === "verify") {
-    verify(files, file => path.join(root, "dist", profile, vendor(file)));
+    const images = files.filter(file => profile === "full" && file.endsWith(".erofs"));
+    const lock = verify(files.filter(file => !images.includes(file)), file => path.join(root, "dist", profile, vendor(file)));
+    const { verifyImages } = await import("./packages.mjs");
+    await verifyImages(images, path.join(root, "dist", profile, "vendor/unkernel"), lock);
   } else {
     throw new Error("Expected lock, fetch or verify");
   }

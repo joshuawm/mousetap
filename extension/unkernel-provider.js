@@ -17,6 +17,8 @@
  *   { event: "error", message }
  *   { event: "status", message }   // optional UI progress event (e.g. unkernel boot)
  */
+import { openDisk } from "./package-disk.js";
+
 export class DebugAdapter {
   constructor(onEvent) {
     this.onEvent = onEvent;
@@ -345,7 +347,7 @@ export class UnkernelProvider extends DebugAdapter {
         console.warn(`[lc-debug] snapshot restore failed for ${this.#language}, falling back to cold boot:`, err);
         try { this.#wasiServer?.close?.(); } catch {}
         this.#wasiServer = null;
-        try { this.#vm?.kill?.(); } catch {}
+        try { await this.#vm?.stop(); } catch {}
         this.#vm = null;
         this.#tty = null;
         this.#reader = null;
@@ -391,6 +393,19 @@ export class UnkernelProvider extends DebugAdapter {
   async #prepareDistroAsset(sdk, url) {
     if (memoryDistroCache.has(url)) {
       return memoryDistroCache.get(url);
+    }
+    if (url.endsWith(".erofs.json")) {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Missing disk index: ${url}`);
+      const device = await openDisk(await response.json(), async file => {
+        const part = await fetch(new URL(file, response.url));
+        if (!part.ok) throw new Error(`Missing disk package: ${file}`);
+        return new Uint8Array(await part.arrayBuffer());
+      });
+      const disk = await sdk.DistroDisk.open(device, { name: url.slice(0, -5) });
+      memoryDistroCache.clear();
+      memoryDistroCache.set(url, disk);
+      return disk;
     }
     // Only skip HEAD on chrome-extension:// pages (which never advertise
     // Accept-Ranges: bytes). HTTP dev servers serving ./vendor/... can still
@@ -548,7 +563,7 @@ export class UnkernelProvider extends DebugAdapter {
     } catch {}
     this.#wasiServer = null;
     try {
-      if (this.#vm) this.#vm.kill();
+      if (this.#vm) await this.#vm.stop();
     } catch {}
     for (const url of this.#assetObjectUrls) URL.revokeObjectURL(url);
     this.#assetObjectUrls = [];

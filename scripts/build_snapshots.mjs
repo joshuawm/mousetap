@@ -266,7 +266,11 @@ async function buildOne(lang) {
     const warmups = Array.isArray(spec.warmup) ? spec.warmup : [spec.warmup];
     for (const w of warmups) {
       await tty.write(JSON.stringify(w) + "\n");
-      await readUntilJsonEvent(reader, dec, carry, "exited");
+      const result = await readUntilJsonEvent(reader, dec, carry, "exited");
+      if (result.error) {
+        await vm.stop();
+        throw new Error(`[${lang}] warmup failed: ${result.error}`);
+      }
     }
     const tWarm = performance.now();
     console.log(`    [${lang}] warmup (${warmups.length} run${warmups.length > 1 ? "s" : ""}) done in ${((tWarm - tReady) / 1000).toFixed(2)} s`);

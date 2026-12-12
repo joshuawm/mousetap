@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { checkout, definitions, input, revision, root, vendor, verify } from "./assets.mjs";
 import { assetsFor } from "../core/registry.ts";
+import { packImages, verifyImages } from "./packages.mjs";
 
 const profile = process.argv[2] === "--profile" ? process.argv[3] : process.argv[2] ?? "store";
 const languages = definitions(profile);
@@ -24,6 +25,14 @@ for (const name of readdirSync(path.join(root, "extension"))) {
   }
 }
 const registry = Object.fromEntries(languages.map(spec => [spec.id, spec]));
+const images = assets.filter(file => profile === "full" && file.endsWith(".erofs"));
+if (images.length) {
+  packImages(images, input, sdk);
+  await verifyImages(images, sdk, lock);
+  for (const spec of languages) {
+    if (spec.guest) spec.guest.image += ".json";
+  }
+}
 writeFileSync(path.join(output, "registry.js"), `globalThis.LC_LANGUAGES = ${JSON.stringify(registry, null, 2)};\n`);
 for (const name of readdirSync(path.join(root, "core"))) {
   if (!name.endsWith(".ts") || name === "registry.ts") continue;
@@ -31,6 +40,7 @@ for (const name of readdirSync(path.join(root, "core"))) {
   writeFileSync(path.join(output, name.replace(/\.ts$/, ".js")), stripTypeScriptTypes(source));
 }
 for (const file of assets) {
+  if (images.includes(file)) continue;
   cpSync(input(file), path.join(output, vendor(file)));
 }
 for (const file of ["go_adapter.mjs", "wasm_exec.js"]) {
@@ -46,7 +56,7 @@ for (const name of readdirSync(sdk).filter(name => name.endsWith(".js"))) {
   const source = readFileSync(target, "utf8");
   writeFileSync(target, source.replace(/(web-(?:wasi|cpu|worker)-entry)\.ts/g, "$1.js"));
 }
-verify(assets, file => path.join(output, vendor(file)));
+verify(assets.filter(file => !images.includes(file)), file => path.join(output, vendor(file)));
 if (profile !== "dev") {
   const { version } = JSON.parse(readFileSync(path.join(output, "manifest.json")));
   if (!/^\d+(?:\.\d+){0,3}$/.test(version)) throw new Error("Invalid extension version");

@@ -85,7 +85,7 @@ rm -rf \\
   "$PYDIR/test" "$PYDIR/idlelib" "$PYDIR/pydoc_data" "$PYDIR/ensurepip" \\
   "$PYDIR/tkinter" "$PYDIR/turtledemo" "$PYDIR/unittest" "$PYDIR/lib2to3" \\
   /usr/share/doc /usr/share/man /usr/share/info /usr/share/locale \\
-  /var/lib/apt/lists/* /var/cache/apt/archives/*
+  /var/lib/apt/lists/* /var/cache/apt/archives/* /var/cache/apt/*.bin
 
 echo "[make_swift_erofs] Installing Swift 6.3.3 AArch64 runtime sysroot (trimmed)..."
 mkdir -p /usr/lib/swift

@@ -9,9 +9,12 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ASSETS_DIR="$LC_DIR/assets"
-MKFS_EROFS="/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
+MKFS_EROFS="${MKFS_EROFS:-mkfs.erofs}"
 TAR_OUT="$ASSETS_DIR/lang-java.tar"
 EROFS_OUT="$ASSETS_DIR/lang-java.erofs"
+if [ "${1:-}" = "--kotlin-base" ]; then
+    EROFS_OUT="$ASSETS_DIR/kotlin-base.erofs"
+fi
 UPDATE_ONLY=0
 if [ "${1:-}" = "--update-classes" ] && [ -f "$EROFS_OUT" ]; then
     UPDATE_ONLY=1
@@ -28,7 +31,8 @@ else
 fi
 
 node --experimental-wasm-jspi - "$LC_DIR" "$EROFS_OUT" "$UPDATE_ONLY" <<'EOF'
-import { createKernel, directBackend, fetchDistro, nodeFs } from "/data/unkernel/js/node.ts";
+const { sdk, kernel } = await import(`${process.argv[2]}/scripts/sdk.mjs`);
+const { createKernel, directBackend, fetchDistro, nodeFs } = sdk;
 
 const lcDir = process.argv[2];
 const erofsOut = process.argv[3];
@@ -36,6 +40,7 @@ const updateOnly = process.argv[4] === "1";
 
 const distro = updateOnly ? erofsOut : await fetchDistro("alpine");
 const vm = await createKernel({
+	kernel,
 	distro,
 	net: updateOnly ? undefined : directBackend(),
 	mounts: {
@@ -58,7 +63,7 @@ JVM_DIR=/usr/lib/jvm/java-21-openjdk
 rm -rf /opt/lc-debug/jre
 "$JVM_DIR/bin/jlink" \
     -J-XX:TieredStopAtLevel=1 -J-XX:CICompilerCount=1 \
-    --add-modules java.base,java.compiler,jdk.compiler,java.management \
+    --add-modules java.base,java.compiler,jdk.compiler,java.management${erofsOut.endsWith("kotlin-base.erofs") ? ",java.desktop,jdk.unsupported" : ""} \
     --strip-java-debug-attributes \
     --no-header-files \
     --no-man-pages \
@@ -135,7 +140,7 @@ try {
 		process.exit(res.exitCode);
 	}
 } finally {
-	try { vm.kill(); } catch {}
+	await vm.stop();
 }
 process.exit(0);
 EOF
