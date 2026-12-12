@@ -132,6 +132,7 @@ chrome.runtime.onConnect.addListener(port => {
   const client = { id, port, runId: null, backend: null };
   clients.set(id, client);
   port.onMessage.addListener(message => {
+    if (message.cmd === "heartbeat") return;
     route(client, message).catch(error => {
       forward({ type: "EVENT", sessionId: id, runId: message.runId, event: { event: "error", message: String(error) } });
     });

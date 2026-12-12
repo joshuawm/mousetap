@@ -25,6 +25,7 @@
       : "Click the gutter to set breakpoints, then press Debug.",
     running: isZh ? "正在启动调试..." : "Starting debug session...",
     stopped: isZh ? "已停止" : "Stopped.",
+    disconnected: isZh ? "调试连接已断开，请重新启动调试" : "Debugger disconnected. Restart debugging.",
     watchEmpty: isZh ? "点击 + 添加 Watch 表达式" : "Click + to add watch expressions",
     watchPlaceholder: isZh ? "输入表达式按 Enter 添加..." : "Expression to watch (Enter)...",
     evalPlaceholder: isZh ? "输入表达式求值 (Enter)..." : "Evaluate expression (Enter)...",
@@ -185,6 +186,12 @@
   };
 
   let port = null;
+  let heartbeat = null;
+
+  function stopHeartbeat() {
+    clearInterval(heartbeat);
+    heartbeat = null;
+  }
   let topBtnEl = null;
   let tabBtnEl = null;
   let panelHostEl = null;
@@ -245,7 +252,7 @@
     port.onDisconnect.addListener(() => {
       port = null;
       if (state.sessionState !== "idle") {
-        clearSessionRuntimeUI();
+        clearSessionRuntimeUI("error", L.disconnected);
       }
     });
     return port;
@@ -253,6 +260,10 @@
 
   function sendPortCmd(cmd, payload = {}) {
     const p = ensurePort();
+    if (cmd === "start" && heartbeat === null) {
+      heartbeat = setInterval(() => p.postMessage({ cmd: "heartbeat" }), 20000);
+    }
+    if (cmd === "quit") stopHeartbeat();
     p.postMessage({ cmd, payload, runId: state.runId, pauseId: state.pauseId, requestId: ++state.requestId });
   }
 
@@ -440,6 +451,7 @@
   }
 
   function clearSessionRuntimeUI(statusCls = "ready", statusMsg = L.stopped) {
+    stopHeartbeat();
     state.runId = null;
     state.starting = false;
     clearPendingExpands();
@@ -780,6 +792,7 @@
         break;
       }
       case "exited":
+        stopHeartbeat();
         state.runId = null;
         state.sessionState = "idle";
         resetEvalQueue();
