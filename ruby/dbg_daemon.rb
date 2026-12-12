@@ -98,9 +98,9 @@ def expand_value(msg)
   page = { "k" => kind, "len" => value.length }
   items = value.lazy.drop(start).take(count)
   if kind == "map"
-    page["entries"] = items.map { |key, item| [summarize_value(key), summarize_value(item)] }.force
+    page["entries"] = items.map { |key, item| [summarize_value(key, 1), summarize_value(item, 1)] }.force
   else
-    page["items"] = items.map { |item| summarize_value(item) }.force
+    page["items"] = items.map { |item| summarize_value(item, 1) }.force
   end
   reply.merge("value" => page)
 end

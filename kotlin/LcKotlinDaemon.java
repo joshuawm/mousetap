@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.regex.*;
+import org.jetbrains.kotlin.lexer.KotlinLexer;
+import org.jetbrains.kotlin.lexer.KtTokens;
 
 public class LcKotlinDaemon {
     static final BufferedReader IN = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
@@ -390,9 +392,37 @@ public class LcKotlinDaemon {
         }
     }
 
+    static String[] codeLines(String source) {
+        KotlinLexer lexer = new KotlinLexer();
+        lexer.start(source);
+        char[] masked = source.toCharArray();
+        int quotes = 0;
+        while (lexer.getTokenType() != null) {
+            var token = lexer.getTokenType();
+            if (token == KtTokens.OPEN_QUOTE) quotes++;
+            if (quotes > 0 || token == KtTokens.CHARACTER_LITERAL || KtTokens.COMMENTS.contains(token)) {
+                for (int pos = lexer.getTokenStart(); pos < lexer.getTokenEnd(); pos++)
+                    if (masked[pos] != '\n') masked[pos] = ' ';
+            }
+            if (token == KtTokens.CLOSING_QUOTE && quotes > 0) quotes--;
+            lexer.advance();
+        }
+        return new String(masked).split("\n", -1);
+    }
+
+    static int matchingBrace(String code, int open) {
+        int depth = 0;
+        for (int pos = open; pos < code.length(); pos++) {
+            if (code.charAt(pos) == '{') depth++;
+            if (code.charAt(pos) == '}' && --depth == 0) return pos;
+        }
+        return -1;
+    }
+
     // Simple line-level Kotlin instrumentor: injects LcKotlinDaemon.step(line, func, mapOf(...)) before statements in fun bodies.
     static String instrumentKotlin(String userCode) {
         String[] lines = userCode.split("\n", -1);
+        String[] code = codeLines(userCode);
         StringBuilder out = new StringBuilder();
         Pattern funPat = Pattern.compile("^\\s*(?:public\\s+|private\\s+|override\\s+)?fun\\s+(\\w+)\\s*\\(([^)]*)\\)");
         Pattern valPat = Pattern.compile("^\\s*(?:val|var)\\s+(\\w+)\\b");
@@ -406,10 +436,12 @@ public class LcKotlinDaemon {
         for (int idx = 0; idx < lines.length; idx++) {
             int lineNo = idx + 1;
             String raw = lines[idx];
-            String trimmed = raw.trim();
+            String line = code[idx];
+            String trimmed = line.trim();
 
-            Matcher fm = funPat.matcher(raw);
-            if (fm.find() && raw.contains("{")) {
+            Matcher fm = funPat.matcher(line);
+            int open = fm.find() ? line.indexOf('{', fm.end()) : -1;
+            if (open >= 0 && !line.substring(fm.end(), open).contains("=")) {
                 curFunc = fm.group(1);
                 List<String> params = new ArrayList<>();
                 String plist = fm.group(2).trim();
@@ -422,9 +454,8 @@ public class LcKotlinDaemon {
                         }
                     }
                 }
-                int open = raw.indexOf('{');
-                int close = raw.lastIndexOf('}');
-                if (close > open && raw.chars().filter(ch -> ch == '{').count() == raw.chars().filter(ch -> ch == '}').count()) {
+                int close = matchingBrace(line, open);
+                if (close >= 0) {
                     out.append(raw, 0, open + 1).append(" LcKotlinDaemon.enter(); try { ");
                     out.append("LcKotlinDaemon.step(").append(lineNo).append(", \"").append(curFunc).append('"');
                     for (String param : params) out.append(", \"").append(param).append("\", ").append(param);
@@ -441,7 +472,7 @@ public class LcKotlinDaemon {
 
             if (funBraceDepth != -1 && braceDepth >= funBraceDepth) {
                 if (trimmed.equals("}") && braceDepth == funBraceDepth) {
-                    out.append("} finally { LcKotlinDaemon.exitFn() } }\n");
+                    out.append("} finally { LcKotlinDaemon.exitFn() } ").append(raw).append('\n');
                     braceDepth--;
                     funBraceDepth = -1;
                     if (!scopes.isEmpty()) scopes.pop();
@@ -461,13 +492,13 @@ public class LcKotlinDaemon {
 
                 // Track braces & scopes
                 int opens = 0, closes = 0;
-                for (int ci = 0; ci < raw.length(); ci++) {
-                    if (raw.charAt(ci) == '{') opens++;
-                    else if (raw.charAt(ci) == '}') closes++;
+                for (int ci = 0; ci < line.length(); ci++) {
+                    if (line.charAt(ci) == '{') opens++;
+                    else if (line.charAt(ci) == '}') closes++;
                 }
                 if (opens > closes) {
                     List<String> inner = new ArrayList<>();
-                    Matcher form = forPat.matcher(raw);
+                    Matcher form = forPat.matcher(line);
                     if (form.find()) {
                         if (form.group(1) != null) {
                             for (String iv : form.group(1).split(",")) inner.add(iv.trim());
@@ -480,15 +511,15 @@ public class LcKotlinDaemon {
                 braceDepth += (opens - closes);
                 if (closes > opens && scopes.size() > 1) scopes.pop();
 
-                Matcher vm = valPat.matcher(raw);
+                Matcher vm = valPat.matcher(line);
                 if (vm.find() && !scopes.isEmpty()) {
                     scopes.peek().add(vm.group(1));
                 }
                 out.append(raw).append('\n');
             } else {
-                for (int ci = 0; ci < raw.length(); ci++) {
-                    if (raw.charAt(ci) == '{') braceDepth++;
-                    else if (raw.charAt(ci) == '}') braceDepth--;
+                for (int ci = 0; ci < line.length(); ci++) {
+                    if (line.charAt(ci) == '{') braceDepth++;
+                    else if (line.charAt(ci) == '}') braceDepth--;
                 }
                 out.append(raw).append('\n');
             }

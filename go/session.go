@@ -4,7 +4,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -123,17 +122,7 @@ func runSession(rt *DebugRuntime, syms interp.Exports, req protoCmd) {
 
 	args := make([]any, len(meta.Params))
 	for i, p := range meta.Params {
-		var raw any
-		if err := json.Unmarshal([]byte(tcLines[i]), &raw); err != nil {
-			rt.emitFn(map[string]any{
-				"event":       "exited",
-				"returnValue": nil,
-				"stdout":      "",
-				"error":       fmt.Sprintf("Failed to parse param %s (%s): %v", p.Name, p.Type, err),
-			})
-			return
-		}
-		val, err := deserializeParam(raw, p.Type)
+		val, err := decodeParam(tcLines[i], p.Type)
 		if err != nil {
 			rt.emitFn(map[string]any{
 				"event":       "exited",

@@ -839,16 +839,34 @@ func toByte(v any) byte {
 	return byte(toInt(v))
 }
 
+func decodeParam(input, typeName string) (any, error) {
+	decoder := json.NewDecoder(strings.NewReader(input))
+	decoder.UseNumber()
+	var raw any
+	if err := decoder.Decode(&raw); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(input[decoder.InputOffset():]) != "" {
+		return nil, fmt.Errorf("unexpected data after %s argument", typeName)
+	}
+	return deserializeParam(raw, typeName)
+}
+
+func toLong(value any) (int64, error) {
+	number, ok := value.(json.Number)
+	if !ok {
+		return 0, fmt.Errorf("expected a long, got %T", value)
+	}
+	return number.Int64()
+}
+
 func deserializeParam(raw any, typeName string) (any, error) {
 	t := strings.TrimSpace(typeName)
 	switch t {
 	case "integer":
 		return toInt(raw), nil
 	case "long":
-		if number, ok := raw.(json.Number); ok {
-			return number.Int64()
-		}
-		return int64(toFloat64(raw)), nil
+		return toLong(raw)
 	case "double":
 		return toFloat64(raw), nil
 	case "boolean":
@@ -873,8 +891,12 @@ func deserializeParam(raw any, typeName string) (any, error) {
 	case "long[]", "list<long>":
 		arr, _ := raw.([]any)
 		out := make([]int64, len(arr))
-		for i, x := range arr {
-			out[i] = int64(toFloat64(x))
+		for index, item := range arr {
+			number, err := toLong(item)
+			if err != nil {
+				return nil, fmt.Errorf("%s[%d]: %w", typeName, index, err)
+			}
+			out[index] = number
 		}
 		return out, nil
 	case "double[]", "list<double>":

@@ -7,6 +7,48 @@ final class GuestSupport {
         Object decode(String type, String raw) throws Exception;
     }
 
+    private static final Map<Class<?>, Class<?>> BOXED = Map.of(
+        boolean.class, Boolean.class, byte.class, Byte.class, char.class, Character.class,
+        short.class, Short.class, int.class, Integer.class, long.class, Long.class,
+        float.class, Float.class, double.class, Double.class);
+
+    private static boolean accepts(Executable member, Object[] args) {
+        if (member.isSynthetic() || member.getParameterCount() != args.length) return false;
+        Class<?>[] types = member.getParameterTypes();
+        for (int index = 0; index < args.length; index++) {
+            Class<?> type = types[index];
+            if (args[index] == null ? type.isPrimitive() : !BOXED.getOrDefault(type, type).isInstance(args[index]))
+                return false;
+        }
+        return true;
+    }
+
+    private static boolean moreSpecific(Executable candidate, Executable other) {
+        Class<?>[] left = candidate.getParameterTypes();
+        Class<?>[] right = other.getParameterTypes();
+        boolean stricter = false;
+        for (int index = 0; index < left.length; index++) {
+            if (left[index] == right[index]) continue;
+            Class<?> actual = BOXED.getOrDefault(left[index], left[index]);
+            Class<?> fallback = BOXED.getOrDefault(right[index], right[index]);
+            if (!fallback.isAssignableFrom(actual) || (actual == fallback && !left[index].isPrimitive()))
+                return false;
+            stricter = true;
+        }
+        return stricter;
+    }
+
+    private static <Member extends Executable> Member resolve(Member[] members, String name, Object[] args)
+            throws NoSuchMethodException {
+        List<Member> matches = Arrays.stream(members)
+            .filter(member -> member.getName().equals(name) && accepts(member, args)).toList();
+        if (matches.isEmpty()) throw new NoSuchMethodException("No matching overload for " + name);
+        List<Member> best = matches.stream().filter(member ->
+            matches.stream().noneMatch(other -> moreSpecific(other, member))).toList();
+        if (best.size() != 1) throw new NoSuchMethodException("Ambiguous overload for " + name);
+        return best.get(0);
+    }
+
     @SuppressWarnings("unchecked")
     static Object design(ClassLoader loader, Map<?, ?> plan, Decoder decode,
                          BiFunction<String, Object, Object> encode) throws Exception {
@@ -21,15 +63,12 @@ final class GuestSupport {
                 args[index] = decode.decode((String) param.get("type"), (String) param.get("raw"));
             }
             if (Boolean.TRUE.equals(call.get("ctor"))) {
-                Constructor<?> ctor = Arrays.stream(type.getConstructors())
-                    .filter(item -> item.getParameterCount() == args.length).findFirst().orElseThrow();
+                Constructor<?> ctor = resolve(type.getConstructors(), type.getName(), args);
                 instance = ctor.newInstance(args);
                 results.add(null);
             } else {
                 String name = (String) call.get("method");
-                Method method = Arrays.stream(type.getMethods())
-                    .filter(item -> item.getName().equals(name) && item.getParameterCount() == args.length)
-                    .findFirst().orElseThrow(() -> new NoSuchMethodException(name));
+                Method method = resolve(type.getMethods(), name, args);
                 Object value = method.invoke(instance, args);
                 String returns = (String) call.get("returns");
                 results.add("void".equals(returns) ? null : encode.apply(returns, value));

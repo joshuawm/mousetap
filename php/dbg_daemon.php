@@ -136,7 +136,7 @@ class __LcDbg {
         $index = 0;
         foreach ($val as $key => $item) {
             if ($index++ < $start) continue;
-            $page[] = $kind === 'map' ? [self::summarize($key), self::summarize($item)] : self::summarize($item);
+            $page[] = $kind === 'map' ? [self::summarize($key, 1), self::summarize($item, 1)] : self::summarize($item, 1);
             if (count($page) >= $count) break;
         }
         $field = $kind === 'map' ? 'entries' : 'items';
@@ -400,9 +400,20 @@ function __lc_instrument(string $userCode, string $classSuffix): string {
 }
 
 // Refined instrumentor that tracks parenthesis depth so `for ($i = 0; $i < $n; $i++)` is never broken!
-function __lc_instrument_safe(string $userCode, string $classSuffix, string $className): string {
-    $code = preg_replace('/^\s*<\?(php)?\s*/i', '', $userCode);
+function __lc_instrument_safe(string $userCode, string $namespace): string {
+    $code = preg_replace('/^(\s*)<\?(?:php)?/i', '$1', $userCode);
+    $prefix = '';
+    if (preg_match('/^\s*declare\s*\(\s*strict_types\s*=\s*[01]\s*\)\s*;/i', $code, $match)) {
+        $prefix = $match[0];
+        $code = str_repeat("\n", substr_count($prefix, "\n")) . substr($code, strlen($prefix));
+    }
     $tokens = token_get_all("<?php\n" . $code);
+    static $globals = null;
+    $globals ??= array_change_key_case(array_flip(array_merge(get_declared_classes(), get_declared_interfaces())));
+    $imports = [];
+    $defined = [];
+    $importing = false;
+    $declaring = false;
     $out = '';
     $n = count($tokens);
     $braceDepth = 0;
@@ -423,17 +434,17 @@ function __lc_instrument_safe(string $userCode, string $classSuffix, string $cla
         if ($text === '(') $parenDepth++;
         elseif ($text === ')') $parenDepth--;
 
-        if ($id === T_CLASS) {
-            $out .= $text;
-            for ($j = $i + 1; $j < $n; $j++) {
-                $t2 = $tokens[$j];
-                if (is_array($t2) && $t2[0] === T_STRING && strcasecmp($t2[1], $className) === 0) {
-                    $tokens[$j][1] = $className . '_' . $classSuffix;
-                    break;
-                }
-                if (!is_array($t2) || ($t2[0] !== T_WHITESPACE && $t2[0] !== T_COMMENT)) break;
-            }
-            continue;
+        if ($id === T_USE && $braceDepth === 0) $importing = true;
+        if ($text === ';') $importing = false;
+        if ($id === T_STRING) {
+            $name = strtolower($text);
+            if ($importing || $declaring) $defined[$name] = true;
+            elseif (isset($globals[$name])) $imports[$name] = $text;
+        } elseif ($importing && ($id === T_NAME_QUALIFIED || $id === T_NAME_FULLY_QUALIFIED)) {
+            $defined[strtolower(substr(strrchr($text, '\\'), 1))] = true;
+        }
+        if (!in_array($id, [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            $declaring = in_array($id, [T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM], true);
         }
 
         if ($id === T_FUNCTION && $parenDepth === 0) {
@@ -454,7 +465,7 @@ function __lc_instrument_safe(string $userCode, string $classSuffix, string $cla
                 $pendingFunc = false;
                 $inFunc = true;
                 $funcBraceDepth = $braceDepth;
-                $out .= ' __LcDbg::enter(); try { ';
+                $out .= ' \__LcDbg::enter(); try { ';
                 $expectStmt = true;
             } elseif ($inFunc && $parenDepth === 0) {
                 $expectStmt = true;
@@ -464,7 +475,7 @@ function __lc_instrument_safe(string $userCode, string $classSuffix, string $cla
 
         if ($text === '}') {
             if ($inFunc && $braceDepth === $funcBraceDepth) {
-                $out .= ' } finally { __LcDbg::exitFn(); } }';
+                $out .= ' } finally { \__LcDbg::exitFn(); } }';
                 $inFunc = false;
                 $funcBraceDepth = -1;
                 $expectStmt = false;
@@ -483,7 +494,7 @@ function __lc_instrument_safe(string $userCode, string $classSuffix, string $cla
             }
             if ($id !== T_ELSE && $id !== T_ELSEIF && $id !== T_CATCH && $id !== T_FINALLY && $id !== T_CASE && $id !== T_DEFAULT) {
                 $fnLit = addslashes($funcName);
-                $out .= "__LcDbg::step($line, '$fnLit', get_defined_vars()); ";
+                $out .= "\\__LcDbg::step($line, '$fnLit', \\get_defined_vars()); ";
             }
             $expectStmt = false;
         }
@@ -493,7 +504,9 @@ function __lc_instrument_safe(string $userCode, string $classSuffix, string $cla
             $expectStmt = true;
         }
     }
-    return $out;
+    $imports = array_diff_key($imports, $defined);
+    $use = $imports ? 'use ' . implode(', ', $imports) . '; ' : '';
+    return $prefix . "namespace $namespace; " . $use . $out;
 }
 
 function __lc_deserialize_list($arr): ?ListNode {
@@ -558,7 +571,7 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
     }
 
     $runSeq++;
-    $suffix = (string)$runSeq;
+    $namespace = "__LcRun_$runSeq";
     $code = (string)($msg['code'] ?? '');
     $testCase = (string)($msg['testCase'] ?? '');
     $meta = is_array($msg['metaData'] ?? null) ? $msg['metaData'] : [];
@@ -566,7 +579,7 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
 
     $design = $meta['design'] ?? null;
     $className = $design['className'] ?? 'Solution';
-    $instrumented = __lc_instrument_safe($code, $suffix, $className);
+    $instrumented = __lc_instrument_safe($code, $namespace);
     try {
         eval($instrumented);
     } catch (\Throwable $e) {
@@ -574,10 +587,10 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
         continue;
     }
 
-    $clsName = $className . '_' . $suffix;
+    $clsName = $namespace . '\\' . $className;
     $fnName = (string)($meta['name'] ?? '');
     if (!class_exists($clsName)) {
-        __LcDbg::emit(['event' => 'exited', 'returnValue' => null, 'stdout' => '', 'error' => "Class 'Solution' not found"]);
+        __LcDbg::emit(['event' => 'exited', 'returnValue' => null, 'stdout' => '', 'error' => "Class '$className' not found"]);
         continue;
     }
     if (!$design && !method_exists($clsName, $fnName)) {

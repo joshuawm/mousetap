@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"go/token"
 	"reflect"
@@ -91,17 +90,15 @@ func (plan *designPlan) execute(vm *interp.Interpreter) ([]any, error) {
 		}
 		args := make([]reflect.Value, len(call.Args))
 		for position, arg := range call.Args {
-			decoder := json.NewDecoder(strings.NewReader(arg.Raw))
-			decoder.UseNumber()
-			var raw any
-			if err := decoder.Decode(&raw); err != nil {
-				return nil, err
-			}
-			value, err := deserializeParam(raw, arg.Type)
+			value, err := decodeParam(arg.Raw, arg.Type)
 			if err != nil {
 				return nil, err
 			}
-			args[position] = reflect.ValueOf(value)
+			if value == nil {
+				args[position] = reflect.Zero(method.Type().In(position))
+			} else {
+				args[position] = reflect.ValueOf(value)
+			}
 		}
 		values := method.Call(args)
 		if len(values) > 0 {

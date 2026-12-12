@@ -924,15 +924,54 @@ def _serialize_expr(rust_type: str, expr: str) -> str:
     return f"_lc::ToJson::to_json(&{expr})"
 
 
-def _design_driver(plan):
+def _design_members(code: str, name: str) -> str:
+    code = re.sub(r"""//[^\n]*|/\*.*?\*/|r(#+)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'""",
+                  " ", code, flags=re.S)
+    declaration = rf"\bimpl\s*(?:<[^{{]*?>\s*)?{re.escape(name)}\b[^{{]*{{"
+    members = []
+    for match in re.finditer(declaration, code):
+        start = match.end()
+        depth = 1
+        for brace in re.compile(r"[{}]").finditer(code, start):
+            if depth == 1:
+                members.append(code[start:brace.start()])
+            depth += 1 if brace[0] == "{" else -1
+            if depth == 0:
+                break
+            start = brace.end()
+    return "\n".join(members)
+
+
+def _design_driver(plan, code):
     lines = ["    let mut _results = Vec::<String>::new();"]
+    members = _design_members(code, plan["className"])
+    signatures = {}
     for call in plan["calls"]:
-        args = ", ".join(f'_lc::deser({_rust_string_literal(arg["raw"])})?' for arg in call["args"])
+        method = "new" if call["ctor"] else camel_to_snake(call["method"])
+        if method not in signatures:
+            params = parse_user_signature(members, method) or []
+            signatures[method] = params if call["ctor"] else params[1:]
+        signature = signatures[method]
+        expressions = []
+        for position, arg in enumerate(call["args"]):
+            raw = _rust_string_literal(arg["raw"])
+            if position >= len(signature) or signature[position][2] == "value":
+                expressions.append(f"_lc::deser({raw})?")
+                continue
+            ty, _, mode = signature[position]
+            if ty == "str":
+                ty = "String"
+            elif ty.startswith("[") and ty.endswith("]") and ";" not in ty:
+                ty = f"Vec<{ty[1:-1]}>"
+            mutable = "mut " if mode == "mutref" else ""
+            local = f"_arg_{position}"
+            lines.append(f"    let {mutable}{local} = _lc::deser::<{ty}>({raw})?;")
+            expressions.append(f"&{mutable}{local}")
+        args = ", ".join(expressions)
         if call["ctor"]:
             lines.append(f'    let mut _instance = {plan["className"]}::new({args});')
             lines.append('    _results.push("null".to_string());')
         else:
-            method = camel_to_snake(call["method"])
             lines.append(f"    let _value = _instance.{method}({args});")
             result = ('"null".to_string()' if call["returns"] == "void"
                       else _serialize_expr(call["returns"], "_value"))
@@ -1055,7 +1094,7 @@ def generate_harness(
             )
 
     if "design" in meta:
-        call_block = _design_driver(meta["design"])
+        call_block = _design_driver(meta["design"], normalized_code)
     main_fn = f"""
 fn main() {{
     _lc::install_panic_hook();

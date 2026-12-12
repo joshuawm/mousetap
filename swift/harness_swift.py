@@ -47,9 +47,27 @@ def _swift_string_literal(s: str) -> str:
     return f'"{esc}"'
 
 
+def _design_members(code: str, name: str) -> str:
+    code = re.sub(r'//[^\n]*|/\*.*?\*/|""".*?"""|"(?:\\.|[^"\\])*"', " ", code, flags=re.S)
+    declaration = rf"\b(?:class|struct|extension)\s+{re.escape(name)}\b[^{{]*{{"
+    members = []
+    for match in re.finditer(declaration, code):
+        start = match.end()
+        depth = 1
+        for brace in re.compile(r"[{}]").finditer(code, start):
+            if depth == 1:
+                members.append(code[start:brace.start()])
+            depth += 1 if brace[0] == "{" else -1
+            if depth == 0:
+                break
+            start = brace.end()
+    return "\n".join(members)
+
+
 def _parse_user_params(user_code: str, fn_name: str) -> Optional[List[Tuple[str, bool]]]:
     """Return list of (external_label_or_empty, is_inout) for `func <fn_name>(...)`."""
-    m = re.search(rf"\bfunc\s+{re.escape(fn_name)}\s*\(([^)]*)\)", user_code)
+    declaration = r"\binit" if fn_name == "init" else rf"\bfunc\s+{re.escape(fn_name)}"
+    m = re.search(rf"{declaration}\s*\(([^)]*)\)", user_code)
     if not m:
         return None
     raw = m.group(1).strip()
@@ -373,16 +391,22 @@ public func _lcEmitReturn(_ json: String) {
 
 def _design_driver(plan, code):
     lines = ["    var _results = [String]()"]
+    members = _design_members(code, plan["className"])
+    signatures = {}
     for index, call in enumerate(plan["calls"]):
         method = call["method"]
-        if call["ctor"]:
-            sig = _parse_user_params(re.sub(r"\binit\s*\(", "func init(", code), "init")
-        else:
-            sig = _parse_user_params(code, method)
+        name = "init" if call["ctor"] else method
+        if name not in signatures:
+            signatures[name] = _parse_user_params(members, name)
+        sig = signatures[name]
         args = []
         for position, arg in enumerate(call["args"]):
-            label = sig[position][0] if sig and position < len(sig) else ""
+            label, inout = sig[position] if sig and position < len(sig) else ("", False)
             value = _deser_expr(arg["type"], 0).replace("_lcLines[0]", _swift_string_literal(arg["raw"]))
+            if inout:
+                local = f"_arg_{index}_{position}"
+                lines.append(f"    var {local} = {value}")
+                value = f"&{local}"
             args.append(f"{label}: {value}" if label else value)
         invocation = f"{method}({', '.join(args)})"
         if call["ctor"]:

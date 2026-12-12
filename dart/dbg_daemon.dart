@@ -359,7 +359,11 @@ Future<void> main() async {
       continue;
     }
 
-    await handleStart(msg, cmdQueue);
+    try {
+      await handleStart(msg, cmdQueue);
+    } finally {
+      refs.clear();
+    }
   }
   try { await _sharedClient?.close(); } catch (_) {}
   exit(0);

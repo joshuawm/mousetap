@@ -123,9 +123,9 @@ echo_array(Nums) -> Nums.`,
   (define/public (echo-array nums) nums)))`,
 };
 
-function designRun(language, code, classname, methods, args) {
+function designRun(language, code, classname, methods, args, ctorTypes = [], ctorArgs = []) {
   const metaData = {
-    classname, constructor: { params: [] },
+    classname, constructor: { params: ctorTypes.map(type => ({ type })) },
     methods: methods.map(([name, type, ...params]) => ({
       name, params: params.map(type => ({ type })), return: { type },
     })),
@@ -133,8 +133,177 @@ function designRun(language, code, classname, methods, args) {
   const names = [classname, ...metaData.methods.map(method => method.name)];
   return {
     cmd: "start", language, code, metaData, breakpoints: [],
-    testCase: `${JSON.stringify(names)}\n${JSON.stringify([[], ...args])}`,
+    testCase: `${JSON.stringify(names)}\n${JSON.stringify([ctorArgs, ...args])}`,
   };
+}
+
+async function verifyPhpReuse(send, expect) {
+  const code = `class Node {
+    function value() { return 42; }
+}
+class Cache {
+    private Node $node;
+    function __construct() { $this->node = new Node(); }
+    function get(): int {
+        $queue = new SplQueue();
+        $queue->enqueue($this->node);
+        return $queue->dequeue()->value();
+    }
+}`;
+  for (const value of [42, 42, 73]) {
+    await send(designRun("php", code.replace("42", String(value)), "Cache", [["get", "integer"]], [[]]));
+    assert.deepEqual((await expect("exited")).returnValue, [null, value]);
+  }
+  await send(designRun("php", code, "Missing", [], []));
+  await expect("exited", /Class 'Missing' not found/);
+  await send({ cmd: "start", language: "php", code: `<?php
+declare(strict_types=1);
+class Node {}
+class Solution {
+    function echoList(ListNode $head): ListNode { return new ListNode($head->val + 1, $head->next); }
+}`, metaData: { name: "echoList", params: [{ type: "ListNode" }], return: { type: "ListNode" } },
+    testCase: "[2,1]", breakpoints: [] });
+  assert.deepEqual((await expect("exited")).returnValue, [3, 1]);
+}
+
+async function verifyNestedPage(language, send, expect) {
+  const code = language === "ruby" ? `class Probe
+  def page
+    rows = Array.new(40) { [[[5]]] }
+    table = rows.each_with_index.to_h { |row, index| [index, row] }
+    rows.size + table.size
+  end
+end` : `class Probe {
+    function page() {
+        $rows = array_fill(0, 40, [[[5]]]);
+        $table = array_fill(1, 40, [[[5]]]);
+        return count($rows) + count($table);
+    }
+}`;
+  await send({ ...designRun(language, code, "Probe", [["page", "integer"]], [[]]), breakpoints: [5] });
+  const pause = await expect("stopped");
+  for (const field of ["items", "entries"]) {
+    const preview = Object.values(pause.locals).find(value => value[field]?.length && value.len === 40);
+    assert.ok(preview?.ref, `${field} missing from nested preview`);
+    await send({ cmd: "expand", ref: preview.ref, reqId: 9, start: 32, count: 1 });
+    const page = (await expect("expandResult")).value[field];
+    const leaf = item => (field === "entries" ? item[1] : item).items[0].items[0];
+    assert.deepEqual(leaf(preview[field][0]).items, []);
+    assert.deepEqual(leaf(page[0]).items, []);
+    assert.ok(leaf(page[0]).ref);
+  }
+  await send({ cmd: "continue", breakpoints: [] });
+  assert.deepEqual((await expect("exited")).returnValue, [null, 80]);
+}
+
+async function verifyGoLongs(send, expect) {
+  const numbers = ["9007199254740993", "-9007199254740993", "9223372036854775807", "-9223372036854775808"];
+  const check = `return seed == 9007199254740993 && nums[0] == seed && nums[1] == -seed &&
+    nums[2] == 9223372036854775807 && nums[3] == -9223372036854775808`;
+  const code = `type Probe struct {}
+func Constructor() Probe { return Probe{} }
+func (obj *Probe) Check(seed int64, nums []int64) bool { ${check} }`;
+  const design = designRun("go", code, "Probe", [["check", "boolean", "long", "long[]"]],
+    [[JSON.rawJSON(numbers[0]), numbers.map(number => JSON.rawJSON(number))]]);
+  await send(design);
+  assert.deepEqual((await expect("exited")).returnValue, [null, true]);
+  const probe = { cmd: "start", language: "go", code: `func check(seed int64, nums []int64) bool { ${check} }`,
+    metaData: { name: "check", params: [{ type: "long" }, { type: "list<long>" }], return: { type: "boolean" } },
+    testCase: `${numbers[0]}\n[${numbers.join(",")}]`, breakpoints: [] };
+  await send(probe);
+  assert.equal((await expect("exited")).returnValue, true);
+  for (const command of [design, probe]) {
+    await send({ ...command, testCase: command.testCase.replace("9223372036854775807", "9223372036854775808") });
+    await expect("exited", /out of range/);
+  }
+}
+
+async function verifySwiftLabels(send, expect) {
+  const code = `class Node {
+    init(_ key: Int, _ value: Int) {}
+    func add(_ value: Int) {}
+}
+struct Cache {
+    var total: Int
+    init(capacity: Int) { total = capacity }
+    func text() -> String { return "}" }
+    mutating func add(value: Int) -> Int { total += value; return total }
+}`;
+  await send(designRun("swift", code, "Cache", [["add", "integer", "integer"]], [[7]], ["integer"], [2]));
+  assert.deepEqual((await expect("exited")).returnValue, [null, 9]);
+}
+
+async function verifyDartAbort(send, expect) {
+  const values = Array.from({ length: 70 }, (_, index) => index + 1);
+  const command = { cmd: "start", language: "dart", code: fixtures.dart, metaData, breakpoints: [4],
+    testCase: '["Counter","add","getValue"]\n' + JSON.stringify([[9], [values], []]) };
+  await send(command);
+  const first = await expect("stopped");
+  const ref = Object.values(first.locals).find(value => value.len === values.length)?.ref;
+  assert.ok(ref != null);
+  await send({ cmd: "quit" });
+  await send(command);
+  assert.equal((await expect("stopped")).line, 4);
+  await send({ cmd: "expand", ref, reqId: 10, start: 32, count: 1 });
+  await expect("expandResult", /invalid ref/i);
+  await send({ cmd: "continue", breakpoints: [] });
+  assert.deepEqual((await expect("exited")).returnValue, [null, null, 10]);
+}
+
+async function verifyRustBorrows(send, expect) {
+  const code = `struct Node;
+impl Node {
+    fn new(seed: String) -> Self { Self }
+    fn add(&self, nums: Vec<i32>) {}
+}
+struct Cache(i32);
+impl Cache {
+    fn new(seed: &str) -> Self { Self(seed.len() as i32) }
+}
+impl Cache {
+    fn add(&mut self, first: &Vec<i32>, second: &[i32], third: &mut [i32], extra: i32) -> i32 {
+        third[0] += extra;
+        self.0 += first[0] + second[0] + third[0];
+        self.0
+    }
+}`;
+  const command = designRun("rust", code, "Cache", [
+    ["add", "integer", "integer[]", "integer[]", "integer[]", "integer"],
+  ], [[[2], [3], [4], 5]], ["string"], ["ok"]);
+  command.testCase = '["Cache","add","add"]\n[["ok"],[[2],[3],[4],5],[[1],[2],[3],4]]';
+  await send(command);
+  assert.deepEqual((await expect("exited")).returnValue, [null, 16, 26]);
+}
+
+async function verifyOverloads(language, send, expect) {
+  const code = language === "kotlin" ? `class Probe(private val seed: Int) {
+    constructor(text: String) : this(-1)
+    fun add(value: String): Int { return -1 }
+    fun add(value: Any): Int { return -2 }
+    fun add(value: Int): Int { return listOf(value).map { it + seed }.first() + "{".length }
+    fun text(): String = listOf(1).joinToString { "{" }
+    fun total(): Int {
+        val start = "}"
+        return start.length + seed
+    }
+}` : `class Probe(seed: Int) {
+    def this(text: String) = this(-1)
+    def add(value: String): Int = -1
+    def add(value: Any): Int = -2
+    def add(value: Int): Int = seed + value + 1
+    def text(): String = "{"
+    def total(): Int = seed + 1
+}`;
+  const command = designRun(language, code, "Probe",
+    [["add", "integer", "integer"], ["text", "string"], ["total", "integer"]],
+    [[7], [], []], ["integer"], [2]);
+  if (language === "kotlin") command.breakpoints = [5, 9];
+  await send(command);
+  for (const line of command.breakpoints) {
+    assert.equal((await expect("stopped")).line, line);
+    await send({ cmd: "continue" });
+  }
+  assert.deepEqual((await expect("exited")).returnValue, [null, 10, "{", 3]);
 }
 
 async function verifyReturns(language, send, expect) {
@@ -260,6 +429,13 @@ async function verify(language) {
           [`seed=${seed}`, `total=${seed + 1}`, `total=${seed + 8}`]);
       }
     }
+    if (language === "php") await verifyPhpReuse(send, expect);
+    if (language === "dart") await verifyDartAbort(send, expect);
+    if (["ruby", "php"].includes(language)) await verifyNestedPage(language, send, expect);
+    if (language === "go") await verifyGoLongs(send, expect);
+    if (language === "rust") await verifyRustBorrows(send, expect);
+    if (language === "swift") await verifySwiftLabels(send, expect);
+    if (["kotlin", "scala"].includes(language)) await verifyOverloads(language, send, expect);
     if (language === "scala") await verifyScalaExceptions(send, expect);
     if (language === "elixir") await verifyElixirReuse(send, expect);
     if (echoes[language]) await verifyReturns(language, send, expect);
