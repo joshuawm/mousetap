@@ -315,6 +315,11 @@ func rtPause(line int, fnName string, locals map[string]any) {
 	stdoutSnap := rt.stdout.String()
 	rt.mu.Unlock()
 
+	pausedAt := time.Now()
+	defer func() {
+		rt.deadlineNs.Add(time.Since(pausedAt).Nanoseconds())
+	}()
+
 	refTable := []any{nil}
 	allocRef := func(v any) int {
 		refTable = append(refTable, v)
