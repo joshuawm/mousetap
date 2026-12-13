@@ -104,6 +104,14 @@ type DebugRuntime struct {
 	deadlineNs atomic.Int64
 	// lastYieldNs tracks the last event-loop yield (wasm only).
 	lastYieldNs atomic.Int64
+	// lastLine tracks the most recently executed user line for crash snapshots.
+	lastLine atomic.Int64
+
+	// Frozen crash snapshot captured at the innermost panicking user frame.
+	hasCrash    bool
+	crashLine   int
+	crashFunc   string
+	crashLocals map[string]any
 }
 
 var activeRT *DebugRuntime
@@ -139,6 +147,11 @@ func (rt *DebugRuntime) resetSession(breakpoints []int, userLines int) {
 	rt.hookCount.Store(0)
 	rt.deadlineNs.Store(time.Now().Add(time.Duration(limitMs) * time.Millisecond).UnixNano())
 	rt.lastYieldNs.Store(0)
+	rt.lastLine.Store(0)
+	rt.hasCrash = false
+	rt.crashLine = 0
+	rt.crashFunc = ""
+	rt.crashLocals = nil
 }
 
 func debugTimeLimitMs() int {
@@ -275,6 +288,9 @@ func rtShouldStop(line int) bool {
 	if rt == nil {
 		return false
 	}
+	if line > 0 {
+		rt.lastLine.Store(int64(line))
+	}
 	if rt.abortFlag.Load() {
 		return true
 	}
@@ -297,6 +313,45 @@ func rtShouldStop(line int) bool {
 	default:
 		return false
 	}
+}
+
+func rtRecordCrash(recovered any, fnName string, locals map[string]any) {
+	rt := activeRT
+	if rt == nil || recovered == nil {
+		return
+	}
+	switch recovered.(type) {
+	case abortSignal, timeLimitExceeded:
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.hasCrash {
+		return
+	}
+	rt.hasCrash = true
+	rt.crashLine = int(rt.lastLine.Load())
+	rt.crashFunc = fnName
+
+	refTable := []any{nil}
+	allocRef := func(v any) int {
+		refTable = append(refTable, v)
+		return len(refTable) - 1
+	}
+	summarized := make(map[string]any, len(locals))
+	for k, v := range locals {
+		if strings.HasPrefix(k, "__dbg") || k == "_" {
+			continue
+		}
+		if v != nil {
+			rv := reflect.ValueOf(v)
+			if rv.Kind() == reflect.Ptr && !rv.IsNil() {
+				v = rv.Elem().Interface()
+			}
+		}
+		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{}, allocRef, 0)
+	}
+	rt.crashLocals = summarized
 }
 
 func rtPause(line int, fnName string, locals map[string]any) {
@@ -331,6 +386,12 @@ func rtPause(line int, fnName string, locals map[string]any) {
 	for k, v := range locals {
 		if strings.HasPrefix(k, "__dbg") || k == "_" {
 			continue
+		}
+		if v != nil {
+			rv := reflect.ValueOf(v)
+			if rv.Kind() == reflect.Ptr && !rv.IsNil() {
+				v = rv.Elem().Interface()
+			}
 		}
 		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{}, allocRef, 0)
 	}

@@ -43,6 +43,7 @@
     stateError: isZh ? "出错" : "Error",
     returnLabel: isZh ? "返回值" : "Return",
     errorLabel: isZh ? "错误" : "Error",
+    crashSnapshot: isZh ? "崩溃现场快照" : "Crash snapshot",
     notAvail: "<not available>",
     bpsTitle: isZh ? "断点" : "Breakpoints",
     bpsEmpty: isZh ? "点击行号左侧添加断点" : "Click the gutter to add breakpoints.",
@@ -316,9 +317,9 @@
     window.postMessage({ type: "LC_DEBUG_INIT_MONACO" }, "*");
   }
 
-  function setMonacoActiveLine(line) {
+  function setMonacoActiveLine(line, mode = "paused") {
     state.activeLine = line;
-    window.postMessage({ type: "LC_DEBUG_SET_ACTIVE_LINE", line }, "*");
+    window.postMessage({ type: "LC_DEBUG_SET_ACTIVE_LINE", line, mode }, "*");
     renderBreakpoints();
   }
 
@@ -606,16 +607,37 @@
     }
   }
 
-  function renderVariables(locals) {
+  function renderVariables(locals, options = {}) {
     if (!dom) return;
     dom.varList.innerHTML = "";
+    const crash = options.crash || null;
+    if (crash) {
+      const banner = document.createElement("div");
+      banner.className = "crash-snapshot-banner";
+      const locParts = [];
+      if (typeof crash.line === "number" && crash.line >= 1) {
+        locParts.push(isZh ? `第 ${crash.line} 行` : `line ${crash.line}`);
+      }
+      if (crash.func) locParts.push(crash.func);
+      banner.textContent = locParts.length
+        ? `${L.crashSnapshot} · ${locParts.join(" · ")}`
+        : L.crashSnapshot;
+      if (typeof crash.line === "number" && crash.line >= 1) {
+        banner.classList.add("clickable");
+        banner.addEventListener("click", () => revealEditorLine(crash.line));
+      }
+      dom.varList.appendChild(banner);
+    }
     let entries = Object.entries(locals || {});
     if (state.language === "cpp" || state.language === "c") {
       entries = entries.filter(([name]) => !CPP_ARTIFICIAL_LOCAL_RE.test(name));
     }
     if (entries.length === 0) {
       state.prevLocals = {};
-      dom.varList.innerHTML = `<div class="empty-state">${L.noLocalsInFrame}</div>`;
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = L.noLocalsInFrame;
+      dom.varList.appendChild(empty);
       return;
     }
     const prev = state.prevLocals;
@@ -627,7 +649,7 @@
       const nameEl = document.createElement("span");
       nameEl.className = "var-name";
       nameEl.textContent = name;
-      row.appendChild(VV.renderNode(val, { changed, onExpand: requestExpand }, nameEl));
+      row.appendChild(VV.renderNode(val, { changed, onExpand: crash ? null : requestExpand }, nameEl));
       dom.varList.appendChild(row);
     }
     state.prevLocals = locals || {};
@@ -791,14 +813,26 @@
         }
         break;
       }
-      case "exited":
+      case "exited": {
         stopHeartbeat();
         state.runId = null;
         state.sessionState = "idle";
         resetEvalQueue();
         clearPendingExpands("Stepped");
-        setMonacoActiveLine(null);
-        clearVariables(L.varsIdle);
+        const crashLine = typeof ev.line === "number" && ev.line >= 1 ? ev.line : null;
+        const hasCrashLocals = Boolean(ev.error && ev.locals && typeof ev.locals === "object");
+        const hasCrashSnapshot = Boolean(ev.error && (crashLine != null || hasCrashLocals));
+        if (hasCrashSnapshot) {
+          setMonacoActiveLine(crashLine, "crash");
+          if (hasCrashLocals) {
+            renderVariables(ev.locals, { crash: { line: crashLine, func: ev.function || "" } });
+          } else {
+            clearVariables(L.varsIdle);
+          }
+        } else {
+          setMonacoActiveLine(null);
+          clearVariables(L.varsIdle);
+        }
         clearWatchValues();
         if (ev.stdout) {
           state.stdout += ev.stdout;
@@ -807,7 +841,16 @@
         updateControls();
         if (ev.error) {
           showResult(false, String(ev.error));
-          setStatus("error", isZh ? "运行/编译出错（见右侧输出）" : "Exited with error (see Output)");
+          if (crashLine != null && hasCrashLocals) {
+            setStatus(
+              "error",
+              isZh ? `第 ${crashLine} 行崩溃（已冻结变量快照）` : `Crashed at line ${crashLine} (snapshot preserved)`
+            );
+          } else if (crashLine != null) {
+            setStatus("error", isZh ? `第 ${crashLine} 行运行出错` : `Runtime error at line ${crashLine}`);
+          } else {
+            setStatus("error", isZh ? "运行/编译出错（见右侧输出）" : "Exited with error (see Output)");
+          }
         } else {
           const retType = state.metaData?.return?.type;
           let vizEl = null;
@@ -818,6 +861,7 @@
           setStatus("done", `Return = ${text}`);
         }
         break;
+      }
       case "error":
         clearSessionRuntimeUI("error", ev.message || "Debugger error");
         showResult(false, ev.message || "Unknown debugger error");
@@ -1309,6 +1353,25 @@
         color: var(--label-4);
         font-size: 13px;
         padding: 2px 0;
+      }
+      .crash-snapshot-banner {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: 6px;
+        background: rgba(239, 71, 67, 0.14);
+        border: 1px solid rgba(239, 71, 67, 0.35);
+        color: #ef4743;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.3;
+      }
+      .crash-snapshot-banner.clickable {
+        cursor: pointer;
+      }
+      .crash-snapshot-banner.clickable:hover {
+        background: rgba(239, 71, 67, 0.22);
       }
 
       /* Variable / watch rows: LeetCode testcase value boxes */

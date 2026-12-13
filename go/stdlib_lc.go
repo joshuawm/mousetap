@@ -207,9 +207,10 @@ func buildCuratedSymbols() interp.Exports {
 			"ListNode":   reflect.ValueOf((*ListNode)(nil)),
 			"Enter":      reflect.ValueOf(rtEnter),
 			"Exit":       reflect.ValueOf(rtExit),
-			"ShouldStop": reflect.ValueOf(rtShouldStop),
-			"Pause":      reflect.ValueOf(rtPause),
-			"Yield":      reflect.ValueOf(rtYield),
+			"ShouldStop":  reflect.ValueOf(rtShouldStop),
+			"Pause":       reflect.ValueOf(rtPause),
+			"Yield":       reflect.ValueOf(rtYield),
+			"RecordCrash": reflect.ValueOf(rtRecordCrash),
 		},
 		"fmt/fmt": {
 			"Print":    reflect.ValueOf(capturedPrint),

@@ -14,6 +14,7 @@
   const STYLE_ID = "lc-debug-monaco-styles";
   const breakpoints = new Set();
   let activeLine = null;
+  let activeLineMode = "paused";
   let boundEditor = null;
   let boundModel = null;
   let editorMouseDisposable = null;
@@ -50,11 +51,14 @@
       }
       .monaco-editor .cgmr.lc-dbg-bp-glyph::after,
       .monaco-editor .cgmr.lc-dbg-active-glyph::after,
-      .monaco-editor .cgmr.lc-dbg-bp-active-glyph::after {
+      .monaco-editor .cgmr.lc-dbg-bp-active-glyph::after,
+      .monaco-editor .cgmr.lc-dbg-crash-glyph::after,
+      .monaco-editor .cgmr.lc-dbg-bp-crash-glyph::after {
         display: none !important;
         content: none !important;
       }
-      .monaco-editor .cgmr.lc-dbg-active-glyph {
+      .monaco-editor .cgmr.lc-dbg-active-glyph,
+      .monaco-editor .cgmr.lc-dbg-crash-glyph {
         display: flex !important;
         align-items: center;
         justify-content: center;
@@ -67,7 +71,16 @@
         font-size: 11px;
         line-height: 1;
       }
-      .monaco-editor .cgmr.lc-dbg-bp-active-glyph {
+      .monaco-editor .cgmr.lc-dbg-crash-glyph::before {
+        content: "✕" !important;
+        display: block !important;
+        color: #ef4743;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1;
+      }
+      .monaco-editor .cgmr.lc-dbg-bp-active-glyph,
+      .monaco-editor .cgmr.lc-dbg-bp-crash-glyph {
         display: flex !important;
         align-items: center;
         justify-content: center;
@@ -82,12 +95,29 @@
         background: #ffa116;
         box-shadow: 0 0 0 2px #ef4743;
       }
+      .monaco-editor .cgmr.lc-dbg-bp-crash-glyph::before {
+        content: "✕" !important;
+        display: block !important;
+        color: #ffffff;
+        background: #ef4743;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 14px;
+        text-align: center;
+      }
       .monaco-editor .lc-dbg-bp-line {
         background: rgba(239, 71, 67, 0.06) !important;
       }
       .monaco-editor .lc-dbg-active-line {
         background: rgba(255, 161, 22, 0.16) !important;
         box-shadow: inset 2px 0 0 #ffa116;
+      }
+      .monaco-editor .lc-dbg-crash-line {
+        background: rgba(239, 71, 67, 0.18) !important;
+        box-shadow: inset 2px 0 0 #ef4743;
       }
       .monaco-editor .margin-view-overlays .line-numbers {
         cursor: pointer;
@@ -180,6 +210,7 @@
 
   function buildDecorations(lineCount) {
     const list = [];
+    const isCrash = activeLineMode === "crash";
     for (const bpLine of breakpoints) {
       if (lineCount && (bpLine < 1 || bpLine > lineCount)) continue;
       const isBoth = activeLine === bpLine;
@@ -187,9 +218,13 @@
         range: makeRange(bpLine),
         options: {
           isWholeLine: true,
-          className: isBoth ? "lc-dbg-active-line" : "lc-dbg-bp-line",
-          glyphMarginClassName: isBoth ? "lc-dbg-bp-active-glyph" : "lc-dbg-bp-glyph",
-          glyphMarginHoverMessage: { value: `Breakpoint at line ${bpLine}` },
+          className: isBoth ? (isCrash ? "lc-dbg-crash-line" : "lc-dbg-active-line") : "lc-dbg-bp-line",
+          glyphMarginClassName: isBoth
+            ? (isCrash ? "lc-dbg-bp-crash-glyph" : "lc-dbg-bp-active-glyph")
+            : "lc-dbg-bp-glyph",
+          glyphMarginHoverMessage: {
+            value: isBoth && isCrash ? `Crashed at line ${bpLine}` : `Breakpoint at line ${bpLine}`,
+          },
           stickiness: 1, // NeverGrowsWhenTypingAtEdges
         },
       });
@@ -200,8 +235,9 @@
           range: makeRange(activeLine),
           options: {
             isWholeLine: true,
-            className: "lc-dbg-active-line",
-            glyphMarginClassName: "lc-dbg-active-glyph",
+            className: isCrash ? "lc-dbg-crash-line" : "lc-dbg-active-line",
+            glyphMarginClassName: isCrash ? "lc-dbg-crash-glyph" : "lc-dbg-active-glyph",
+            glyphMarginHoverMessage: isCrash ? { value: `Crashed at line ${activeLine}` } : undefined,
             stickiness: 1,
           },
         });
@@ -469,6 +505,7 @@
 
     if (msg.type === "LC_DEBUG_SET_ACTIVE_LINE") {
       activeLine = typeof msg.line === "number" && msg.line >= 1 ? msg.line : null;
+      activeLineMode = activeLine != null && msg.mode === "crash" ? "crash" : "paused";
       applyDecorations();
       return;
     }
@@ -505,6 +542,7 @@
     if (msg.type === "LC_DEBUG_RESET") {
       breakpoints.clear();
       activeLine = null;
+      activeLineMode = "paused";
       applyDecorations();
       notifyBreakpoints();
     }

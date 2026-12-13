@@ -726,6 +726,9 @@ class LeetCodeDebugger(bdb.Bdb):
         return_val: Any = None
         aborted = False
         timed_out = False
+        crash_line: Optional[int] = None
+        crash_func: str = ""
+        crash_locals: Optional[Dict[str, Any]] = None
 
         self._in_run = True
         try:
@@ -767,6 +770,22 @@ class LeetCodeDebugger(bdb.Bdb):
             # as a run error instead of killing the daemon.
             tb_lines = traceback.format_exception(type(e), e, e.__traceback__)
             error_str = "".join(tb_lines)
+            tb = e.__traceback__
+            user_tb = None
+            while tb is not None:
+                if self._is_user_frame(tb.tb_frame):
+                    user_tb = tb
+                tb = tb.tb_next
+            if user_tb is not None:
+                try:
+                    uframe = user_tb.tb_frame
+                    ln = user_tb.tb_lineno - self.line_offset
+                    if ln >= 1:
+                        crash_line = ln
+                    crash_func = uframe.f_code.co_name
+                    crash_locals = self._capture_locals(uframe)
+                except Exception:
+                    pass
         finally:
             self.quitting = True
             sys.settrace(None)
@@ -788,14 +807,19 @@ class LeetCodeDebugger(bdb.Bdb):
                 }
             )
             return
-        self.emit(
-            {
-                "event": "exited",
-                "returnValue": return_val,
-                "stdout": self._stdout_event_text(),
-                "error": error_str,
-            }
-        )
+        ev: Dict[str, Any] = {
+            "event": "exited",
+            "returnValue": return_val,
+            "stdout": self._stdout_event_text(),
+            "error": error_str,
+        }
+        if crash_line is not None:
+            ev["line"] = crash_line
+        if crash_func:
+            ev["function"] = crash_func
+        if crash_locals is not None:
+            ev["locals"] = crash_locals
+        self.emit(ev)
 
 
 def main() -> None:

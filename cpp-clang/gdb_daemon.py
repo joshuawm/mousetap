@@ -492,10 +492,10 @@ def _short_crash_func(func: str) -> str:
     return s
 
 
-def _parse_user_crash_frame(
+def _parse_user_crash_frame_with_level(
     frames_mi: str, src_name: str, line_offset: int, user_line_count: int
-) -> Tuple[Optional[int], str]:
-    """Return (user_line, short_func) for the innermost user frame in -stack-list-frames."""
+) -> Tuple[Optional[int], str, Optional[int]]:
+    """Return (user_line, short_func, frame_level) for the innermost user frame in -stack-list-frames."""
     for fm in _MI_FRAME_RE.finditer(frames_mi):
         body = fm.group(1)
         m_func = re.search(r'\bfunc="((?:[^"\\]|\\.)*)"', body)
@@ -517,8 +517,20 @@ def _parse_user_crash_frame(
             continue
         raw_line = int(m_line.group(1))
         if line_offset < raw_line <= (line_offset + user_line_count):
-            return raw_line - line_offset, _short_crash_func(func)
-    return None, ""
+            m_level = re.search(r'\blevel="(\d+)"', body)
+            level = int(m_level.group(1)) if m_level else None
+            return raw_line - line_offset, _short_crash_func(func), level
+    return None, "", None
+
+
+def _parse_user_crash_frame(
+    frames_mi: str, src_name: str, line_offset: int, user_line_count: int
+) -> Tuple[Optional[int], str]:
+    """Return (user_line, short_func) for the innermost user frame in -stack-list-frames."""
+    user_line, user_func, _ = _parse_user_crash_frame_with_level(
+        frames_mi, src_name, line_offset, user_line_count
+    )
+    return user_line, user_func
 
 
 def _clean_crash_stderr(stderr_text: str, max_lines: int = 4, max_chars: int = 400) -> str:
@@ -1080,28 +1092,41 @@ class CppDebugDaemon:
 
     def _collect_crash_info(
         self, src_name: str, line_offset: int, user_line_count: int, reason: str
-    ) -> Tuple[Optional[int], str, str]:
+    ) -> Tuple[Optional[int], str, str, Optional[Dict[str, Any]]]:
         stderr_text = self._read_stderr()
         user_line: Optional[int] = None
         user_func = ""
+        frame_level: Optional[int] = None
+        crash_locals: Optional[Dict[str, Any]] = None
         if reason == "signal-received":
             self.gdb._limit_check = None
             try:
                 res, _ = self.gdb.cmd("-stack-list-frames 0 32", timeout=10.0)
                 if res.startswith("^done"):
-                    user_line, user_func = _parse_user_crash_frame(
+                    user_line, user_func, frame_level = _parse_user_crash_frame_with_level(
                         res, src_name, line_offset, user_line_count
                     )
                 if user_line is None:
                     self.gdb.cmd('-interpreter-exec console "sharedlibrary"', timeout=15.0)
                     res, _ = self.gdb.cmd("-stack-list-frames 0 32", timeout=10.0)
                     if res.startswith("^done"):
-                        user_line, user_func = _parse_user_crash_frame(
+                        user_line, user_func, frame_level = _parse_user_crash_frame_with_level(
                             res, src_name, line_offset, user_line_count
                         )
+                if user_line is not None and frame_level is not None:
+                    sel, _ = self.gdb.cmd(f"-stack-select-frame {frame_level}", timeout=10.0)
+                    if sel.startswith("^done"):
+                        info = self.gdb.inspect_locals()
+                        if isinstance(info, dict) and isinstance(info.get("locals"), dict):
+                            crash_locals = info["locals"]
+                        else:
+                            loc = self.gdb.stack_frame_loc()
+                            basic = self.gdb.mi_locals_basic(loc)
+                            if isinstance(basic.get("locals"), dict):
+                                crash_locals = basic["locals"]
             except Exception:
                 pass
-        return user_line, user_func, stderr_text
+        return user_line, user_func, stderr_text, crash_locals
 
     def _read_return_value(self) -> Tuple[Any, Optional[str]]:
         """Returns (value, error).  Parse failures surface as errors, not None."""
@@ -2025,7 +2050,7 @@ class CppDebugDaemon:
                         }
                     )
                     return
-                user_line, user_func, stderr_text = self._collect_crash_info(
+                user_line, user_func, stderr_text, crash_locals = self._collect_crash_info(
                     src_name, line_offset, user_line_count, reason
                 )
                 err_msg = _format_signal_error(sig, reason, user_line, user_func, stderr_text)
@@ -2043,6 +2068,10 @@ class CppDebugDaemon:
                 }
                 if user_line is not None:
                     ev["line"] = user_line
+                if user_func:
+                    ev["function"] = user_func
+                if crash_locals is not None:
+                    ev["locals"] = crash_locals
                 self.emit(ev)
                 return
 

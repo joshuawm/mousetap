@@ -1,13 +1,15 @@
 diff --git a/quickjs.c b/quickjs.c
-index e0cd280..860748e 100644
+index e0cd280..e296b80 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -382,6 +382,12 @@ struct JSRuntime {
+@@ -382,6 +382,14 @@ struct JSRuntime {
      JSInterruptHandler *interrupt_handler;
      void *interrupt_opaque;
  
 +    JSDebugHook *debug_hook;
 +    void *debug_opaque;
++    JSDebugThrowHook *debug_throw_hook;
++    void *debug_throw_opaque;
 +    struct JSStackFrame *debug_last_frame;
 +    int debug_last_line;
 +    bool debug_in_hook;
@@ -15,7 +17,23 @@ index e0cd280..860748e 100644
      JSRandomBytesFunc *random_bytes; // NULL: ask the operating system
      void *random_opaque;
  
-@@ -18220,6 +18226,9 @@ static bool needs_backtrace(JSValue exc)
+@@ -8200,6 +8208,15 @@ JSValue JS_Throw(JSContext *ctx, JSValue obj)
+     JSRuntime *rt = ctx->rt;
+     JS_FreeValue(ctx, rt->current_exception);
+     rt->current_exception = obj;
++    if (unlikely(rt->debug_throw_hook && !rt->debug_in_hook)) {
++        JSValue saved = rt->current_exception;
++        rt->current_exception = JS_UNINITIALIZED;
++        rt->debug_in_hook = true;
++        rt->debug_throw_hook(ctx, rt->debug_throw_opaque);
++        rt->debug_in_hook = false;
++        JS_FreeValue(ctx, rt->current_exception);
++        rt->current_exception = saved;
++    }
+     return JS_EXCEPTION;
+ }
+ 
+@@ -18220,6 +18237,9 @@ static bool needs_backtrace(JSValue exc)
      return can_store_error_stack(exc) || can_add_backtrace(exc);
  }
  
@@ -25,7 +43,7 @@ index e0cd280..860748e 100644
  /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
  static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                 JSValueConst this_obj, JSValueConst new_target,
-@@ -18243,8 +18252,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -18243,8 +18263,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
  #define DUMP_BYTECODE_OR_DONT(pc)
  #endif
  
@@ -41,7 +59,7 @@ index e0cd280..860748e 100644
  #define CASE(op)        case op
  #define DEFAULT         default
  #define BREAK           break
-@@ -18255,7 +18270,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -18255,7 +18281,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
  #include "quickjs-opcode.h"
          [ OP_COUNT ... 255 ] = &&case_default
      };
@@ -50,7 +68,7 @@ index e0cd280..860748e 100644
  #define CASE(op)        case_ ## op
  #define DEFAULT         case_default
  #define BREAK           SWITCH(pc)
-@@ -21247,6 +21262,9 @@ static JSValue js_create_from_ctor(JSContext *ctx, JSValueConst ctor,
+@@ -21247,6 +21273,9 @@ static JSValue js_create_from_ctor(JSContext *ctx, JSValueConst ctor,
      return obj;
  }
  
@@ -60,7 +78,7 @@ index e0cd280..860748e 100644
  /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
  static JSValue JS_CallConstructorInternal(JSContext *ctx,
                                            JSValueConst func_obj,
-@@ -65387,6 +65405,126 @@ uintptr_t js_std_cmd(int cmd, ...) {
+@@ -65387,6 +65416,132 @@ uintptr_t js_std_cmd(int cmd, ...) {
      return rv;
  }
  
@@ -103,6 +121,12 @@ index e0cd280..860748e 100644
 +    rt->debug_opaque = opaque;
 +    rt->debug_last_frame = NULL;
 +    rt->debug_last_line = -1;
++}
++
++void JS_SetDebugThrowHook(JSRuntime *rt, JSDebugThrowHook *cb, void *opaque)
++{
++    rt->debug_throw_hook = cb;
++    rt->debug_throw_opaque = opaque;
 +}
 +
 +JSValue JS_DebugGetCallStack(JSContext *ctx)
@@ -188,10 +212,10 @@ index e0cd280..860748e 100644
  #undef free
  #undef realloc
 diff --git a/quickjs.h b/quickjs.h
-index 9fb9016..f4ff5ae 100644
+index 9fb9016..be27dc4 100644
 --- a/quickjs.h
 +++ b/quickjs.h
-@@ -1207,6 +1207,13 @@ JS_EXTERN void JS_SetHostPromiseRejectionTracker(JSRuntime *rt, JSHostPromiseRej
+@@ -1207,6 +1207,15 @@ JS_EXTERN void JS_SetHostPromiseRejectionTracker(JSRuntime *rt, JSHostPromiseRej
  /* return != 0 if the JS code needs to be interrupted */
  typedef int JSInterruptHandler(JSContext *ctx, void *opaque);
  JS_EXTERN void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
@@ -199,7 +223,9 @@ index 9fb9016..f4ff5ae 100644
 +/* Line-level debugger hook */
 +typedef int JSDebugHook(JSContext *ctx, const char *filename, const char *func_name,
 +                        int line, int col, int depth, void *opaque);
++typedef void JSDebugThrowHook(JSContext *ctx, void *opaque);
 +JS_EXTERN void JS_SetDebugHook(JSRuntime *rt, JSDebugHook *cb, void *opaque);
++JS_EXTERN void JS_SetDebugThrowHook(JSRuntime *rt, JSDebugThrowHook *cb, void *opaque);
 +JS_EXTERN JSValue JS_DebugGetFrameLocals(JSContext *ctx, int frame_idx);
 +JS_EXTERN JSValue JS_DebugGetCallStack(JSContext *ctx);
  /* if can_block is true, Atomics.wait() can be used */

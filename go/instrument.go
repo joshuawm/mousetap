@@ -515,6 +515,43 @@ func makeStepStmt(line int, fnName string, scope []string) ast.Stmt {
 	}
 }
 
+func makePtrsMapLit(scope []string) *ast.CompositeLit {
+	elts := make([]ast.Expr, 0, len(scope))
+	for _, name := range scope {
+		elts = append(elts, &ast.KeyValueExpr{
+			Key:   &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(name)},
+			Value: &ast.UnaryExpr{Op: token.AND, X: ast.NewIdent(name)},
+		})
+	}
+	return &ast.CompositeLit{
+		Type: &ast.MapType{
+			Key:   ast.NewIdent("string"),
+			Value: ast.NewIdent("any"),
+		},
+		Elts: elts,
+	}
+}
+
+func makePtrBindStmts(names []string) []ast.Stmt {
+	out := make([]ast.Stmt, 0, len(names))
+	for _, name := range names {
+		if name == "" || name == "_" || strings.HasPrefix(name, "__dbg") {
+			continue
+		}
+		out = append(out, &ast.AssignStmt{
+			Lhs: []ast.Expr{
+				&ast.IndexExpr{
+					X:     ast.NewIdent("__dbg_ptrs"),
+					Index: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(name)},
+				},
+			},
+			Tok: token.ASSIGN,
+			Rhs: []ast.Expr{&ast.UnaryExpr{Op: token.AND, X: ast.NewIdent(name)}},
+		})
+	}
+	return out
+}
+
 func (a *astInstrumentor) instrumentFuncBody(body *ast.BlockStmt, scope []string, fnName string) *ast.BlockStmt {
 	enterStmt := &ast.AssignStmt{
 		Lhs: []ast.Expr{ast.NewIdent("__dbg_fid")},
@@ -529,8 +566,13 @@ func (a *astInstrumentor) instrumentFuncBody(body *ast.BlockStmt, scope []string
 			},
 		},
 	}
-	deferStmt := &ast.DeferStmt{
-		Call: &ast.CallExpr{
+	ptrsInitStmt := &ast.AssignStmt{
+		Lhs: []ast.Expr{ast.NewIdent("__dbg_ptrs")},
+		Tok: token.DEFINE,
+		Rhs: []ast.Expr{makePtrsMapLit(scope)},
+	}
+	exitCall := &ast.ExprStmt{
+		X: &ast.CallExpr{
 			Fun: &ast.SelectorExpr{
 				X:   ast.NewIdent("lcdebug_rt"),
 				Sel: ast.NewIdent("Exit"),
@@ -538,9 +580,57 @@ func (a *astInstrumentor) instrumentFuncBody(body *ast.BlockStmt, scope []string
 			Args: []ast.Expr{ast.NewIdent("__dbg_fid")},
 		},
 	}
+	deferStmt := &ast.DeferStmt{
+		Call: &ast.CallExpr{
+			Fun: &ast.FuncLit{
+				Type: &ast.FuncType{Params: &ast.FieldList{}},
+				Body: &ast.BlockStmt{
+					List: []ast.Stmt{
+						&ast.IfStmt{
+							Init: &ast.AssignStmt{
+								Lhs: []ast.Expr{ast.NewIdent("__dbg_r")},
+								Tok: token.DEFINE,
+								Rhs: []ast.Expr{&ast.CallExpr{Fun: ast.NewIdent("recover")}},
+							},
+							Cond: &ast.BinaryExpr{
+								X:  ast.NewIdent("__dbg_r"),
+								Op: token.NEQ,
+								Y:  ast.NewIdent("nil"),
+							},
+							Body: &ast.BlockStmt{
+								List: []ast.Stmt{
+									&ast.ExprStmt{
+										X: &ast.CallExpr{
+											Fun: &ast.SelectorExpr{
+												X:   ast.NewIdent("lcdebug_rt"),
+												Sel: ast.NewIdent("RecordCrash"),
+											},
+											Args: []ast.Expr{
+												ast.NewIdent("__dbg_r"),
+												&ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(fnName)},
+												ast.NewIdent("__dbg_ptrs"),
+											},
+										},
+									},
+									exitCall,
+									&ast.ExprStmt{
+										X: &ast.CallExpr{
+											Fun:  ast.NewIdent("panic"),
+											Args: []ast.Expr{ast.NewIdent("__dbg_r")},
+										},
+									},
+								},
+							},
+						},
+						exitCall,
+					},
+				},
+			},
+		},
+	}
 	inner := a.instrumentStmtList(body.List, scope, fnName)
-	out := make([]ast.Stmt, 0, len(inner)+3)
-	out = append(out, enterStmt, deferStmt, makeYieldStmt())
+	out := make([]ast.Stmt, 0, len(inner)+4)
+	out = append(out, enterStmt, ptrsInitStmt, deferStmt, makeYieldStmt())
 	out = append(out, inner...)
 	return &ast.BlockStmt{List: out}
 }
@@ -704,6 +794,9 @@ func (a *astInstrumentor) instrumentStmtList(stmts []ast.Stmt, scope []string, f
 				a.instrumentFuncLitsInNode(s.Post, loopScope, fnName)
 			}
 			bodyStmts := a.instrumentStmtList(s.Body.List, loopScope, fnName)
+			if len(loopScope) > len(curScope) {
+				bodyStmts = append(makePtrBindStmts(loopScope[len(curScope):]), bodyStmts...)
+			}
 			if line > 0 {
 				bodyStmts = append([]ast.Stmt{makeStepStmt(line, fnName, loopScope)}, bodyStmts...)
 			}
@@ -726,6 +819,9 @@ func (a *astInstrumentor) instrumentStmtList(stmts []ast.Stmt, scope []string, f
 			}
 			a.instrumentFuncLitsInNode(s.X, curScope, fnName)
 			bodyStmts := a.instrumentStmtList(s.Body.List, loopScope, fnName)
+			if len(loopScope) > len(curScope) {
+				bodyStmts = append(makePtrBindStmts(loopScope[len(curScope):]), bodyStmts...)
+			}
 			if line > 0 {
 				bodyStmts = append([]ast.Stmt{makeStepStmt(line, fnName, loopScope)}, bodyStmts...)
 			}
@@ -813,7 +909,11 @@ func (a *astInstrumentor) instrumentStmtList(stmts []ast.Stmt, scope []string, f
 				a.instrumentFuncLitsInNode(st, curScope, fnName)
 				out = append(out, st)
 			}
+			prevLen := len(curScope)
 			curScope = addVars(curScope, extractDefinedNames(st)...)
+			if len(curScope) > prevLen {
+				out = append(out, makePtrBindStmts(curScope[prevLen:])...)
+			}
 		}
 	}
 	return out

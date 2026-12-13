@@ -424,7 +424,7 @@ export class CdpJsAdapter {
     chrome.debugger.onDetach.addListener(this.boundOnDetach);
     await this.cdpSend("Debugger.enable");
     await this.cdpSend("Runtime.enable");
-    await this.cdpSend("Debugger.setPauseOnExceptions", { state: "none" }).catch(() => {});
+    await this.cdpSend("Debugger.setPauseOnExceptions", { state: "uncaught" }).catch(() => {});
     // Stepping should never land in the harness script.
     await this.cdpSend("Debugger.setBlackboxPatterns", { patterns: [HARNESS_URL] }).catch(() => {});
   }
@@ -510,7 +510,15 @@ export class CdpJsAdapter {
   #finishWithError(message) {
     if (!this.sessionActive) return;
     this.sessionActive = false;
-    this.emit({ event: "exited", returnValue: null, stdout: this.#flushConsole(), error: message });
+    const ev = { event: "exited", returnValue: null, stdout: this.#flushConsole(), error: message };
+    const snap = this.crashSnapshot;
+    this.crashSnapshot = null;
+    if (snap) {
+      if (snap.line >= 1) ev.line = snap.line;
+      if (snap.function) ev.function = snap.function;
+      if (snap.locals) ev.locals = snap.locals;
+    }
+    this.emit(ev);
   }
 
   #finishWithResult(value) {
@@ -532,6 +540,7 @@ export class CdpJsAdapter {
     this.runGeneration++;
     const gen = this.runGeneration;
     this.consoleBuf = "";
+    this.crashSnapshot = null;
     this.sessionActive = true;
 
     await this.#ensureAttached();
@@ -691,6 +700,26 @@ export class CdpJsAdapter {
     const frames = params.callFrames || [];
     const frame = frames[0];
     if (!frame) {
+      await this.cdpSend("Debugger.resume").catch(() => {});
+      return;
+    }
+    if (params.reason === "exception" || params.reason === "promiseRejection") {
+      const userFrame = frames.find((f) => this.#frameIsUser(f));
+      if (userFrame) {
+        let locals = {};
+        try {
+          locals = await this.#collectLocals(userFrame);
+        } catch {
+          locals = {};
+        }
+        if (gen === this.runGeneration && !this.disposed) {
+          this.crashSnapshot = {
+            line: userFrame.location.lineNumber + 1,
+            function: userFrame.functionName || "<anonymous>",
+            locals,
+          };
+        }
+      }
       await this.cdpSend("Debugger.resume").catch(() => {});
       return;
     }

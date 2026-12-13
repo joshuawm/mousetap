@@ -30,6 +30,10 @@ typedef struct {
     bool aborted;
     int step_budget;
     int step_count;
+    bool has_crash;
+    int crash_line;
+    char crash_func[128];
+    JSValue crash_locals;
 } DebugState;
 
 #ifdef __wasi__
@@ -104,6 +108,66 @@ static void call_global_and_emit(JSContext *ctx, const char *fn_name, int argc, 
     }
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, global);
+}
+
+static void on_debug_throw(JSContext *ctx, void *opaque) {
+    DebugState *st = (DebugState *)opaque;
+    if (st->aborted) return;
+    JSValue stack = JS_DebugGetCallStack(ctx);
+    if (!JS_IsArray(stack)) {
+        JS_FreeValue(ctx, stack);
+        return;
+    }
+    JSValue len_v = JS_GetPropertyStr(ctx, stack, "length");
+    uint32_t len = 0;
+    JS_ToUint32(ctx, &len, len_v);
+    JS_FreeValue(ctx, len_v);
+    for (uint32_t i = 0; i < len; i++) {
+        JSValue frame = JS_GetPropertyUint32(ctx, stack, i);
+        JSValue file_v = JS_GetPropertyStr(ctx, frame, "file");
+        const char *file = JS_ToCString(ctx, file_v);
+        bool is_user = file && strcmp(file, "lc-solution.js") == 0;
+        if (file) JS_FreeCString(ctx, file);
+        JS_FreeValue(ctx, file_v);
+        if (is_user) {
+            JSValue line_v = JS_GetPropertyStr(ctx, frame, "line");
+            JSValue func_v = JS_GetPropertyStr(ctx, frame, "func");
+            int32_t ln = 0;
+            JS_ToInt32(ctx, &ln, line_v);
+            const char *fn = JS_ToCString(ctx, func_v);
+            if (st->has_crash) {
+                JS_FreeValue(ctx, st->crash_locals);
+            }
+            st->has_crash = true;
+            st->crash_line = ln;
+            snprintf(st->crash_func, sizeof(st->crash_func), "%s", fn ? fn : "");
+            st->crash_locals = JS_DebugGetFrameLocals(ctx, (int)i);
+            if (fn) JS_FreeCString(ctx, fn);
+            JS_FreeValue(ctx, line_v);
+            JS_FreeValue(ctx, func_v);
+            JS_FreeValue(ctx, frame);
+            break;
+        }
+        JS_FreeValue(ctx, frame);
+    }
+    JS_FreeValue(ctx, stack);
+}
+
+static void emit_crash_error(JSContext *ctx, DebugState *st, JSValueConst exc) {
+    if (st->has_crash) {
+        JSValue argv[4] = {
+            exc,
+            JS_NewInt32(ctx, st->crash_line),
+            JS_NewString(ctx, st->crash_func),
+            st->crash_locals
+        };
+        call_global_and_emit(ctx, "__lcEmitError", 4, argv);
+        JS_FreeValue(ctx, argv[1]);
+        JS_FreeValue(ctx, argv[2]);
+    } else {
+        JSValue argv[1] = { exc };
+        call_global_and_emit(ctx, "__lcEmitError", 1, argv);
+    }
 }
 
 static int on_debug_step(JSContext *ctx, const char *filename, const char *func_name,
@@ -264,6 +328,7 @@ static void run_start_json(const char *json, size_t json_len) {
     memset(&st, 0, sizeof(st));
     st.mode = STEP_CONTINUE;
     st.step_budget = 5000000;
+    st.crash_locals = JS_UNDEFINED;
 
     JSValue bps = JS_GetPropertyStr(ctx, cmd_obj, "breakpoints");
     apply_breakpoints(ctx, &st, bps);
@@ -290,14 +355,15 @@ static void run_start_json(const char *json, size_t json_len) {
 
     // 2. Evaluate user code with filename "lc-solution.js" (breakpoints armed)
     JS_SetDebugHook(rt, on_debug_step, &st);
+    JS_SetDebugThrowHook(rt, on_debug_throw, &st);
     if (code_src) {
         JSValue ur = JS_Eval(ctx, code_src, code_len, "lc-solution.js", JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(ur)) {
             JSValue exc = JS_GetException(ctx);
             JS_SetDebugHook(rt, NULL, NULL);
+            JS_SetDebugThrowHook(rt, NULL, NULL);
             if (!st.aborted) {
-                JSValue argv[1] = { exc };
-                call_global_and_emit(ctx, "__lcEmitError", 1, argv);
+                emit_crash_error(ctx, &st, exc);
             }
             JS_FreeValue(ctx, exc);
             goto cleanup;
@@ -312,11 +378,12 @@ static void run_start_json(const char *json, size_t json_len) {
         if (JS_IsException(rr)) {
             JSValue exc = JS_GetException(ctx);
             JS_SetDebugHook(rt, NULL, NULL);
+            JS_SetDebugThrowHook(rt, NULL, NULL);
             if (!st.aborted) {
-                JSValue argv[1] = { exc };
-                call_global_and_emit(ctx, "__lcEmitError", 1, argv);
+                emit_crash_error(ctx, &st, exc);
             }
             JS_FreeValue(ctx, exc);
+            goto cleanup;
         } else {
             JS_FreeValue(ctx, rr);
             drain_jobs(rt);
@@ -324,13 +391,26 @@ static void run_start_json(const char *json, size_t json_len) {
     }
 
     JS_SetDebugHook(rt, NULL, NULL);
+    JS_SetDebugThrowHook(rt, NULL, NULL);
     if (!st.aborted) {
-        call_global_and_emit(ctx, "__lcFlushFinal", 0, NULL);
+        if (st.has_crash) {
+            JSValue argv[3] = {
+                JS_NewInt32(ctx, st.crash_line),
+                JS_NewString(ctx, st.crash_func),
+                st.crash_locals
+            };
+            call_global_and_emit(ctx, "__lcFlushFinal", 3, argv);
+            JS_FreeValue(ctx, argv[0]);
+            JS_FreeValue(ctx, argv[1]);
+        } else {
+            call_global_and_emit(ctx, "__lcFlushFinal", 0, NULL);
+        }
     } else {
         call_global_and_emit(ctx, "__lcEmitAborted", 0, NULL);
     }
 
 cleanup:
+    if (st.has_crash) JS_FreeValue(ctx, st.crash_locals);
     if (harness_src) JS_FreeCString(ctx, harness_src);
     if (code_src) JS_FreeCString(ctx, code_src);
     JS_FreeValue(ctx, harness_v);

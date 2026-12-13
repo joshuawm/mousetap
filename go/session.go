@@ -256,12 +256,28 @@ func runSession(rt *DebugRuntime, syms interp.Exports, req protoCmd) {
 		errStr = "Time limit exceeded"
 	}
 
-	rt.emitFn(map[string]any{
+	ev := map[string]any{
 		"event":       "exited",
 		"returnValue": retVal,
 		"stdout":      rt.getStdout(),
 		"error":       errStr,
-	})
+	}
+	if errStr != nil && !runAborted && !timedOut {
+		rt.mu.Lock()
+		if rt.hasCrash {
+			if rt.crashLine > 0 {
+				ev["line"] = rt.crashLine
+			}
+			if rt.crashFunc != "" {
+				ev["function"] = rt.crashFunc
+			}
+			if rt.crashLocals != nil {
+				ev["locals"] = rt.crashLocals
+			}
+		}
+		rt.mu.Unlock()
+	}
+	rt.emitFn(ev)
 }
 
 // compileAndLookup evaluates the instrumented code and looks up the entry

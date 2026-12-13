@@ -143,7 +143,11 @@ function __lcSerialize(val, start = 0, maxItemsOverride) {
       seen.add(v);
       try {
         const end = Math.min(keys.length, off + MAX_ITEMS), fields = [];
-        for (let i = off; i < end; i++) fields.push([keys[i], ser(v[keys[i]], depth + 1, seen, 0)]);
+        for (let i = off; i < end; i++) {
+          const key = keys[i];
+          const prop = Object.getOwnPropertyDescriptor(v, key);
+          fields.push([key, prop && "value" in prop ? ser(prop.value, depth + 1, seen, 0) : { k: "raw", text: "<accessor>" }]);
+        }
         return withRef({ k: "struct", t: ctor, fields }, v, end < keys.length);
       } finally { seen.delete(v); }
     }
@@ -158,7 +162,11 @@ globalThis.__lcEmitStopped = function(line, col, func, rawStack, rawLocals) {
   if (rawLocals && typeof rawLocals === "object") {
     for (const k of Object.keys(rawLocals)) {
       if (k.startsWith("__lc")) continue;
-      locals[k] = __lcSerialize(rawLocals[k]);
+      try {
+        locals[k] = __lcSerialize(rawLocals[k]);
+      } catch {
+        locals[k] = { k: "raw", text: "<unavailable>" };
+      }
     }
   }
   const stack = (rawStack || [])
@@ -190,16 +198,37 @@ globalThis.__lcEmitEval = function(rawLocals, expr, reqId) {
 globalThis.__lcEmitExpand = function(ref, start, count, reqId) {
   const obj = globalThis.__lcRefTable[ref];
   if (!obj) return { event: "expandResult", reqId, value: null, error: "Invalid reference" };
-  return { event: "expandResult", reqId, value: __lcSerialize(obj, start || 0, count || ${MAX_ITEMS}), error: null };
+  try {
+    return { event: "expandResult", reqId, value: __lcSerialize(obj, start || 0, count || ${MAX_ITEMS}), error: null };
+  } catch (err) {
+    return { event: "expandResult", reqId, value: null, error: String(err) };
+  }
 };
 
-globalThis.__lcEmitError = function(err) {
+globalThis.__lcEmitError = function(err, crashLine, crashFunc, rawLocals) {
   const msg = (err && err.message) ? err.message : String(err);
   const stack = (err && err.stack) ? String(err.stack) : "";
   const m = stack.match(/lc-solution\\.js:(\\d+)/);
+  const line = (typeof crashLine === "number" && crashLine >= 1) ? crashLine : (m ? Number(m[1]) : null);
   const full = m ? msg + " (line " + m[1] + ")" : msg;
-  globalThis.__lcFinalEvent = { event: "exited", returnValue: null, stdout: __lcDrainStdout(), error: full };
-  return globalThis.__lcFinalEvent;
+  const ev = { event: "exited", returnValue: null, stdout: __lcDrainStdout(), error: full };
+  if (line != null) ev.line = line;
+  if (typeof crashFunc === "string" && crashFunc) ev.function = crashFunc;
+  if (rawLocals && typeof rawLocals === "object") {
+    globalThis.__lcRefTable = [null];
+    const locals = {};
+    for (const k of Object.keys(rawLocals)) {
+      if (k.startsWith("__lc")) continue;
+      try {
+        locals[k] = __lcSerialize(rawLocals[k]);
+      } catch {
+        locals[k] = { k: "raw", text: "<unavailable>" };
+      }
+    }
+    ev.locals = locals;
+  }
+  globalThis.__lcFinalEvent = ev;
+  return ev;
 };
 
 globalThis.__lcEmitAborted = function() {
@@ -218,8 +247,32 @@ globalThis.__lcInvokeAndFinish = function() {
   }
 };
 
-globalThis.__lcFlushFinal = function() {
-  const ev = globalThis.__lcFinalEvent || { event: "exited", returnValue: null, stdout: __lcDrainStdout(), error: null };
+globalThis.__lcFlushFinal = function(crashLine, crashFunc, rawLocals) {
+  const ev = globalThis.__lcFinalEvent || { event: "exited", returnValue: null, stdout: "", error: "Solution promise did not settle" };
+  try {
+    const json = JSON.stringify(ev.returnValue, (_, value) => typeof value === "bigint" ? value.toString() : value);
+    ev.returnValue = json === undefined ? null : JSON.parse(json);
+  } catch (err) {
+    ev.returnValue = null;
+    ev.error = "Cannot serialize return value: " + String(err);
+  }
+  if (ev.error) {
+    if (ev.line == null && typeof crashLine === "number" && crashLine >= 1) ev.line = crashLine;
+    if (!ev.function && typeof crashFunc === "string" && crashFunc) ev.function = crashFunc;
+    if (!ev.locals && rawLocals && typeof rawLocals === "object") {
+      globalThis.__lcRefTable = [null];
+      const locals = {};
+      for (const k of Object.keys(rawLocals)) {
+        if (k.startsWith("__lc")) continue;
+        try {
+          locals[k] = __lcSerialize(rawLocals[k]);
+        } catch {
+          locals[k] = { k: "raw", text: "<unavailable>" };
+        }
+      }
+      ev.locals = locals;
+    }
+  }
   ev.stdout = (ev.stdout || "") + __lcDrainStdout();
   globalThis.__lcFinalEvent = null;
   return ev;
@@ -231,7 +284,7 @@ function captureEpilogue(src) {
   const res = [
     /(?:^|\n)\s*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g,
     /(?:^|\n)\s*class\s+([A-Za-z_$][\w$]*)/g,
-    /(?:^|\n)\s*(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\()/g,
+    /(?:^|\n)\s*(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/g,
   ];
   for (const re of res) for (const m of src.matchAll(re)) names.add(m[1]);
   const declared = Array.from(names);

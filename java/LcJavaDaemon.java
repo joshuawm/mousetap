@@ -65,6 +65,11 @@ public class LcJavaDaemon {
 
         static LcJavaDaemon daemon;
 
+        static Throwable crashThrowable = null;
+        static int crashLine = -1;
+        static String crashFunc = null;
+        static Map<String, Object> crashLocals = null;
+
         static void reset(int lineCount, List<?> breakpoints) {
             mode = MODE_CONTINUE;
             depth = 0;
@@ -72,7 +77,38 @@ public class LcJavaDaemon {
             userLineCount = lineCount;
             abort = false;
             stepCount = 0;
+            crashThrowable = null;
+            crashLine = -1;
+            crashFunc = null;
+            crashLocals = null;
             setBreakpoints(breakpoints);
+        }
+
+        static int extractUserLine(Throwable t, int fallbackLine) {
+            if (t != null) {
+                for (StackTraceElement ste : t.getStackTrace()) {
+                    if ("Solution.java".equals(ste.getFileName())) {
+                        int ln = ste.getLineNumber() - HEADER_LINES;
+                        if (ln >= 1) return ln;
+                    }
+                }
+            }
+            return fallbackLine >= 1 ? fallbackLine : -1;
+        }
+
+        public static void recordCrash(Throwable t, int fallbackLine, String fn, Object... kv) {
+            if (t instanceof AbortError || t instanceof TimeLimitError || t instanceof UserExitError) return;
+            if (crashThrowable == t) return;
+            crashThrowable = t;
+            crashFunc = fn;
+            crashLine = extractUserLine(t, fallbackLine);
+            List<Object> refTable = new ArrayList<>();
+            refTable.add(null);
+            Map<String, Object> summarized = new LinkedHashMap<>();
+            for (int i = 0; i + 1 < kv.length; i += 2) {
+                summarized.put(String.valueOf(kv[i]), Summarizer.summarize(kv[i + 1], refTable));
+            }
+            crashLocals = summarized;
         }
 
         static void setBreakpoints(List<?> breakpoints) {
@@ -446,11 +482,25 @@ public class LcJavaDaemon {
     }
 
     private void emitExited(Object returnValue, String stdout, String error) {
+        emitExited(returnValue, stdout, error, null);
+    }
+
+    private void emitExited(Object returnValue, String stdout, String error, Throwable crashCause) {
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("event", "exited");
         ev.put("returnValue", returnValue);
         ev.put("stdout", stdout);
         ev.put("error", error);
+        if (error != null && crashCause != null) {
+            if (Dbg.crashThrowable == crashCause) {
+                if (Dbg.crashLine >= 1) ev.put("line", Dbg.crashLine);
+                if (Dbg.crashFunc != null && !Dbg.crashFunc.isEmpty()) ev.put("function", Dbg.crashFunc);
+                if (Dbg.crashLocals != null) ev.put("locals", Dbg.crashLocals);
+            } else {
+                int ln = Dbg.extractUserLine(crashCause, -1);
+                if (ln >= 1) ev.put("line", ln);
+            }
+        }
         emit(ev);
     }
 
@@ -592,6 +642,7 @@ public class LcJavaDaemon {
 
         Object returnVal = null;
         String errorStr = null;
+        Throwable crashCause = null;
         boolean aborted = false;
         boolean timedOut = false;
 
@@ -610,7 +661,8 @@ public class LcJavaDaemon {
             } else if (cause instanceof TimeLimitError) {
                 timedOut = true;
             } else {
-                errorStr = formatThrowable(cause != null ? cause : ite);
+                crashCause = cause != null ? cause : ite;
+                errorStr = formatThrowable(crashCause);
             }
         } catch (AbortError e) {
             aborted = true;
@@ -619,6 +671,7 @@ public class LcJavaDaemon {
         } catch (TimeLimitError e) {
             timedOut = true;
         } catch (Throwable t) {
+            crashCause = t;
             errorStr = formatThrowable(t);
         } finally {
             capturePs.flush();
@@ -640,7 +693,7 @@ public class LcJavaDaemon {
         if (stdoutFull.length() > STDOUT_TOTAL_LIMIT) {
             stdoutFull = capText(stdoutFull, STDOUT_SNIPPET_LIMIT);
         }
-        emitExited(capReturnValue(returnVal), capText(stdoutFull, STDOUT_SNIPPET_LIMIT), errorStr);
+        emitExited(capReturnValue(returnVal), capText(stdoutFull, STDOUT_SNIPPET_LIMIT), errorStr, crashCause);
     }
 
     /** Call-plan execution (src/protocol/problem_spec.js): same stdout/limit/abort handling as the metaData path. */
@@ -670,6 +723,7 @@ public class LcJavaDaemon {
 
         Object returnVal = null;
         String errorStr = null;
+        Throwable crashCause = null;
         boolean aborted = false;
         boolean timedOut = false;
         try {
@@ -683,7 +737,8 @@ public class LcJavaDaemon {
             } else if (cause instanceof TimeLimitError) {
                 timedOut = true;
             } else {
-                errorStr = formatThrowable(cause != null ? cause : ite);
+                crashCause = cause != null ? cause : ite;
+                errorStr = formatThrowable(crashCause);
             }
         } catch (AbortError e) {
             aborted = true;
@@ -692,6 +747,7 @@ public class LcJavaDaemon {
         } catch (TimeLimitError e) {
             timedOut = true;
         } catch (Throwable t) {
+            crashCause = t;
             errorStr = formatThrowable(t);
         } finally {
             capturePs.flush();
@@ -712,7 +768,7 @@ public class LcJavaDaemon {
         if (stdoutFull.length() > STDOUT_TOTAL_LIMIT) {
             stdoutFull = capText(stdoutFull, STDOUT_SNIPPET_LIMIT);
         }
-        emitExited(capReturnValue(returnVal), capText(stdoutFull, STDOUT_SNIPPET_LIMIT), errorStr);
+        emitExited(capReturnValue(returnVal), capText(stdoutFull, STDOUT_SNIPPET_LIMIT), errorStr, crashCause);
     }
 
     /**
@@ -1579,7 +1635,9 @@ public class LcJavaDaemon {
                 }
                 out.append("{ LcJavaDaemon.Dbg.enter(").append(quoteJava(methodName)).append("); try ");
                 rewriteBlock(body, methodName, params, out);
-                out.append(" finally { LcJavaDaemon.Dbg.exit(); } }");
+                out.append(" catch (RuntimeException | Error __lc_dbg_ex) { ");
+                emitRecordCrash(userLine(body), methodName, params, out);
+                out.append(" throw __lc_dbg_ex; } finally { LcJavaDaemon.Dbg.exit(); } }");
                 cursor = bodyEnd;
             }
             out.append(src, cursor, src.length());
@@ -1641,12 +1699,24 @@ public class LcJavaDaemon {
             out.append("); ");
         }
 
+        private void emitRecordCrash(int line, String fn, List<String> scopeVars, StringBuilder out) {
+            out.append("LcJavaDaemon.Dbg.recordCrash(__lc_dbg_ex, ")
+               .append(line).append(", ").append(quoteJava(fn));
+            for (String v : scopeVars) {
+                out.append(", ").append(quoteJava(v)).append(", ").append(v);
+            }
+            out.append(");");
+        }
+
         private void rewriteBlock(BlockTree block, String fn, List<String> outerVars, StringBuilder out) {
             out.append("{ ");
             List<String> vars = new ArrayList<>(outerVars);
             Set<String> declaredUninit = new HashSet<>();
+            Deque<Object[]> crashTries = new ArrayDeque<>();
             boolean hooked = false;
-            for (StatementTree stmt : block.getStatements()) {
+            List<? extends StatementTree> stmts = block.getStatements();
+            for (int i = 0; i < stmts.size(); i++) {
+                StatementTree stmt = stmts.get(i);
                 if (isShadowedMultiDecl(stmt, block)) {
                     continue; // duplicate tree of a multi-declaration, already emitted
                 }
@@ -1654,14 +1724,28 @@ public class LcJavaDaemon {
                     emitStep(userLine(stmt), fn, vars, out);
                     hooked = true;
                 }
+                int varsBefore = vars.size();
                 rewriteStatement(stmt, fn, vars, declaredUninit, out);
                 appendStmtSep(out);
+                if (vars.size() > varsBefore && i + 1 < stmts.size()) {
+                    out.append("try { ");
+                    crashTries.push(new Object[]{ userLine(stmt), new ArrayList<>(vars) });
+                }
             }
             if (!hooked) {
                 // Empty (or hookless) body: keep an abort/limit check per iteration
                 // so `for(;;){}` / `while(true);` stay interruptible.
                 alignLine(userLine(block), out);
                 out.append("LcJavaDaemon.Dbg.checkAbort(").append(userLine(block)).append("); ");
+            }
+            while (!crashTries.isEmpty()) {
+                Object[] entry = crashTries.pop();
+                int ln = (Integer) entry[0];
+                @SuppressWarnings("unchecked")
+                List<String> snapVars = (List<String>) entry[1];
+                out.append(" } catch (RuntimeException | Error __lc_dbg_ex) { ");
+                emitRecordCrash(ln, fn, snapVars, out);
+                out.append(" throw __lc_dbg_ex; }");
             }
             out.append(" }");
         }
