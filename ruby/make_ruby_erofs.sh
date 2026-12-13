@@ -55,7 +55,9 @@ rm -rf \
 
 mkdir -p /opt/lc-debug/ruby
 cp /mnt/lc/ruby/dbg_daemon.rb /opt/lc-debug/ruby/dbg_daemon.rb
+cp /mnt/lc/ruby/algorithms.rb /opt/lc-debug/ruby/algorithms.rb
 chmod 755 /opt/lc-debug/ruby/dbg_daemon.rb
+chmod 644 /opt/lc-debug/ruby/algorithms.rb
 
 echo "[guest] Smoke-testing Ruby TracePoint daemon (with --disable-gems)..."
 printf '{"cmd":"start","metaData":{"name":"twoSum","params":[{"name":"nums","type":"integer[]"},{"name":"target","type":"integer"}],"return":{"type":"integer[]"}},"code":"def two_sum(nums, target)\\n  map = {}\\n  nums.each_with_index do |n, i|\\n    diff = target - n\\n    return [map[diff], i] if map.key?(diff)\\n    map[n] = i\\n  end\\n  []\\nend\\n","testCase":"[2,7,11,15]\\n9","breakpoints":[4]}\\n{"cmd":"eval","expr":"diff"}\\n{"cmd":"stepOver"}\\n{"cmd":"continue"}\\n{"cmd":"quit"}\\n' | \

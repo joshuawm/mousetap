@@ -635,7 +635,9 @@ public static class Program
         "using System.Collections;\n" +
         "using System.Collections.Generic;\n" +
         "using System.Linq;\n" +
-        "using System.Text;\n";
+        "using System.Numerics;\n" +
+        "using System.Text;\n" +
+        "using System.Text.RegularExpressions;\n";
     private static readonly int PreludeLines = Prelude.Count(c => c == '\n');
 
     public static void Main(string[] args)

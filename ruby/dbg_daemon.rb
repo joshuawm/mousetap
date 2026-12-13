@@ -6,7 +6,10 @@
 # Events:   ready, stopped, evalResult, exited, error.
 
 require "json"
+require "set"
 require "stringio"
+$LOAD_PATH.unshift(__dir__) unless $LOAD_PATH.include?(__dir__)
+require "algorithms"
 
 $stdout.sync = true
 $stderr.sync = true

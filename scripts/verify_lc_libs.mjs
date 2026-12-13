@@ -72,6 +72,19 @@ int solve(int* nums, int numsSize) {
     testCase: "[5, 1, 9]",
     expected: [1, 9, 1, 15, 2],
   },
+  ruby: {
+    metaData: { name: "solve", params: [{ name: "nums", type: "integer[]" }], return: { type: "integer[]" } },
+    code: `require "algorithms"
+def solve(nums)
+  h = Containers::MinHeap.new(nums)
+  pq = Containers::PriorityQueue.new
+  pq.push("a", 10)
+  pq.push("b", 30)
+  [h.min, h.pop, h.pop, pq.pop == "b" ? 1 : 0]
+end`,
+    testCase: "[5, 1, 9]",
+    expected: [1, 1, 5, 1],
+  },
 };
 
 async function launch(language) {
