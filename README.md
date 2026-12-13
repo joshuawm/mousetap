@@ -56,6 +56,18 @@ Mousetap builds in two release profiles — **Store** (7 core languages) and **F
 
 > **Browser notes:** The **Store** profile does **not** request the `debugger` permission or an `unsafe-eval` sandbox (JS/TS run in a QuickJS-ng WASM Web Worker). In the **Full** and **Dev** profiles, the `debugger` permission attaches only to a disposable V8 sandbox target for JS/TS. Other runtimes run in an Offscreen document; `unkernel` Linux guests require a JSPI-capable Chromium browser.
 
+### Store Profile Cold-Start & Memory (Fresh Chromium Profile)
+
+Measured on `dist/store` (v0.2.2) from clicking **Debug** to first breakpoint pause on `226. Invert Binary Tree`:
+
+| Language | Backend | Cold Start | Warm Start | Peak Memory Delta (RSS) |
+| :--- | :--- | :---: | :---: | :---: |
+| JavaScript / TS | QuickJS-ng WASM | ~0.4 s | ~0.2 s | +213 MiB |
+| Python | `unkernel` snapshot | ~0.7 s | ~0.4 s | +363 MiB |
+| Go | Go WASM Worker | ~0.9 s | ~0.5 s | +322 MiB |
+| Java | `unkernel` (OpenJDK 21) | ~3.5 s | ~3.2 s | +440 MiB |
+| C++ / C | `unkernel` + WASI LLVM + GDB | ~4.6 s | ~2.8 s | +458 MiB |
+
 ## Project Structure
 
 ```text
@@ -139,6 +151,8 @@ docs/          # Architecture and runtime upgrade guide
 
 - [Architecture & Runtime Upgrades](docs/architecture.md)
 - [Contributing Guide](CONTRIBUTING.md)
+- [Privacy Policy](PRIVACY.md)
+- [Web Store & Edge Submission Kit](docs/store-listing.md)
 
 ## License
 

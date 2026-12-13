@@ -56,6 +56,18 @@
 
 > **浏览器权限与环境说明**：**Store** 版**不申请** `debugger` 权限，也不使用 `unsafe-eval` 沙箱（JS/TS 运行在 QuickJS-ng WASM Web Worker 中）。在 **Full / Dev** 版中，`debugger` 权限仅用于控制 JS/TS 的独立可销毁 V8 沙箱目标；其余语言运行在 Offscreen 文档中，其中 `unkernel` Linux 客户机需要支持 JSPI 的 Chromium 浏览器。
 
+### Store 版冷启动与内存实测（全新 Chromium Profile）
+
+基于 `dist/store`（v0.2.2）在 `226. 翻转二叉树` 上从点击「调试」到首次命中断点的实测数据：
+
+| 语言 | 后端 | 首次冷启动 | 热复用启动 | 进程树内存增量（RSS） |
+| :--- | :--- | :---: | :---: | :---: |
+| JavaScript / TS | QuickJS-ng WASM | ~0.4 s | ~0.2 s | +213 MiB |
+| Python | `unkernel` 快照 | ~0.7 s | ~0.4 s | +363 MiB |
+| Go | Go WASM Worker | ~0.9 s | ~0.5 s | +322 MiB |
+| Java | `unkernel` (OpenJDK 21) | ~3.5 s | ~3.2 s | +440 MiB |
+| C++ / C | `unkernel` + WASI LLVM + GDB | ~4.6 s | ~2.8 s | +458 MiB |
+
 ## 目录结构
 
 ```text
@@ -139,6 +151,8 @@ docs/          # 架构说明与运行时升级文档
 
 - [架构设计与运行时升级指南（English）](docs/architecture.md)
 - [贡献指南（English）](CONTRIBUTING.md)
+- [隐私政策（中英双语）](PRIVACY.md)
+- [Web Store 与 Edge 上架提审材料](docs/store-listing.md)
 
 ## 许可证
 
