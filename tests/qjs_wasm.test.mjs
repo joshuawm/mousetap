@@ -1,15 +1,36 @@
 // SPDX-License-Identifier: MIT
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { instantiateQjsWasm } from "../src/adapters/qjs_wasi.js";
 import { buildQjsStartPayload } from "../src/adapters/qjs_harness.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WASM_BYTES = readFileSync(path.resolve(__dirname, "../js-qjs/qjs_dbg.wasm"));
+const wasmPath = path.resolve(__dirname, "../js-qjs/qjs_dbg.wasm");
+const WASM_BYTES = existsSync(wasmPath) ? readFileSync(wasmPath) : null;
 const enc = new TextEncoder();
+
+function wasmTest(name, run) {
+  test(name, { skip: WASM_BYTES ? false : "Requires qjs_dbg.wasm (npm run assets:fetch -- store)" }, run);
+}
+
+test("QuickJS harness uses the panel protocol without requiring a WASM asset", async () => {
+  const payload = buildQjsStartPayload({
+    metaData: { name: "solve", params: [{ name: "num", type: "integer" }], return: { type: "integer" } },
+    code: "const solve = num => num + 1;",
+    testCase: "7",
+  });
+  const context = {};
+  runInNewContext(payload.harnessSource, context);
+  runInNewContext(payload.userSource, context);
+  const locals = { num: 7 };
+  assert.equal(context.__lcEmitStopped(1, 1, "solve", [], locals).function, "solve");
+  assert.equal(context.__lcEmitEval(locals, "num + 1", 42).result.v, "8");
+  assert.equal(await context.__lcRunSolution(), 8);
+});
 
 async function runQjsSession(cmdObj, opts, scriptCmds = []) {
   const events = [];
@@ -23,7 +44,7 @@ async function runQjsSession(cmdObj, opts, scriptCmds = []) {
   return events;
 }
 
-test("qjs_dbg.wasm: breakpoint, stepOver, locals, eval, stdout, twoSum", async () => {
+wasmTest("qjs_dbg.wasm: breakpoint, stepOver, locals, eval, stdout, twoSum", async () => {
   const code = `function twoSum(nums, target) {
   const map = new Map();
   for (let i = 0; i < nums.length; i++) {
@@ -75,7 +96,7 @@ test("qjs_dbg.wasm: breakpoint, stepOver, locals, eval, stdout, twoSum", async (
   assert.equal(exited.stdout, "found 1\n");
 });
 
-test("qjs_dbg.wasm: TypeScript + Design class + MinPriorityQueue + expand", async () => {
+wasmTest("qjs_dbg.wasm: TypeScript + Design class + MinPriorityQueue + expand", async () => {
   const code = `class TopK {
   private pq: any;
   constructor(nums: number[]) {
@@ -119,4 +140,52 @@ test("qjs_dbg.wasm: TypeScript + Design class + MinPriorityQueue + expand", asyn
   const exited = events.find((e) => e.event === "exited");
   assert.equal(exited.error, null);
   assert.deepEqual(exited.returnValue, [null, 1, 5]);
+});
+
+wasmTest("QuickJS: failed watches and throwing getters do not lose a pause or change the solution", async () => {
+  const events = await runQjsSession({
+    metaData: { name: "solve", params: [], return: { type: "integer" } },
+    code: `function solve() {
+  let reads = 0;
+  const obj = { get value() { reads++; throw Error("unexpected read"); } };
+  return reads;
+}`,
+    breakpoints: [4],
+  }, {}, [
+    { cmd: "eval", expr: "missing.val" },
+    { cmd: "eval", expr: "reads" },
+    { cmd: "continue" },
+  ]);
+  assert.deepEqual(events.map(event => event.event), ["stopped", "evalResult", "evalResult", "exited"]);
+  assert.ok(events[1].error);
+  assert.equal(events[2].result.v, "0");
+  assert.equal(events[3].returnValue, 0);
+});
+
+wasmTest("QuickJS: one exit per run, including invalid results and warm restarts", async () => {
+  const events = [];
+  const runtime = await instantiateQjsWasm(WASM_BYTES, {
+    onEmit: event => events.push(event),
+    onWaitCmd: () => assert.fail("Unexpected pause"),
+  });
+  for (const [code, expected] of [
+    ["function solve( {", /.+/],
+    ["function solve() { throw Error('boom'); }", /boom/],
+    ["function solve() { const arr = []; arr.push(arr); return arr; }", /serialize/],
+    ["function solve() { return new Promise(() => {}); }", /settle/],
+    ["const solve = async num => [BigInt(num), 9007199254740993n];", ["7", "9007199254740993"]],
+    ["const solve = num => num + 1;", 8],
+  ]) {
+    events.length = 0;
+    runtime.runStart(buildQjsStartPayload({
+      metaData: { name: "solve", params: [{ name: "num", type: "integer" }], return: { type: "integer" } },
+      code, testCase: "7",
+    }));
+    assert.deepEqual(events.map(event => event.event), ["exited"], code);
+    if (expected instanceof RegExp) assert.match(events[0].error, expected);
+    else {
+      assert.equal(events[0].error, null);
+      assert.deepEqual(events[0].returnValue, expected);
+    }
+  }
 });

@@ -29,16 +29,27 @@ def set_solution(page, language, code):
     if button.inner_text().strip() != language:
         button.click()
         page.get_by_text(language, exact=True).last.click()
+        model_id = {"C++": "cpp", "C#": "csharp", "Go": "golang"}.get(language, language.lower())
         page.wait_for_function(
             f"""async lang => {{
                 const model = {MODEL};
-                if (model?.getLanguageId() !== lang || !model.getValue().includes('twoSum')) return false;
+                if (model?.getLanguageId() !== lang || !/two[_-]?sum/i.test(model.getValue())) return false;
                 const version = model.getVersionId();
                 await new Promise(resolve => setTimeout(resolve, 1000));
                 return model === {MODEL} && model.getVersionId() === version;
-            }}""", arg=language.lower(),
+            }}""", arg=model_id,
         )
-    page.evaluate(f"code => {MODEL}.setValue(code)", code)
+    page.wait_for_function(
+        f"""async code => {{
+            const model = {MODEL};
+            if (!model) return false;
+            if (model.getValue() !== code) {{
+                model.pushEditOperations([], [{{range: model.getFullModelRange(), text: code}}], () => null);
+            }}
+            await new Promise(resolve => setTimeout(resolve, 1800));
+            return model === {MODEL} && model.getValue() === code;
+        }}""", arg=code,
+    )
     expect(page.locator(".monaco-editor:visible .view-lines")).to_contain_text(code.splitlines()[0])
 
 
@@ -59,6 +70,29 @@ def select_second_case(page):
     expect(page.locator(INPUTS)).to_have_text(["[3,2,4]", "6"])
 
 
+def check_snapshot(page, line):
+    expect(page.locator("#p-status")).to_have_text(re.compile(
+        rf"^(Crashed at line {line} \(snapshot preserved\)|第 {line} 行崩溃（已冻结变量快照）)$"
+    ))
+    banner = page.locator(".crash-snapshot-banner")
+    expect(banner).to_be_visible()
+    expect(banner).to_contain_text(re.compile(rf"(line {line}|第 {line} 行) · .*two[_-]?sum", re.I))
+    expect(page.locator("#p-vars .kv-row").filter(has_text=re.compile(r"^\$?marker\s*=\s*37$", re.I))).to_be_visible()
+    expect(page.locator(".lc-dbg-crash-line")).to_be_visible()
+    expect(page.locator(".lc-dbg-crash-glyph")).to_be_visible()
+    highlighted = page.evaluate(f"""() => {MODEL}.getAllDecorations()
+        .filter(item => item.options.className === 'lc-dbg-crash-line')
+        .map(item => item.range.startLineNumber)""")
+    assert highlighted == [line], f"Expected crash on line {line}, got {highlighted}"
+
+
+def check_recovery(page, timeout=15000):
+    expect(page.locator("#p-result")).to_be_visible(timeout=timeout)
+    expect(page.locator("#p-status")).to_have_text("Return = [1,2]")
+    expect(page.locator(".crash-snapshot-banner, .lc-dbg-crash-line, .lc-dbg-crash-glyph")).to_have_count(0)
+    expect(page.locator("#p-vars .kv-row")).to_have_count(0)
+
+
 def run_site(page, site, shots):
     response = page.goto(f"https://{site}/problems/two-sum/description/", wait_until="domcontentloaded")
     assert response and response.ok, f"{site}: HTTP {response and response.status}"
@@ -66,6 +100,7 @@ def run_site(page, site, shots):
     page.wait_for_function(f"() => !!{MODEL}", timeout=30000)
     debug = page.locator("#lc-debug-native-btn")
     expect(debug).to_be_visible()
+    expect(debug.locator("svg.lc-dbg-btn-icon mask#lc-dbg-paw-m")).to_have_count(1)
     select_second_case(page)
     set_solution(page, "JavaScript", SOLUTION)
     line = page.locator(".monaco-editor:visible .line-numbers").filter(has_text=re.compile("^4$"))
@@ -89,13 +124,18 @@ def run_site(page, site, shots):
     page.locator("#f-continue").click()
     expect(status).to_have_text("Return = [1,2]")
     print(site, "PASS: JavaScript breakpoint, watch, step over, continue, Case 2 -> [1,2]")
-    set_solution(page, "JavaScript", 'function twoSum() { throw Error("live error"); }')
+    set_solution(page, "JavaScript", """function twoSum(nums, target) {
+    const marker = target + 31;
+    throw Error("live error " + marker);
+}""")
     debug.click()
-    expect(page.locator("#p-result")).to_contain_text("live error", timeout=15000)
+    expect(page.locator("#p-result")).to_contain_text("live error 37", timeout=15000)
+    check_snapshot(page, 3)
+    page.screenshot(path=shots / f"{site}-crash.png")
     set_solution(page, "JavaScript", SOLUTION)
     debug.click()
-    expect(status).to_have_text("Return = [1,2]", timeout=15000)
-    print(site, "PASS: JavaScript error and warm restart")
+    check_recovery(page)
+    print(site, "PASS: JavaScript crash snapshot, line highlight and warm restart")
     page.locator(".flexlayout__tab_button").filter(has_text=re.compile("Testcase|测试用例")).first.click()
     page.locator(CASES).nth(2).click()
     expect(page.locator(INPUTS)).to_have_text(["[3,3]", "6"])
@@ -119,7 +159,7 @@ def main():
     failures = []
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
-            "", headless=False, viewport={"width": 1540, "height": 990},
+            "", headless=False, executable_path=os.getenv("LC_CHROMIUM"), viewport={"width": 1540, "height": 990},
             args=[f"--disable-extensions-except={EXTENSION}", f"--load-extension={EXTENSION}"],
         )
         try:

@@ -72,6 +72,17 @@ int solve(int* nums, int numsSize) {
     testCase: "[5, 1, 9]",
     expected: [1, 9, 1, 15, 2],
   },
+  csharp: {
+    metaData: { name: "solve", params: [{ name: "text", type: "string" }], return: { type: "integer" } },
+    code: `public class Solution {
+    public int Solve(string text) {
+        var digits = Regex.Match(text, "[0-9]+").Value;
+        return (int)(BigInteger.Parse(digits) % 10);
+    }
+}`,
+    testCase: '"n=18446744073709551617"',
+    expected: 7,
+  },
   ruby: {
     metaData: { name: "solve", params: [{ name: "nums", type: "integer[]" }], return: { type: "integer[]" } },
     code: `require "algorithms"

@@ -1106,7 +1106,11 @@ class CppDebugDaemon:
                     user_line, user_func, frame_level = _parse_user_crash_frame_with_level(
                         res, src_name, line_offset, user_line_count
                     )
-                if user_line is None:
+                if user_line is None or (frame_level is not None and frame_level > 0):
+                    # With auto-solib-add off, unwinding across a shared-library
+                    # trap/abort frame (e.g. libswiftCore.so, libc.so) can still
+                    # locate the caller PC while computing a bogus CFA/SP, which
+                    # corrupts DWARF local reads. Load solib unwind tables first.
                     self.gdb.cmd('-interpreter-exec console "sharedlibrary"', timeout=15.0)
                     res, _ = self.gdb.cmd("-stack-list-frames 0 64", timeout=10.0)
                     if res.startswith("^done"):
@@ -1133,6 +1137,10 @@ class CppDebugDaemon:
                     sel, _ = self.gdb.cmd(f"-stack-select-frame {frame_level}", timeout=10.0)
                     if sel.startswith("^done"):
                         info = self.gdb.inspect_locals()
+                        if isinstance(info, dict):
+                            inspected_func = info.get("func")
+                            if isinstance(inspected_func, str) and inspected_func.strip():
+                                user_func = _short_crash_func(inspected_func)
                         if isinstance(info, dict) and isinstance(info.get("locals"), dict):
                             crash_locals = info["locals"]
                         else:

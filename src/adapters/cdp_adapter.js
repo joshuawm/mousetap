@@ -246,20 +246,11 @@ export function captureEpilogue(src) {
     : "\n;globalThis.__lcUserFuncs = {};\n";
 }
 
-// Runner: calls __lcRunSolution, handles sync + async + exceptions with
-// lc-solution.js line extraction, resolves via awaitPromise.
+// Runner: calls __lcRunSolution directly without swallowing exceptions so V8
+// treats unhandled user throws as truly uncaught (triggering pause-on-uncaught
+// with zero overhead on user try/catch blocks), and resolves via awaitPromise.
 export function runnerSource() {
-  return `(async () => {
-    try {
-      const v = globalThis.__lcRunSolution();
-      const val = (v && typeof v.then === "function") ? await v : v;
-      return val;
-    } catch (err) {
-      const m = err && err.stack ? err.stack.match(/lc-solution\\.js:(\\d+)/) : null;
-      return { __lcError: true, message: (err && err.message) || String(err), line: m ? Number(m[1]) : null };
-    }
-  })()
-  `;
+  return `globalThis.__lcRunSolution()`;
 }
 
 export class CdpJsAdapter {
@@ -616,6 +607,10 @@ export class CdpJsAdapter {
         awaitPromise: true,
       }, { timeoutMs: 0 });
       if (gen !== this.runGeneration || this.disposed) return;
+      if (res.exceptionDetails) {
+        this.#reportException(res.exceptionDetails);
+        return;
+      }
       const value = res.result && res.result.value;
       if (value && value.__lcError) {
         this.#finishWithError(`Uncaught ${value.message}${value.line ? ` (line ${value.line})` : ""}`);
@@ -656,9 +651,13 @@ export class CdpJsAdapter {
   #reportException(details) {
     if (!details) return;
     const isUser = details.url === SOLUTION_URL || details.scriptId === this.userScriptId;
-    const line = details.lineNumber != null ? details.lineNumber + 1 : null;
     const desc = (details.exception && details.exception.description) || details.text || "Uncaught exception";
-    const suffix = isUser && line ? ` (line ${line})` : "";
+    const stackMatch = desc.match(/lc-solution\.js:(\d+)/);
+    const line =
+      (this.crashSnapshot && this.crashSnapshot.line >= 1 ? this.crashSnapshot.line : null) ||
+      (stackMatch ? Number(stackMatch[1]) : null) ||
+      (isUser && details.lineNumber != null ? details.lineNumber + 1 : null);
+    const suffix = line ? ` (line ${line})` : "";
     this.#finishWithError(`${desc.split("\n")[0]}${suffix}`);
   }
 

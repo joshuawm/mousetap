@@ -4,7 +4,7 @@
   - Bottom flexlayout native "调试" tab (#lc-debug-tab-btn) & Shadow DOM panel (#lc-debug-panel-host)
   - Native Monaco gutter breakpoints & active-line highlight via page_bridge.js
   - Background router:
-      1) Native V8 CDP (background.js -> CdpJsAdapter) for JavaScript (with TreeNode SVG!)
+      1) Store QuickJS worker for JavaScript and TypeScript (with TreeNode SVG!)
       2) Offscreen Document with packaged Python and C++ guests
   - Zero manual "Sync LeetCode" required
 """
@@ -13,7 +13,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT_DIR = Path(__file__).resolve().parent
 EXT_DIR = ROOT_DIR / "dist" / "store"
@@ -329,10 +329,9 @@ MOCK_GRAPHQL_RESPONSE = json.dumps({
 
 
 def run_test():
-    user_data_dir = tempfile.mkdtemp(prefix="lc-native-profile-")
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
-            user_data_dir,
+            "",
             headless=False,
             args=[
                 f"--disable-extensions-except={EXT_DIR}",
@@ -343,6 +342,14 @@ def run_test():
         )
         try:
             page = ctx.new_page()
+            panel = page.locator("#lc-debug-panel-host")
+            result = panel.locator("#p-result")
+
+            def run_solution(language, code, expected, timeout=15000):
+                page.evaluate("([lang, code]) => { window.debugLanguage = lang; window.debugCode = code; }", [language, code])
+                page.locator("#lc-debug-native-btn").click()
+                expect(result).to_be_visible(timeout=timeout)
+                expect(result).to_contain_text(expected)
 
             def handle_route(route):
                 url = route.request.url
@@ -403,15 +410,8 @@ def run_test():
             page.locator("#lc-debug-native-btn").click()
 
             # Wait for bottom Shadow DOM Debug Panel to open & pause at line 5!
-            page.wait_for_function(
-                """() => {
-                    const host = document.getElementById('lc-debug-panel-host');
-                    if (!host || getComputedStyle(host).display === 'none' || !host.shadowRoot) return false;
-                    const status = host.shadowRoot.getElementById('p-status')?.textContent || '';
-                    return status.includes('Paused') && status.includes('line 5');
-                }""",
-                timeout=15000,
-            )
+            expect(panel).to_be_visible()
+            expect(panel.locator("#p-status")).to_have_text("Paused at invertTree : line 5", timeout=15000)
             print("[PASS] Native Debug started automatically (no Sync) and paused at line 5!")
 
             # Verify active-line highlight in Monaco
@@ -448,14 +448,7 @@ def run_test():
                     sr.getElementById('p-watch-form').requestSubmit();
                 }"""
             )
-            page.wait_for_function(
-                """() => {
-                    const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
-                    const txt = sr.getElementById('p-watches')?.textContent || '';
-                    return txt.includes('root.val') && txt.includes('1');
-                }""",
-                timeout=5000,
-            )
+            expect(panel.locator("#p-watches")).to_contain_text("root.val=1")
             print("[PASS] Watch expression 'root.val' auto-evaluated to 1.")
 
             page.screenshot(path=str(SHOT_DIR / "native_paused.png"))
@@ -511,16 +504,22 @@ def run_test():
             )
             print("[PASS] Finished with inverted TreeNode return [4,7,2,9,6,3,1]!")
 
+            run_solution("javascript", 'function invertTree() { throw Error("tree failure"); }', "tree failure")
+            run_solution("javascript", "const invertTree = root => root.left;", "[2,1,3]")
+            run_solution("typescript", """function invertTree(root: TreeNode): TreeNode {
+    const queue = new MinPriorityQueue();
+    queue.enqueue(root.right.val);
+    queue.enqueue(root.left.val);
+    return new TreeNode(queue.dequeue());
+}""", "[2]")
+            print("[PASS] QuickJS error recovery, warm arrow entry and TypeScript priority queue.")
+
             for language, code in {
                 "go": "func invertTree(root *TreeNode) *TreeNode {\n    return root\n}",
                 "python": "class Solution:\n    def invertTree(self, root):\n        return root",
                 "cpp": "class Solution {\npublic:\n    TreeNode* invertTree(TreeNode* root) {\n        return root;\n    }\n};",
             }.items():
-                page.evaluate("([lang, code]) => { window.debugLanguage = lang; window.debugCode = code; }", [language, code])
-                page.locator("#lc-debug-native-btn").click()
-                result = page.locator("#lc-debug-panel-host").locator("#p-result")
-                result.wait_for(state="visible", timeout=60000)
-                assert "[4,2,7,1,3,6,9]" in result.text_content(), result.text_content()
+                run_solution(language, code, "[4,2,7,1,3,6,9]", timeout=60000)
                 print(f"[PASS] {language} guest returned the original tree.")
 
             # 8. Clicking native "测试结果" tab hides Debug Panel cleanly
@@ -532,6 +531,9 @@ def run_test():
             print("[PASS] Clicking native 测试结果 tab cleanly hides Debug panel.")
 
             print(f"\nALL NATIVE IN-PAGE E2E CHECKS PASSED! Screenshot: {SHOT_DIR / 'native_paused.png'}")
+        except Exception:
+            print("Debug panel:", panel.locator("#p-status, #p-result, #p-watches").all_text_contents())
+            raise
         finally:
             ctx.close()
 

@@ -126,8 +126,32 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
+  function findVisibleEditor() {
+    const monacoApi = window.monaco;
+    if (!monacoApi?.editor?.getEditors) return null;
+    const editors = monacoApi.editor.getEditors();
+    if (!Array.isArray(editors) || editors.length === 0) return null;
+    return (
+      editors.find((ed) => {
+        try {
+          const dom = typeof ed.getDomNode === "function" ? ed.getDomNode() : null;
+          return dom && dom.offsetWidth > 0 && dom.offsetHeight > 0;
+        } catch {
+          return false;
+        }
+      }) || editors[0]
+    );
+  }
+
   function pickBestModel() {
     const monacoApi = window.monaco;
+    const visibleEditor = findVisibleEditor();
+    if (visibleEditor) {
+      try {
+        const m = typeof visibleEditor.getModel === "function" ? visibleEditor.getModel() : null;
+        if (m && (!m.isDisposed || !m.isDisposed())) return m;
+      } catch {}
+    }
     if (!monacoApi?.editor?.getModels) return null;
     const models = monacoApi.editor.getModels();
     if (!Array.isArray(models) || models.length === 0) return null;
@@ -179,6 +203,8 @@
     if (monacoApi?.editor?.getEditors) {
       const editors = monacoApi.editor.getEditors();
       if (Array.isArray(editors) && editors.length > 0) {
+        const visible = findVisibleEditor();
+        if (visible && (!bestModel || visible.getModel?.() === bestModel)) return visible;
         if (bestModel) {
           const match = editors.find((ed) => {
             try {
@@ -189,7 +215,7 @@
           });
           if (match) return match;
         }
-        return editors[0];
+        return visible || editors[0];
       }
     }
     return findEditorViaReactFiber();
@@ -255,6 +281,10 @@
       bindEditor(editor);
     }
     if (model && model !== boundModel) {
+      if (boundModel && modelDecorationIds.length > 0 && typeof boundModel.deltaDecorations === "function") {
+        try { boundModel.deltaDecorations(modelDecorationIds, []); } catch {}
+      }
+      modelDecorationIds = [];
       boundModel = model;
       watchModelContent(model);
     }
@@ -427,6 +457,10 @@
     const model = pickBestModel();
     const editor = pickBestEditor(model);
     if (model && model !== boundModel) {
+      if (boundModel && modelDecorationIds.length > 0 && typeof boundModel.deltaDecorations === "function") {
+        try { boundModel.deltaDecorations(modelDecorationIds, []); } catch {}
+      }
+      modelDecorationIds = [];
       boundModel = model;
       watchModelContent(model);
     }
