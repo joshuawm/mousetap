@@ -11,7 +11,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${UNKERNEL_DIR:-/data/unkernel}"
+REPO_ROOT="${UNKERNEL_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)/unkernel}"
 REF_LLVM="$REPO_ROOT/vendor/src/llvm22"
 WORK_DIR="${WORK_DIR:-$SCRIPT_DIR/build-clang-wasm}"
 LLVM_SRC="$WORK_DIR/llvm-src"

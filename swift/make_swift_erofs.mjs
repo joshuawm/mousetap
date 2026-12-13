@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Mousetap contributors
 //
-// Build /data/lc-debug/assets/lang-swift.erofs:
+// Build assets/lang-swift.erofs:
 //   Debian Trixie + minimal Swift 6.3.3 AArch64 runtime & modules (/usr/lib/swift)
 //   + WASI stubs for swift-frontend.wasm & llvm.wasm/ld.lld
 //   + /opt/lc-debug/swiftc-wasi + GDB + trimmed Python3 + gdb_daemon.py + swift_inspect.py
@@ -38,10 +38,11 @@ const TAR_PATH = path.join(ASSETS_DIR, "lang-swift.tar");
 const EROFS_PATH = path.join(ASSETS_DIR, "lang-swift.erofs");
 const BUILD_DATA = path.join(SWIFT_DIR, ".build-data.img");
 
+const SWIFT_BUILD_DIR = process.env.SWIFT_BUILD_DIR || path.resolve(LC_DIR, "../swift-wasi-build");
 const SWIFT_FRONTEND_WASM =
-  process.env.SWIFT_FRONTEND_WASM || "/data/swift-wasi-build/out/swift-frontend.wasm";
+  process.env.SWIFT_FRONTEND_WASM || path.join(SWIFT_BUILD_DIR, "out/swift-frontend.wasm");
 const SWIFT_SYSROOT =
-  process.env.SWIFT_SYSROOT || "/data/swift-wasi-build/swift-sysroot-aarch64";
+  process.env.SWIFT_SYSROOT || path.join(SWIFT_BUILD_DIR, "swift-sysroot-aarch64");
 const LLVM_WASM =
   process.env.LLVM_WASM || path.resolve(LC_DIR, "cpp-clang/build-clang-wasm/out/llvm.wasm");
 

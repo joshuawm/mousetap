@@ -8,8 +8,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NATIVE_OUT="${LCDBG_NATIVE_OUT:-/tmp/lcdbg-build}"
-QJS_SRC="${QJS_SRC:-/home/user/.gemini/antigravity-cli/brain/6ee96054-f2f5-413c-848e-3bb3af426d0a/scratch/js-scan/quickjs-ng}"
-WASI_SYSROOT="${WASI_SYSROOT:-/home/user/.gemini/antigravity-cli/brain/6ee96054-f2f5-413c-848e-3bb3af426d0a/scratch/wasi-sysroot}"
+QJS_SRC="${QJS_SRC:-$HERE/.build/quickjs-ng}"
+WASI_SYSROOT="${WASI_SYSROOT:-/opt/wasi-sdk/share/wasi-sysroot}"
 WASM_CLANG="${WASM_CLANG:-clang-22}"
 
 if [[ ! -f "$QJS_SRC/quickjs.c" ]]; then

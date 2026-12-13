@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-// Build /data/lc-debug/assets/lang-rust.erofs: Alpine rootfs with the WASI
+// Build assets/lang-rust.erofs: Alpine rootfs with the WASI
 // rustc (oligamiq/rust_wasm v3.0.0, LLVM backend), aarch64-musl std sysroot,
 // WASI llvm.wasm (ld.lld from the cpp-clang build), GDB + trimmed Python3,
 // rust-gdb pretty printers, and the /opt/lc-debug/rustc-wasi wrapper.
@@ -26,9 +26,10 @@ const MKFS_EROFS = process.env.MKFS_EROFS || "mkfs.erofs";
 const TAR_PATH = path.join(ASSETS_DIR, "lang-rust.tar");
 const EROFS_PATH = path.join(ASSETS_DIR, "lang-rust.erofs");
 
-const RUSTC_WASM = process.env.RUSTC_WASM || "/data/rust-build/rustc-wasm/rustc_opt.wasm";
-const RUST_SYSROOT = process.env.RUST_SYSROOT || "/data/rust-build/sysroot-fix";
-const SHIM_OBJ = process.env.SHIM_OBJ || "/data/rust-build/rust_alloc_shim_a64.o";
+const RUST_BUILD_DIR = process.env.RUST_BUILD_DIR || path.resolve(import.meta.dirname, "../../../rust-build");
+const RUSTC_WASM = process.env.RUSTC_WASM || path.join(RUST_BUILD_DIR, "rustc-wasm/rustc_opt.wasm");
+const RUST_SYSROOT = process.env.RUST_SYSROOT || path.join(RUST_BUILD_DIR, "sysroot-fix");
+const SHIM_OBJ = process.env.SHIM_OBJ || path.join(RUST_BUILD_DIR, "rust_alloc_shim_a64.o");
 const LLVM_WASM = process.env.LLVM_WASM || path.resolve(TOOLCHAIN_DIR, "../../cpp-clang/build-clang-wasm/out/llvm.wasm");
 
 for (const f of [RUSTC_WASM, SHIM_OBJ, LLVM_WASM]) {
@@ -43,7 +44,7 @@ if (!fs.existsSync(path.join(RUST_SYSROOT, "lib/rustlib/aarch64-unknown-linux-mu
 }
 
 // Host-side staging of the sysroot: add a README documenting the interface.
-const STAGE = "/data/rust-build/erofs-stage/rust";
+const STAGE = path.join(RUST_BUILD_DIR, "erofs-stage/rust");
 fs.mkdirSync(STAGE, { recursive: true });
 fs.copyFileSync(path.join(TOOLCHAIN_DIR, "README.md"), path.join(STAGE, "README.md"));
 
@@ -175,7 +176,7 @@ async function main() {
 			"/mnt/llvm": { fs: nodeFs(path.dirname(LLVM_WASM)), readOnly: true },
 			"/mnt/sysroot": { fs: nodeFs(RUST_SYSROOT), readOnly: true },
 			"/mnt/shim": { fs: nodeFs(path.dirname(SHIM_OBJ)), readOnly: true },
-			"/mnt/rust-gdb": { fs: nodeFs("/data/rust-build/dl/alpine-rustgdb/usr/share/rust"), readOnly: true },
+			"/mnt/rust-gdb": { fs: nodeFs(path.join(RUST_BUILD_DIR, "dl/alpine-rustgdb/usr/share/rust")), readOnly: true },
 			"/mnt/daemon-cpp": { fs: nodeFs(path.resolve(TOOLCHAIN_DIR, "../../cpp-clang")), readOnly: true },
 			"/mnt/daemon-rust": { fs: nodeFs(path.resolve(TOOLCHAIN_DIR, "..")), readOnly: true },
 			"/mnt/out": { fs: nodeFs(ASSETS_DIR), readOnly: false },

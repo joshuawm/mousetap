@@ -18,7 +18,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH_DIR="$SCRIPT_DIR/patches"
 
-BUILD_ROOT="${BUILD_ROOT:-/data/swift-wasi-build}"
+BUILD_ROOT="${BUILD_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/swift-wasi-build}"
 TC_SRC="${TC_SRC:-$BUILD_ROOT/src}"
 TC_BUILD="${TC_BUILD:-$BUILD_ROOT/build}"
 TC_OUT="${TC_OUT:-$BUILD_ROOT/out}"

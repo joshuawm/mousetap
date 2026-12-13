@@ -1,12 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Build /data/lc-debug/assets/lang-scala.erofs on top of lang-java.erofs (reuses trimmed OpenJDK 21!).
+# Build assets/lang-scala.erofs on top of lang-java.erofs (reuses trimmed OpenJDK 21!).
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ASSETS_DIR="$LC_DIR/assets"
-MKFS_EROFS="/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
+UNKERNEL_DIR="${UNKERNEL_DIR:-$(cd "$LC_DIR/.." && pwd)/unkernel}"
+export UNKERNEL_DIR
+MKFS_EROFS="$UNKERNEL_DIR/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
 TAR_OUT="$ASSETS_DIR/lang-scala.tar"
 EROFS_OUT="$ASSETS_DIR/lang-scala.erofs"
 JAVA_EROFS="$ASSETS_DIR/lang-java.erofs"
@@ -27,14 +29,14 @@ curl -fsSL "$BASE/scala-compiler/$VER/scala-compiler-$VER.jar" -o "$HOST_DL/scal
 echo "[make_scala_erofs] Booting lang-java.erofs in unkernel to add Scala 2.13.16 + LcScalaDaemon..."
 
 node --experimental-wasm-jspi - "$LC_DIR" "$JAVA_EROFS" "$BUILD_DATA" "$HOST_DL" <<'EOF'
-import { bundledBoot, createImageFromKwsparse, createKernel, nodeFs, openDisk } from "/data/unkernel/js/node.ts";
+import { bundledBoot, createImageFromKwsparse, createKernel, nodeFs, openDisk } from "../../unkernel/js/node.ts";
 import fs from "node:fs";
 
 const lcDir = process.argv[2];
 const javaErofs = process.argv[3];
 const buildData = process.argv[4];
 const hostJars = process.argv[5];
-const kernelPath = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
+const kernelPath = `${process.env.UNKERNEL_DIR}/vendor/build/bundle/unkernel.wasm`;
 const mod = await WebAssembly.compile(fs.readFileSync(kernelPath));
 await createImageFromKwsparse(buildData, bundledBoot(mod).datadisk);
 

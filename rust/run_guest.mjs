@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Host-driven rustc benchmark inside unkernel guest (uses SDK API, no console TTY).
-import { createKernel, openDisk, NetStack, nodeFs, directBackend } from "/data/unkernel/js/node.ts";
+import { createKernel, openDisk, NetStack, nodeFs, directBackend } from "../../unkernel/js/node.ts";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -15,7 +15,8 @@ if (!fs.existsSync(diskPath)) {
 	// find template: kernel bundle custom section is complex; simplest: use an existing 4GiB template copy
 	// cli creates it from the kernel's bundled data disk template. We mimic by using cli-created file if exists else sparse ext4 won't have kwdata label.
 	// Fallback: copy template from unkernel vendor
-	const tpl = "/data/unkernel/vendor/build/disk/kwdata.kwsparse.gz";
+	const UNKERNEL_DIR = process.env.UNKERNEL_DIR || new URL("../../unkernel", import.meta.url).pathname;
+	const tpl = `${UNKERNEL_DIR}/vendor/build/disk/kwdata.kwsparse.gz`;
 	if (fs.existsSync(tpl)) {
 		execFileSync("sh", ["-c", `gzip -dc ${tpl} > ${diskPath}`]);
 	} else {
@@ -23,7 +24,7 @@ if (!fs.existsSync(diskPath)) {
 		process.exit(1);
 	}
 }
-const distro = await openDisk("/data/unkernel/vendor/build/distro/alpine.erofs", { readOnly: true });
+const distro = await openDisk(`${process.env.UNKERNEL_DIR || new URL("../../unkernel", import.meta.url).pathname}/vendor/build/distro/alpine.erofs`, { readOnly: true });
 const vm = await createKernel({ distro, net: new NetStack({ backend: directBackend() }), mounts: { "/work": { fs: nodeFs(WORK), readOnly: false } } });
 console.log(`[boot] ${(performance.now() - t0).toFixed(0)} ms`);
 try {

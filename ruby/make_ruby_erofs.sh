@@ -1,12 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Build /data/lc-debug/assets/lang-ruby.erofs (Alpine + trimmed ruby 3.4 + dbg_daemon.rb).
+# Build assets/lang-ruby.erofs (Alpine + trimmed ruby 3.4 + dbg_daemon.rb).
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ASSETS_DIR="$LC_DIR/assets"
-MKFS_EROFS="/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
+UNKERNEL_DIR="${UNKERNEL_DIR:-$(cd "$LC_DIR/.." && pwd)/unkernel}"
+export UNKERNEL_DIR
+MKFS_EROFS="$UNKERNEL_DIR/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
 TAR_OUT="$ASSETS_DIR/lang-ruby.tar"
 EROFS_OUT="$ASSETS_DIR/lang-ruby.erofs"
 
@@ -16,7 +18,7 @@ rm -f "$TAR_OUT" "$EROFS_OUT"
 echo "[make_ruby_erofs] Booting Alpine in unkernel to install & trim Ruby..."
 
 node --experimental-wasm-jspi - "$LC_DIR" <<'EOF'
-import { createKernel, directBackend, fetchDistro, nodeFs } from "/data/unkernel/js/node.ts";
+import { createKernel, directBackend, fetchDistro, nodeFs } from "../../unkernel/js/node.ts";
 
 const lcDir = process.argv[2];
 const vm = await createKernel({

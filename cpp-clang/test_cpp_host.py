@@ -48,8 +48,8 @@ def build_plan(meta, test_case):
         raise AssertionError(f"planner rejected: {out}")
     return out["plan"]
 
-GXX = next((c for c in ("/data/.memoh/deps/bin/g++", "/usr/bin/g++", "g++")
-            if os.path.isfile(c) or c == "g++"), None)
+GXX = next((c for c in (os.environ.get("CXX"), "/usr/bin/g++", "g++")
+            if c and (os.path.isfile(c) or c == "g++")), None)
 
 FAILURES: list = []
 

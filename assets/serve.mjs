@@ -6,7 +6,7 @@ import path from "node:path";
 
 const PORT = Number(process.env.PORT || 8765);
 const ROOT = path.resolve(import.meta.dirname);
-const REPO = path.resolve(process.env.UNKERNEL_DIR || "/data/unkernel");
+const REPO = path.resolve(process.env.UNKERNEL_DIR || path.join(ROOT, "..", "..", "unkernel"));
 
 const FILES = {
   "/unkernel.wasm": {

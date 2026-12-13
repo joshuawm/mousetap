@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // invertTree + compile-error diagnostics through /opt/lc-debug/rustc-wasi in lang-rust.erofs
-import { createKernel, openDisk, serveWasiPrograms, nodeFs } from "/data/unkernel/js/node.ts";
+import { createKernel, openDisk, serveWasiPrograms, nodeFs } from "../../../unkernel/js/node.ts";
 import fs from "node:fs";
 import path from "node:path";
-const EROFS = process.env.LANG_RUST_EROFS || "/data/lc-debug/assets/lang-rust.erofs";
-const WORK = "/data/rust-build/verify-work2";
+const EROFS = process.env.LANG_RUST_EROFS || path.resolve(import.meta.dirname, "../../assets/lang-rust.erofs");
+const WORK = (process.env.RUST_BUILD_DIR || path.resolve(import.meta.dirname, "../../../rust-build")) + "/verify-work2";
 fs.mkdirSync(WORK, { recursive: true });
 fs.writeFileSync(path.join(WORK, "invert.rs"), `use std::cell::RefCell;
 use std::rc::Rc;

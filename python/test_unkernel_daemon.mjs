@@ -10,8 +10,9 @@ import { createKernel, nodeFs } from "../../unkernel/js/node.ts";
 import { buildCallPlan } from "../src/protocol/problem_spec.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const UNKERNEL_DIR = path.resolve(process.env.UNKERNEL_DIR || path.resolve(__dirname, "../../unkernel"));
 const EROFS = path.resolve(__dirname, "../assets/base-thin.erofs");
-const WASM = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
+const WASM = path.join(UNKERNEL_DIR, "vendor/build/bundle/unkernel.wasm");
 const SHARED_CASES = JSON.parse(
 	fs.readFileSync(path.resolve(__dirname, "../compat/plan_cases.json"), "utf8"),
 ).cases;

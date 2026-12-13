@@ -3,14 +3,14 @@
 // Verify assets/lang-rust.erofs: boot it, compile twosum.rs cold + warm via
 // /opt/lc-debug/rustc-wasi, run the binary, and check gdb stops at a line
 // with correct locals.
-import { createKernel, openDisk, serveWasiPrograms, nodeFs } from "/data/unkernel/js/node.ts";
+import { createKernel, openDisk, serveWasiPrograms, nodeFs } from "../../../unkernel/js/node.ts";
 import fs from "node:fs";
 import path from "node:path";
 
-const EROFS = process.env.LANG_RUST_EROFS || "/data/lc-debug/assets/lang-rust.erofs";
-const WORK = "/data/rust-build/verify-work";
+const EROFS = process.env.LANG_RUST_EROFS || path.resolve(import.meta.dirname, "../../assets/lang-rust.erofs");
+const WORK = (process.env.RUST_BUILD_DIR || path.resolve(import.meta.dirname, "../../../rust-build")) + "/verify-work";
 fs.mkdirSync(WORK, { recursive: true });
-fs.copyFileSync("/data/lc-debug/rust/toolchain/twosum.rs", path.join(WORK, "twosum.rs"));
+fs.copyFileSync(path.join(import.meta.dirname, "twosum.rs"), path.join(WORK, "twosum.rs"));
 
 const t0 = performance.now();
 const distro = await openDisk(EROFS, { readOnly: true });

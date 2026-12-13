@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-// Build /data/lc-debug/assets/lang-racket.erofs (Debian Trixie + Minimal Racket 9.3 CS + dbg_daemon.rkt).
+// Build assets/lang-racket.erofs (Debian Trixie + Minimal Racket 9.3 CS + dbg_daemon.rkt).
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -13,13 +13,14 @@ import {
   fetchDistro,
   nodeFs,
   openDisk,
-} from "/data/unkernel/js/node.ts";
+} from "../../unkernel/js/node.ts";
 
 const RACKET_DIR = path.resolve(import.meta.dirname);
 const LC_DIR = path.resolve(RACKET_DIR, "..");
 const ASSETS_DIR = path.join(LC_DIR, "assets");
-const MKFS_EROFS = "/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs";
-const KERNEL_WASM = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
+const UNKERNEL_DIR = path.resolve(process.env.UNKERNEL_DIR || path.resolve(import.meta.dirname, "../../unkernel"));
+const MKFS_EROFS = path.join(UNKERNEL_DIR, "vendor/toolchain/erofs-utils/bin/mkfs.erofs");
+const KERNEL_WASM = path.join(UNKERNEL_DIR, "vendor/build/bundle/unkernel.wasm");
 const TAR_PATH = path.join(ASSETS_DIR, "lang-racket.tar");
 const EROFS_PATH = path.join(ASSETS_DIR, "lang-racket.erofs");
 const BUILD_DATA = path.join(RACKET_DIR, ".build-data.img");

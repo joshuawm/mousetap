@@ -1,12 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Build /data/lc-debug/assets/lang-csharp.erofs (Alpine + trimmed CoreCLR + Roslyn + LcCSharpDaemon).
+# Build assets/lang-csharp.erofs (Alpine + trimmed CoreCLR + Roslyn + LcCSharpDaemon).
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ASSETS_DIR="$LC_DIR/assets"
-MKFS_EROFS="/data/unkernel/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
+UNKERNEL_DIR="${UNKERNEL_DIR:-$(cd "$LC_DIR/.." && pwd)/unkernel}"
+export UNKERNEL_DIR
+MKFS_EROFS="$UNKERNEL_DIR/vendor/toolchain/erofs-utils/bin/mkfs.erofs"
 TAR_OUT="$ASSETS_DIR/lang-csharp.tar"
 EROFS_OUT="$ASSETS_DIR/lang-csharp.erofs"
 BUILD_DATA="${BUILD_DATA:-/tmp/lc-csharp-build-data.img}"
@@ -17,12 +19,12 @@ rm -f "$TAR_OUT" "$EROFS_OUT" "$BUILD_DATA"
 echo "[make_csharp_erofs] Booting Alpine in unkernel to build LcCSharpDaemon and trim .NET 10..."
 
 node --experimental-wasm-jspi - "$LC_DIR" "$BUILD_DATA" <<'EOF'
-import { bundledBoot, createImageFromKwsparse, createKernel, directBackend, fetchDistro, nodeFs, openDisk } from "/data/unkernel/js/node.ts";
+import { bundledBoot, createImageFromKwsparse, createKernel, directBackend, fetchDistro, nodeFs, openDisk } from "../../unkernel/js/node.ts";
 import fs from "node:fs";
 
 const lcDir = process.argv[2];
 const buildData = process.argv[3];
-const kernelPath = "/data/unkernel/vendor/build/bundle/unkernel.wasm";
+const kernelPath = `${process.env.UNKERNEL_DIR}/vendor/build/bundle/unkernel.wasm`;
 const mod = await WebAssembly.compile(fs.readFileSync(kernelPath));
 const tpl = bundledBoot(mod).datadisk;
 await createImageFromKwsparse(buildData, tpl);
