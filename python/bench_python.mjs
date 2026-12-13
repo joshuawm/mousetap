@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // End-to-end benchmark & verification of the resident Python LeetCode debugger inside unkernel (Alpine).
 
 import assert from "node:assert/strict";

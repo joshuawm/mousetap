@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Canonical DVal (Tagged Debug Value IR) constructors, validator, and helpers.
 //
 // Every local variable value (`stopped.locals[name]`) and expression evaluation

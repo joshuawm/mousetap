@@ -1,6 +1,6 @@
 #!/usr/bin/env php
 <?php
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // Resident PHP 8.5 debug daemon for LeetCode problems (stdlib only, token_get_all AST instrumentation).
 // Protocol: line-delimited JSON over stdin/stdout.
 // Commands: start, continue, stepOver, stepInto, stepOut, eval, quit.

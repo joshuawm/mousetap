@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Node-only test suite for src/adapters/ts_strip.js (line-preserving TS -> JS stripper).
 // Run: node tests/ts_strip.test.mjs
 // Validates, for every case: identical line count, valid JS syntax (via

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 // Injected into the LeetCode page main world (via web_accessible_resources).
 // Provides:
 //   1. Live Monaco buffer & language reading (LC_DEBUG_READ_MONACO)

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 // Zero-dependency, MV3 CSP-safe (no eval / no new Function) JavaScript parser &
 // async line-stepping interpreter for LeetCode solutions.
 //

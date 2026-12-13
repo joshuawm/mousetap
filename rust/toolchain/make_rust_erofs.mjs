@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Build /data/lc-debug/assets/lang-rust.erofs: Alpine rootfs with the WASI
 // rustc (oligamiq/rust_wasm v3.0.0, LLVM backend), aarch64-musl std sysroot,
 // WASI llvm.wasm (ld.lld from the cpp-clang build), GDB + trimmed Python3,

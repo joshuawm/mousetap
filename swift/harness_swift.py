@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """LeetCode Swift harness generator with 1:1 user-line-preserving layout (line_offset == 0).
 
 Layout of the generated sol_<hash>.swift:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Offscreen adapter for the QuickJS-ng WASM debugger Web Worker.
 
 const SAB_SIZE = 256 * 1024;

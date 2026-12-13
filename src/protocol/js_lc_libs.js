@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // LeetCode JS/TS preinstalled libraries bundle (zero-dependency, self-contained
 // so installLeetCodeJsLibs.toString() can be injected into CDP or QuickJS).

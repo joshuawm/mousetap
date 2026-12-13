@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Build /data/lc-debug/assets/lang-cpp.erofs: clean Alpine rootfs with
 // WASI llvm.wasm (AArch64 clang+lld), Clang headers, libstdc++/musl-dev/CRT,
 // GDB + trimmed Python3, /opt/lc-debug/{gdb_daemon.py,harness_c.py,harness_cpp.py,stl_inspect.py},

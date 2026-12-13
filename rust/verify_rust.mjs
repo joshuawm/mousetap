@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Verification of the Rust resident GDB daemon (gdb_daemon.py --lang rust)
 // inside unkernel, speaking the Unified JSON Debug Protocol — the Rust
 // counterpart of cpp-clang/verify_unified.mjs.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # Build /data/lc-debug/assets/lang-scala.erofs on top of lang-java.erofs (reuses trimmed OpenJDK 21!).
 set -eu
 

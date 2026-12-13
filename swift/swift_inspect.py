@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """GDB Python inspector for the LeetCode Swift debugger (canonical DVal output).
 
 Provides gdb commands `lc-locals` and `lc-eval` that emit DVal JSON summaries

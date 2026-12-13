@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """Python runtime for call plans built by src/protocol/problem_spec.js.
 
 The plan already carries parsed values and a type tree for every argument and

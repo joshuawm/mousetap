@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
-# Copyright (C) 2026 unkernel contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Mousetap contributors
 # Builds the QuickJS-ng LeetCode JS/TS debugger:
 #   - native qjs_dbg binary into /tmp/lcdbg-build/qjs_dbg (or $LCDBG_NATIVE_OUT)
 #   - wasm32-wasip1 reactor module into js-qjs/qjs_dbg.wasm

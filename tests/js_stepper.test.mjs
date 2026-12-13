@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Node-only test suite for research/interpreter/js_stepper.js (async AST stepping
 // interpreter). Run: node tests/js_stepper.test.mjs
 // Exits non-zero on failure.

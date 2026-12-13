@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // Resident Dart debug daemon for LeetCode problems (in-process dartvm + Isolate.spawnUri + native VM Service).
 // Runs inside a single resident `dartvm --enable-vm-service=0 --disable-service-auth-codes --no-dds` process
 // so kernel_service and vm_platform_strong.dill stay warm in RAM across runs (~4s vs ~48s cold subprocess).

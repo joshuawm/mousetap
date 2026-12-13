@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // Resident Scala 2.13 debug daemon for LeetCode problems (in-process nsc Global + source instrumentation).
 // Protocol: line-delimited JSON over stdin/stdout.
 // Commands: start, continue, stepOver, stepInto, stepOut, eval, quit.

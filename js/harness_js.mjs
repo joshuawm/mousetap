@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 /**
  * LeetCode JavaScript harness:
  * - ListNode / TreeNode definitions, deserializers, serializers

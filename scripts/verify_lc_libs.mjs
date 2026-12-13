@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // End-to-end verification of LeetCode preinstalled libraries across languages
 // using their actual snapshots / native binaries.
 // Usage: node --experimental-wasm-jspi scripts/verify_lc_libs.mjs [python c java go ...]

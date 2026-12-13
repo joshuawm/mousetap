@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Minimal WASI preview1 + QuickJS debugger host bridge (works in Chrome Web Worker & Node).
 
 export async function instantiateQjsWasm(wasmBytes, { onEmit, onWaitCmd }) {

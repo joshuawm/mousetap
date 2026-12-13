@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Verification of unified JSON debug protocol for C++ resident GDB daemon inside unkernel.
 
 import assert from "node:assert/strict";

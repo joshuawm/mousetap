@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // End-to-end verification of snapshot restore + step debugging for:
 //   erlang, elixir, racket, scala
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 /**
  * Resident JavaScript debug daemon & browser-Worker-compatible debugger core
  * for LeetCode problems.

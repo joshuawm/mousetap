@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // Builds pre-warmed unkernel VM snapshots (assets/snap-<lang>.kwsnap.gz) for
 // Python, Java, C, C++, and Rust so cold start in the browser skips Linux boot,

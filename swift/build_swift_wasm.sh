@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-or-later
-# Copyright (C) 2026 unkernel contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Mousetap contributors
 #
 # Cross-compile swift-frontend.wasm (Swift 6.3.3, targeting AArch64 ELF) for
 # wasm32-wasip1 using the WASI host patch series from tothambrus11/swift-toolchain-wasm.

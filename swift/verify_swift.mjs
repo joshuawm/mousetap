@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // End-to-end verification of WASI Swift 6.3.3 debugging in unkernel:
 //   - Restores assets/snap-swift.kwsnap.dr on assets/lang-swift.erofs (256 MiB)

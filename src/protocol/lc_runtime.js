@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // JavaScript runtime for call plans (see problem_spec.js): value codecs for
 // the plan's type tree plus the generic driver loop.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // End-to-end verification of dbg_daemon.py inside unkernel using the freshly
 // built base-thin.erofs (daemon at /opt/lc-debug/dbg_daemon.py).
 

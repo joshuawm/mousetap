@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Build /data/lc-debug/assets/base-thin.erofs: Alpine + trimmed python3 +
 // /opt/lc-debug/{harness.py,lc_runtime.py,dbg_daemon.py} (runs the existing make_thin_tar.sh
 // inside the guest, then packs with mkfs.erofs).

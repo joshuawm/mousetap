@@ -1,4 +1,4 @@
-%%% SPDX-License-Identifier: GPL-2.0-or-later
+%%% SPDX-License-Identifier: Apache-2.0
 %%% Resident Erlang debug daemon for LeetCode problems (AST instrumentation + erl_eval).
 %%% Protocol: line-delimited JSON over stdin/stdout.
 %%% Commands: start, continue, stepOver, stepInto, stepOut, eval, quit.

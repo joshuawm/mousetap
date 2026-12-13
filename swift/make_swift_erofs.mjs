@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // Build /data/lc-debug/assets/lang-swift.erofs:
 //   Debian Trixie + minimal Swift 6.3.3 AArch64 runtime & modules (/usr/lib/swift)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Host-driven rustc benchmark inside unkernel guest (uses SDK API, no console TTY).
 import { createKernel, openDisk, NetStack, nodeFs, directBackend } from "/data/unkernel/js/node.ts";
 import fs from "node:fs";

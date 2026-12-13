@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """Host-side unit tests for the Rust LeetCode debug backend.
 
 Covers what runs without gdb/unkernel:

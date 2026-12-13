@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 import { CdpJsAdapter } from "./adapters/cdp_adapter.js";
 import "./registry.js";
 import { SessionManager } from "./session.js";

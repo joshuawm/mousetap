@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # Lightweight GDB Python helper for canonical DVal local-variable & eval inspection.
 # Works with libstdc++ pretty-printers (if installed) and also provides direct
 # serializers for STL containers and LeetCode TreeNode* / ListNode* pointers.

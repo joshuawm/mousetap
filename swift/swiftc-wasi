@@ -1,6 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
-# Copyright (C) 2026 unkernel contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Mousetap contributors
 #
 # swiftc-wasi: compile a Swift source file to an aarch64-gnu debug binary inside
 # the lc-debug guest, using swift-frontend.wasm (WASI swift-frontend, run on the

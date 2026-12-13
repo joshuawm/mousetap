@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 // Line-preserving TypeScript type stripper for LeetCode solutions (zero dependencies, MV3 CSP-safe).
 // Preserves exact 1-to-1 line numbers by replacing stripped syntax with spaces/newlines only.
 

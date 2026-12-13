@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 unkernel / lc-debug contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // End-to-end benchmark & verification of the resident single-JVM Java LeetCode
 // debugger inside unkernel (Alpine + openjdk21-jdk).

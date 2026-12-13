@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 # Research benchmark: rustc timing breakdown in unkernel guest (CORRECTED exit-status capture).
 # Correction vs the run recorded in bench_research_run1.log: rc() must not pipe rustc
 # through tail (that masked rustc's exit status with tail's rc=0, mislabeling failed

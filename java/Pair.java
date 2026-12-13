@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Lightweight javafx.util.Pair implementation matching LeetCode's Java environment.
 package javafx.util;
 

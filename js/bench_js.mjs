@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: MIT
-// Copyright (c) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 /**
  * Verification & latency benchmark for the LeetCode JS debugger (dbg_js.mjs).
  * Tests both the resident stdin/stdout daemon and direct in-process core.

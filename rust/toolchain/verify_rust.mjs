@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Verify assets/lang-rust.erofs: boot it, compile twosum.rs cold + warm via
 // /opt/lc-debug/rustc-wasi, run the binary, and check gdb stops at a line
 // with correct locals.

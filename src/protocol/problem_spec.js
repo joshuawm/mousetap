@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // Problem normalization layer: turns LeetCode's raw `metaData` + test-case text
 // into a language-independent *call plan*. Every language runtime consumes the

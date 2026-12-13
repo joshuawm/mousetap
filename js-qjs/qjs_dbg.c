@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // QuickJS-ng resident debugger runtime for LeetCode JS/TS (Protocol v1).
 // Compiles to both:

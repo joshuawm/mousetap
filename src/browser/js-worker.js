@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Offscreen Web Worker hosting QuickJS-ng WASM debugger (qjs_dbg.wasm).
 import { instantiateQjsWasm } from "./adapters/qjs_wasi.js";
 import { buildQjsStartPayload } from "./adapters/qjs_harness.js";

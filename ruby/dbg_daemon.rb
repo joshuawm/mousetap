@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # Resident Ruby debug daemon for LeetCode problems (stdlib only, native TracePoint).
 # Protocol: line-delimited JSON over stdin/stdout.
 # Commands: start, continue, stepOver, stepInto, stepOut, eval, quit.

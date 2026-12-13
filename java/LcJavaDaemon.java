@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 unkernel / lc-debug contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 //
 // Resident single-JVM Java LeetCode debugger daemon (pure JDK 21 stdlib + jdk.compiler).
 // Protocol: line-delimited JSON over stdin/stdout (Unified JSON Debug Protocol).

@@ -1,6 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
-# Copyright (c) 2026 lc-debug
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Mousetap contributors
 set -u
 
 now_ms() {

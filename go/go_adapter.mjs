@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 // Browser & Node.js adapter for the Go WASM LeetCode debugger (Yaegi + go/ast).
 // Speaks the Unified JSON Debug Protocol matching DebugAdapter in src/adapters/unkernel-adapter.js.
 // MV3 CSP-safe: requires only 'wasm-unsafe-eval' (zero eval() / new Function()).

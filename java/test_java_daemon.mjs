@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // End-to-end verification of LcJavaDaemon abort/limits/edge cases inside unkernel
 // (Alpine + openjdk21-jdk from assets/lang-java.erofs).
 

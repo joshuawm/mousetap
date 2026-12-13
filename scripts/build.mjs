@@ -21,6 +21,9 @@ rmSync(output, { recursive: true, force: true });
 mkdirSync(sdk, { recursive: true });
 const sourceRoot = path.join(root, "src");
 cpSync(path.join(sourceRoot, "browser"), output, { recursive: true });
+for (const notice of ["LICENSE", "THIRD-PARTY.md"]) {
+  cpSync(path.join(root, notice), path.join(output, notice));
+}
 if (profile === "store") {
   // Store profile uses QuickJS-ng WASM for JS/TS (zero debugger permission, zero unsafe-eval sandbox).
   const manifestPath = path.join(output, "manifest.json");

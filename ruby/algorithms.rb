@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 # Lightweight pure-Ruby implementation of the `algorithms` gem's Containers
 # module (matching LeetCode's Ruby preinstalled library without RubyGems).
 

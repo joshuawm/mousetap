@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 // CdpJsAdapter — debugs JS/TS via Chrome's native V8 debugger through the
 // chrome.debugger API (CDP) instead of the pure-JS interpreter.
 //

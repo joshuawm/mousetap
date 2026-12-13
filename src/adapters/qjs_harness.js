@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 // Builds lc-harness.js and lc-solution.js payloads for QuickJS-ng debugger.
 import { stripTypeScriptTypes } from "./ts_strip.js";
 import { buildCallPlan } from "../protocol/problem_spec.js";

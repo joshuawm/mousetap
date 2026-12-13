@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """Host-side end-to-end test of the Rust gdb_daemon (no unkernel).
 
 Speaks the Unified JSON Debug Protocol to gdb_daemon.py --lang rust over a

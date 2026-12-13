@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """LeetCode Rust harness generator with user-line-preserving layout.
 
 Layout of the generated sol_<hash>.rs (line_offset == LINE_OFFSET):

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 // Content script for leetcode.com/problems/* and leetcode.cn/problems/*.
 // Fetches problem metaData via same-origin /graphql and extracts editor code, language & testcase.
 

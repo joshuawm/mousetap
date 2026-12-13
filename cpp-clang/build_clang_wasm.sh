@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # Build a wasm32-wasip1 AArch64-only Clang + LLD compiler (targeting aarch64-linux-musl)
 # from vendor/src/llvm22 + wasi-sdk, optimized with -Oz and Binaryen wasm-opt.
 #

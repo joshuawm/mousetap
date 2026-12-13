@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
-# Copyright (C) 2026 unkernel contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Mousetap contributors
 # Builds the Go (yaegi) LeetCode debugger:
 #   - native go_dbg binary (for go/test_go_dbg.mjs) into /tmp/lcdbg-build/
 #   - js/wasm go_dbg.wasm served by assets/serve.mjs from go/
