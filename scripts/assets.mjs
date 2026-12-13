@@ -39,7 +39,7 @@ if (import.meta.main) {
   } else if (action === "fetch") {
     const { assets } = JSON.parse(readFileSync(lockfile));
     const { version } = JSON.parse(readFileSync(path.join(root, "src/browser/manifest.json"), "utf8"));
-    const base = process.env.LC_ASSET_BASE || `https://github.com/joshuawm/mousetap/releases/download/v${version}`;
+    const base = process.env.LC_ASSET_BASE || `https://github.com/joshuawm/mousetap/releases/download/runtime-assets-v${version}`;
     for (const file of files) {
       if (existsSync(input(file)) && digest(readFileSync(input(file))) === assets[file]) continue;
       let bytes;
