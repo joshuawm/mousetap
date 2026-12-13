@@ -23,8 +23,9 @@
 - **Monaco Gutter Breakpoints & Stepping** — Click the gutter to toggle breakpoints and control execution with **Continue** (`F8`), **Step Over** (`F10`), **Step Into** (`F11`), **Step Out** (`Shift+F11`), **Restart**, and **Stop**.
 - **Rich Data Structure Visualization** — Automatically renders `TreeNode` as interactive SVG trees, `ListNode` as linked-list diagrams (with cycle detection), and 2D arrays as grids, alongside changed-value highlighting and paginated expansion for large collections.
 - **Watch & Interactive Debug Console** — Pin watch expressions that re-evaluate on every pause, view `stdout` and return/error banners, and evaluate ad-hoc expressions while paused.
-- **100% Local Execution** — Reads the live Monaco buffer and problem metadata (GraphQL with embedded-metadata fallback) and executes entirely inside the browser via three local backends:
-  - **CDP Sandbox** — Disposable V8 target via Chrome DevTools Protocol for JavaScript & TypeScript.
+- **100% Local Execution** — Reads the live Monaco buffer and problem metadata (GraphQL with embedded-metadata fallback) and executes entirely inside the browser via four local backends:
+  - **QuickJS-ng WASM Worker (Store JS/TS)** — In-browser QuickJS-ng WASM debugger (`qjs_dbg.wasm`) running in a Web Worker with zero `debugger` permission or `unsafe-eval` sandbox.
+  - **CDP Sandbox (Full/Dev JS/TS)** — Disposable V8 target via Chrome DevTools Protocol for JavaScript & TypeScript.
   - **Go WASM Worker** — In-browser Go debugger (`go_dbg.wasm`) running in a Web Worker.
   - **`unkernel` Linux Guests** — Snapshot-accelerated Wasm Linux runtimes in an Offscreen document, with host WASI compilers (`llvm`, `rustc`, `swift-frontend`) for compiled languages.
 
@@ -34,8 +35,8 @@ Mousetap builds in two release profiles — **Store** (7 core languages) and **F
 
 | Language | Profile | Backend | Host WASI Modules | CallPlan | Expand | Warm Reuse |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
-| JavaScript (`js`) | Store, Full | CDP (V8 sandbox) | — | ✓ | ✓ | — |
-| TypeScript (`ts`) | Store, Full | CDP (V8 sandbox) | — | ✓ | ✓ | — |
+| JavaScript (`js`) | Store, Full | QuickJS-ng WASM (Store) / CDP (Full) | — | ✓ | ✓ | Store ✓ / Full — |
+| TypeScript (`ts`) | Store, Full | QuickJS-ng WASM (Store) / CDP (Full) | — | ✓ | ✓ | Store ✓ / Full — |
 | Go (`golang`) | Store, Full | Go WASM Worker | — | — | ✓ | — |
 | Python (`python3`) | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
 | Java | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
@@ -53,7 +54,7 @@ Mousetap builds in two release profiles — **Store** (7 core languages) and **F
 | Elixir | Full | `unkernel` (BEAM) | — | — | — | — |
 | Racket | Full | `unkernel` | — | — | — | — |
 
-> **Browser notes:** The `debugger` permission attaches only to a disposable V8 sandbox target for JS/TS. Other runtimes run in an Offscreen document; `unkernel` Linux guests require a JSPI-capable Chromium browser.
+> **Browser notes:** The **Store** profile does **not** request the `debugger` permission or an `unsafe-eval` sandbox (JS/TS run in a QuickJS-ng WASM Web Worker). In the **Full** and **Dev** profiles, the `debugger` permission attaches only to a disposable V8 sandbox target for JS/TS. Other runtimes run in an Offscreen document; `unkernel` Linux guests require a JSPI-capable Chromium browser.
 
 ## Project Structure
 
@@ -139,6 +140,8 @@ docs/          # Architecture and runtime upgrade guide
 - [Architecture & Runtime Upgrades](docs/architecture.md)
 - [Contributing Guide](CONTRIBUTING.md)
 
----
+## License
 
-*Local release ZIPs are development artifacts and do not constitute store approval or permission to redistribute third-party runtime assets.*
+Mousetap's source code is licensed under the [Apache License 2.0](LICENSE) (individual files with explicit SPDX headers retain their stated licenses).
+
+Built extension packages bundle third-party runtimes, compilers, debuggers, and guest images; see [THIRD-PARTY.md](THIRD-PARTY.md) for the complete license inventory and GPL corresponding-source offer.

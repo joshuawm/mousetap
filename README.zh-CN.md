@@ -23,8 +23,9 @@
 - **Monaco 断点与单步控制** — 直接在行号栏切换断点，支持快捷键：**继续**（`F8`）、**单步跳过**（`F10`）、**单步进入**（`F11`）、**单步跳出**（`Shift+F11`）、**重新调试** 与 **停止**。
 - **数据结构可视化** — 自动将 `TreeNode` 渲染为交互式 SVG 二叉树、`ListNode` 渲染为链表结构图（支持环检测）、二维数组渲染为网格表格；同时支持变量变化高亮与大集合分页展开。
 - **监视表达式与调试控制台** — 支持添加固定 **监视（Watch）** 表达式并在每次暂停时自动求值；**输出** 面板展示标准输出、返回值/错误横幅，并支持暂停时即时求值。
-- **100% 本地运行** — 读取当前 Monaco 编辑器内容与题目元数据（优先 GraphQL，支持页面内嵌元数据回退），完全在浏览器本地通过三种后端执行：
-  - **CDP 沙箱** — 通过 Chrome DevTools Protocol 附加至独立可销毁的 V8 沙箱目标，运行 JavaScript 与 TypeScript。
+- **100% 本地运行** — 读取当前 Monaco 编辑器内容与题目元数据（优先 GraphQL，支持页面内嵌元数据回退），完全在浏览器本地通过四种后端执行：
+  - **QuickJS-ng WASM Worker（Store 版 JS/TS）** — 在 Web Worker 中运行 QuickJS-ng WASM 调试器（`qjs_dbg.wasm`），无需 `debugger` 权限或 `unsafe-eval` 沙箱。
+  - **CDP 沙箱（Full/Dev 版 JS/TS）** — 通过 Chrome DevTools Protocol 附加至独立可销毁的 V8 沙箱目标，运行 JavaScript 与 TypeScript。
   - **Go WASM Worker** — 在 Web Worker 中运行浏览器端 Go 调试器（`go_dbg.wasm`）。
   - **`unkernel` Linux 客户机** — 在 Offscreen 文档中运行基于快照加速的 Wasm Linux 运行时，并通过宿主 WASI 编译器（`llvm`、`rustc`、`swift-frontend`）支持编译型语言。
 
@@ -34,8 +35,8 @@
 
 | 语言 | 构建配置 | 调试后端 | Host WASI 模块 | CallPlan | 分页展开 | 热复用 |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
-| JavaScript (`js`) | Store, Full | CDP（V8 沙箱） | — | ✓ | ✓ | — |
-| TypeScript (`ts`) | Store, Full | CDP（V8 沙箱） | — | ✓ | ✓ | — |
+| JavaScript (`js`) | Store, Full | QuickJS-ng WASM（Store）/ CDP（Full） | — | ✓ | ✓ | Store ✓ / Full — |
+| TypeScript (`ts`) | Store, Full | QuickJS-ng WASM（Store）/ CDP（Full） | — | ✓ | ✓ | Store ✓ / Full — |
 | Go (`golang`) | Store, Full | Go WASM Worker | — | — | ✓ | — |
 | Python (`python3`) | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
 | Java | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
@@ -53,7 +54,7 @@
 | Elixir | Full | `unkernel` (BEAM) | — | — | — | — |
 | Racket | Full | `unkernel` | — | — | — | — |
 
-> **浏览器权限与环境说明**：`debugger` 权限仅用于控制 JS/TS 的独立可销毁 V8 沙箱目标；其余语言运行在 Offscreen 文档中，其中 `unkernel` Linux 客户机需要支持 JSPI 的 Chromium 浏览器。
+> **浏览器权限与环境说明**：**Store** 版**不申请** `debugger` 权限，也不使用 `unsafe-eval` 沙箱（JS/TS 运行在 QuickJS-ng WASM Web Worker 中）。在 **Full / Dev** 版中，`debugger` 权限仅用于控制 JS/TS 的独立可销毁 V8 沙箱目标；其余语言运行在 Offscreen 文档中，其中 `unkernel` Linux 客户机需要支持 JSPI 的 Chromium 浏览器。
 
 ## 目录结构
 
@@ -139,6 +140,8 @@ docs/          # 架构说明与运行时升级文档
 - [架构设计与运行时升级指南（English）](docs/architecture.md)
 - [贡献指南（English）](CONTRIBUTING.md)
 
----
+## 许可证
 
-*本地生成的发布 ZIP 仅作为开发构建产物，不代表商店审核通过，也不代表对第三方运行时资产拥有再分发授权。*
+猫步（Mousetap）自身源代码采用 [Apache License 2.0](LICENSE) 许可（带有独立 SPDX 头的文件保留其声明的许可证）。
+
+构建后的扩展包内置了第三方运行时、编译器、调试器与客户机镜像，完整的第三方许可证清单及 GPL 对应源码获取方式见 [THIRD-PARTY.md](THIRD-PARTY.md)。
