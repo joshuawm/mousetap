@@ -97,13 +97,13 @@ docs/          # Architecture and runtime upgrade guide
    pnpm install --frozen-lockfile
    ```
 
-2. **Fetch verified runtime assets** from your asset mirror or local directory (`LC_ASSET_BASE` must point to a flat directory or HTTPS base containing the locked files, including `go_dbg.wasm`; no public mirror is configured):
+2. **Fetch verified runtime assets** (defaults to the matching GitHub Release; override with `LC_ASSET_BASE=/path/to/assets` for a local mirror):
    ```bash
    # Store profile assets (7 languages)
-   LC_ASSET_BASE=/path/to/assets npm run assets:fetch -- store
+   npm run assets:fetch -- store
 
    # Or all 18 languages
-   LC_ASSET_BASE=/path/to/assets npm run assets:fetch
+   npm run assets:fetch
    ```
 
 3. **Build and verify**:

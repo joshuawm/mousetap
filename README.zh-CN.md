@@ -97,13 +97,13 @@ docs/          # 架构说明与运行时升级文档
    pnpm install --frozen-lockfile
    ```
 
-2. **拉取并校验运行时资产**：将 `LC_ASSET_BASE` 指向包含锁定文件（含 `go_dbg.wasm`）的扁平目录或 HTTPS 基础地址（项目未配置公开镜像）：
+2. **拉取并校验运行时资产**（默认从对应的 GitHub Release 拉取并校验 sha256；也可通过 `LC_ASSET_BASE=/path/to/assets` 指定本地目录）：
    ```bash
    # 拉取 Store 配置资产（7 种语言）
-   LC_ASSET_BASE=/path/to/assets npm run assets:fetch -- store
+   npm run assets:fetch -- store
 
    # 或拉取全部 18 种语言资产
-   LC_ASSET_BASE=/path/to/assets npm run assets:fetch
+   npm run assets:fetch
    ```
 
 3. **构建与校验**：
