@@ -775,6 +775,52 @@ func solve() []int {
   }
 });
 
+test("stdlib slices, maps, math/big, unicode/utf8", async () => {
+  const code = `func solve(nums []int) []int {
+    slices.Sort(nums)
+    idx, ok := slices.BinarySearch(nums, 3)
+    if !ok {
+        return []int{-1}
+    }
+    mx := slices.Max(nums)
+    mn := slices.Min(nums)
+    slices.Reverse(nums)
+    m1 := map[string]int{"a": 1}
+    m2 := map[string]int{}
+    maps.Copy(m2, m1)
+    eq := 0
+    if maps.Equal(m1, m2) {
+        eq = 1
+    }
+    bigSum := new(big.Int).Add(big.NewInt(100), big.NewInt(23))
+    rc := utf8.RuneCountInString("猫步go")
+    return []int{nums[0], idx, mx, mn, eq, int(bigSum.Int64()), rc}
+}`;
+  const meta = {
+    name: "solve",
+    params: [{ name: "nums", type: "integer[]" }],
+    return: { type: "integer[]" },
+  };
+  const d = startDaemon();
+  try {
+    await waitReady(d);
+    d.send({
+      cmd: "start",
+      metaData: meta,
+      code,
+      testCase: "[5, 1, 3, 2]",
+      breakpoints: [],
+    });
+    const ev = await d.events.next();
+    assert.equal(ev.event, "exited", JSON.stringify(ev));
+    assert.equal(ev.error, null, JSON.stringify(ev));
+    assert.deepEqual(ev.returnValue, [5, 2, 5, 1, 1, 123, 4]);
+    console.log("[PASS] stdlib slices/maps/big/utf8");
+  } finally {
+    await d.quit();
+  }
+});
+
 async function main() {
   let failed = 0;
   for (const [name, fn] of tests) {

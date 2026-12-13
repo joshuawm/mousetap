@@ -176,8 +176,12 @@ public class LcJavaDaemon {
     private static final String HEADER =
         "import java.util.*;\n" +
         "import java.io.*;\n" +
-        "import java.math.*;\n";
-    private static final int HEADER_LINES = 3;
+        "import java.math.*;\n" +
+        "import java.util.stream.*;\n" +
+        "import java.util.function.*;\n" +
+        "import java.util.regex.*;\n" +
+        "import javafx.util.Pair;\n";
+    private static final int HEADER_LINES = 7;
 
     private final BufferedReader protoIn;
     private final PrintStream protoOut;

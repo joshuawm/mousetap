@@ -8,15 +8,20 @@ import (
 	"cmp"
 	"container/heap"
 	"container/list"
+	"container/ring"
 	"fmt"
 	"math"
+	"math/big"
 	"math/bits"
+	"math/rand"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/traefik/yaegi/interp"
 )
@@ -76,6 +81,124 @@ func (W _heapInterfaceWrapper) Pop() any           { return W.WPop() }
 func (W _heapInterfaceWrapper) Push(x any)         { W.WPush(x) }
 func (W _heapInterfaceWrapper) Swap(i, j int)      { W.WSwap(i, j) }
 
+// Reflection-based helpers for Go 1.21+ generic slices/maps packages so Yaegi
+// (which cannot import generic binary functions directly) supports common
+// LeetCode calls like slices.Sort(nums), slices.Reverse(s), slices.SortFunc, etc.
+func lcCompareValues(a, b reflect.Value) int {
+	switch a.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		av, bv := a.Int(), b.Int()
+		if av < bv {
+			return -1
+		}
+		if av > bv {
+			return 1
+		}
+		return 0
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		av, bv := a.Uint(), b.Uint()
+		if av < bv {
+			return -1
+		}
+		if av > bv {
+			return 1
+		}
+		return 0
+	case reflect.Float32, reflect.Float64:
+		return cmp.Compare(a.Float(), b.Float())
+	case reflect.String:
+		return cmp.Compare(a.String(), b.String())
+	default:
+		panic(fmt.Sprintf("slices: unsupported element kind %s", a.Kind()))
+	}
+}
+
+func lcSlicesSort(s any) {
+	v := reflect.ValueOf(s)
+	sort.Slice(s, func(i, j int) bool {
+		return lcCompareValues(v.Index(i), v.Index(j)) < 0
+	})
+}
+
+func lcSlicesSortFunc(s any, cmpFn any) {
+	v := reflect.ValueOf(s)
+	fn := reflect.ValueOf(cmpFn)
+	sort.Slice(s, func(i, j int) bool {
+		out := fn.Call([]reflect.Value{v.Index(i), v.Index(j)})
+		return out[0].Int() < 0
+	})
+}
+
+func lcSlicesReverse(s any) {
+	v := reflect.ValueOf(s)
+	n := v.Len()
+	tmp := reflect.New(v.Type().Elem()).Elem()
+	for i, j := 0, n-1; i < j; i, j = i+1, j-1 {
+		tmp.Set(v.Index(i))
+		v.Index(i).Set(v.Index(j))
+		v.Index(j).Set(tmp)
+	}
+}
+
+func lcSlicesIsSorted(s any) bool {
+	v := reflect.ValueOf(s)
+	for i := 1; i < v.Len(); i++ {
+		if lcCompareValues(v.Index(i-1), v.Index(i)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func lcSlicesEqual(a, b any) bool {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Len() != vb.Len() {
+		return false
+	}
+	for i := 0; i < va.Len(); i++ {
+		if !reflect.DeepEqual(va.Index(i).Interface(), vb.Index(i).Interface()) {
+			return false
+		}
+	}
+	return true
+}
+
+func lcSlicesIndex(s any, target any) int {
+	v := reflect.ValueOf(s)
+	for i := 0; i < v.Len(); i++ {
+		if reflect.DeepEqual(v.Index(i).Interface(), target) {
+			return i
+		}
+	}
+	return -1
+}
+
+func lcSlicesContains(s any, target any) bool {
+	return lcSlicesIndex(s, target) >= 0
+}
+
+func lcSlicesBinarySearch(s any, target any) (int, bool) {
+	v := reflect.ValueOf(s)
+	tv := reflect.ValueOf(target)
+	n := v.Len()
+	idx := sort.Search(n, func(i int) bool {
+		return lcCompareValues(v.Index(i), tv) >= 0
+	})
+	return idx, idx < n && lcCompareValues(v.Index(idx), tv) == 0
+}
+
+func lcMapsEqual(a, b any) bool {
+	return reflect.DeepEqual(a, b)
+}
+
+func lcMapsCopy(dst, src any) {
+	vd, vs := reflect.ValueOf(dst), reflect.ValueOf(src)
+	iter := vs.MapRange()
+	for iter.Next() {
+		vd.SetMapIndex(iter.Key(), iter.Value())
+	}
+}
+
 // buildCuratedSymbols returns a compact, LeetCode-focused Go stdlib + lcdebug/rt symbol map.
 func buildCuratedSymbols() interp.Exports {
 	return interp.Exports{
@@ -105,8 +228,9 @@ func buildCuratedSymbols() interp.Exports {
 			"Slice":         reflect.ValueOf(sort.Slice),
 			"SliceStable":   reflect.ValueOf(sort.SliceStable),
 			"Search":        reflect.ValueOf(sort.Search),
-			"SearchInts":    reflect.ValueOf(sort.SearchInts),
-			"SearchStrings": reflect.ValueOf(sort.SearchStrings),
+			"SearchInts":     reflect.ValueOf(sort.SearchInts),
+			"SearchStrings":  reflect.ValueOf(sort.SearchStrings),
+			"SearchFloat64s": reflect.ValueOf(sort.SearchFloat64s),
 			"Sort":          reflect.ValueOf(sort.Sort),
 			"Stable":        reflect.ValueOf(sort.Stable),
 			"Reverse":       reflect.ValueOf(sort.Reverse),
@@ -124,6 +248,7 @@ func buildCuratedSymbols() interp.Exports {
 			"MaxInt64":   reflect.ValueOf(math.MaxInt64),
 			"MinInt64":   reflect.ValueOf(math.MinInt64),
 			"MaxUint32":  reflect.ValueOf(math.MaxUint32),
+			"MaxUint64":  reflect.ValueOf(uint64(math.MaxUint64)),
 			"MaxFloat64": reflect.ValueOf(math.MaxFloat64),
 			"Inf":        reflect.ValueOf(math.Inf),
 			"NaN":        reflect.ValueOf(math.NaN),
@@ -134,13 +259,20 @@ func buildCuratedSymbols() interp.Exports {
 			"Min":        reflect.ValueOf(math.Min),
 			"Sqrt":       reflect.ValueOf(math.Sqrt),
 			"Pow":        reflect.ValueOf(math.Pow),
+			"Exp":        reflect.ValueOf(math.Exp),
 			"Floor":      reflect.ValueOf(math.Floor),
 			"Ceil":       reflect.ValueOf(math.Ceil),
 			"Round":      reflect.ValueOf(math.Round),
+			"Trunc":      reflect.ValueOf(math.Trunc),
 			"Log":        reflect.ValueOf(math.Log),
 			"Log2":       reflect.ValueOf(math.Log2),
 			"Log10":      reflect.ValueOf(math.Log10),
 			"Mod":        reflect.ValueOf(math.Mod),
+			"Sin":        reflect.ValueOf(math.Sin),
+			"Cos":        reflect.ValueOf(math.Cos),
+			"Atan2":      reflect.ValueOf(math.Atan2),
+			"Hypot":      reflect.ValueOf(math.Hypot),
+			"Pi":         reflect.ValueOf(math.Pi),
 		},
 		"math/bits/bits": {
 			"OnesCount":     reflect.ValueOf(bits.OnesCount),
@@ -149,11 +281,18 @@ func buildCuratedSymbols() interp.Exports {
 			"Len":           reflect.ValueOf(bits.Len),
 			"Len32":         reflect.ValueOf(bits.Len32),
 			"Len64":         reflect.ValueOf(bits.Len64),
-			"LeadingZeros":  reflect.ValueOf(bits.LeadingZeros),
-			"TrailingZeros": reflect.ValueOf(bits.TrailingZeros),
-			"Reverse":       reflect.ValueOf(bits.Reverse),
-			"Reverse32":     reflect.ValueOf(bits.Reverse32),
-			"RotateLeft":    reflect.ValueOf(bits.RotateLeft),
+			"LeadingZeros":    reflect.ValueOf(bits.LeadingZeros),
+			"LeadingZeros32":  reflect.ValueOf(bits.LeadingZeros32),
+			"LeadingZeros64":  reflect.ValueOf(bits.LeadingZeros64),
+			"TrailingZeros":   reflect.ValueOf(bits.TrailingZeros),
+			"TrailingZeros32": reflect.ValueOf(bits.TrailingZeros32),
+			"TrailingZeros64": reflect.ValueOf(bits.TrailingZeros64),
+			"Reverse":         reflect.ValueOf(bits.Reverse),
+			"Reverse32":       reflect.ValueOf(bits.Reverse32),
+			"Reverse64":       reflect.ValueOf(bits.Reverse64),
+			"RotateLeft":      reflect.ValueOf(bits.RotateLeft),
+			"RotateLeft32":    reflect.ValueOf(bits.RotateLeft32),
+			"RotateLeft64":    reflect.ValueOf(bits.RotateLeft64),
 		},
 		"strings/strings": {
 			"Split":      reflect.ValueOf(strings.Split),
@@ -172,8 +311,13 @@ func buildCuratedSymbols() interp.Exports {
 			"ToUpper":    reflect.ValueOf(strings.ToUpper),
 			"Trim":       reflect.ValueOf(strings.Trim),
 			"TrimSpace":  reflect.ValueOf(strings.TrimSpace),
-			"TrimLeft":   reflect.ValueOf(strings.TrimLeft),
-			"TrimRight":  reflect.ValueOf(strings.TrimRight),
+			"TrimLeft":      reflect.ValueOf(strings.TrimLeft),
+			"TrimRight":     reflect.ValueOf(strings.TrimRight),
+			"TrimPrefix":    reflect.ValueOf(strings.TrimPrefix),
+			"TrimSuffix":    reflect.ValueOf(strings.TrimSuffix),
+			"Cut":           reflect.ValueOf(strings.Cut),
+			"IndexAny":      reflect.ValueOf(strings.IndexAny),
+			"LastIndexByte": reflect.ValueOf(strings.LastIndexByte),
 			"Repeat":     reflect.ValueOf(strings.Repeat),
 			"Compare":    reflect.ValueOf(strings.Compare),
 			"EqualFold":  reflect.ValueOf(strings.EqualFold),
@@ -200,8 +344,13 @@ func buildCuratedSymbols() interp.Exports {
 			"Count":     reflect.ValueOf(bytes.Count),
 			"Repeat":    reflect.ValueOf(bytes.Repeat),
 			"ToLower":   reflect.ValueOf(bytes.ToLower),
-			"ToUpper":   reflect.ValueOf(bytes.ToUpper),
-			"TrimSpace": reflect.ValueOf(bytes.TrimSpace),
+			"ToUpper":    reflect.ValueOf(bytes.ToUpper),
+			"TrimSpace":  reflect.ValueOf(bytes.TrimSpace),
+			"HasPrefix":  reflect.ValueOf(bytes.HasPrefix),
+			"HasSuffix":  reflect.ValueOf(bytes.HasSuffix),
+			"TrimPrefix": reflect.ValueOf(bytes.TrimPrefix),
+			"TrimSuffix": reflect.ValueOf(bytes.TrimSuffix),
+			"IndexByte":  reflect.ValueOf(bytes.IndexByte),
 		},
 		"unicode/unicode": {
 			"IsDigit":  reflect.ValueOf(unicode.IsDigit),
@@ -235,6 +384,58 @@ func buildCuratedSymbols() interp.Exports {
 		},
 		"cmp/cmp": {
 			"Compare": reflect.ValueOf(cmp.Compare[int]),
+		},
+		"lcdebug/lcslices/lcslices": {
+			"Sort":         reflect.ValueOf(lcSlicesSort),
+			"SortFunc":     reflect.ValueOf(lcSlicesSortFunc),
+			"Reverse":      reflect.ValueOf(lcSlicesReverse),
+			"IsSorted":     reflect.ValueOf(lcSlicesIsSorted),
+			"Equal":        reflect.ValueOf(lcSlicesEqual),
+			"Index":        reflect.ValueOf(lcSlicesIndex),
+			"Contains":     reflect.ValueOf(lcSlicesContains),
+			"BinarySearch": reflect.ValueOf(lcSlicesBinarySearch),
+			"Max":          reflect.ValueOf(slices.Max[[]int]),
+			"Min":          reflect.ValueOf(slices.Min[[]int]),
+		},
+		"lcdebug/lcmaps/lcmaps": {
+			"Equal": reflect.ValueOf(lcMapsEqual),
+			"Copy":  reflect.ValueOf(lcMapsCopy),
+		},
+		"math/big/big": {
+			"NewInt":   reflect.ValueOf(big.NewInt),
+			"NewFloat": reflect.ValueOf(big.NewFloat),
+			"NewRat":   reflect.ValueOf(big.NewRat),
+			"Int":      reflect.ValueOf((*big.Int)(nil)),
+			"Float":    reflect.ValueOf((*big.Float)(nil)),
+			"Rat":      reflect.ValueOf((*big.Rat)(nil)),
+		},
+		"math/rand/rand": {
+			"Int":       reflect.ValueOf(rand.Int),
+			"Intn":      reflect.ValueOf(rand.Intn),
+			"Int63":     reflect.ValueOf(rand.Int63),
+			"Int63n":    reflect.ValueOf(rand.Int63n),
+			"Float64":   reflect.ValueOf(rand.Float64),
+			"Perm":      reflect.ValueOf(rand.Perm),
+			"Shuffle":   reflect.ValueOf(rand.Shuffle),
+			"New":       reflect.ValueOf(rand.New),
+			"NewSource": reflect.ValueOf(rand.NewSource),
+			"Rand":      reflect.ValueOf((*rand.Rand)(nil)),
+		},
+		"unicode/utf8/utf8": {
+			"RuneCountInString":  reflect.ValueOf(utf8.RuneCountInString),
+			"RuneCount":          reflect.ValueOf(utf8.RuneCount),
+			"DecodeRuneInString": reflect.ValueOf(utf8.DecodeRuneInString),
+			"DecodeRune":         reflect.ValueOf(utf8.DecodeRune),
+			"EncodeRune":         reflect.ValueOf(utf8.EncodeRune),
+			"RuneLen":            reflect.ValueOf(utf8.RuneLen),
+			"ValidString":        reflect.ValueOf(utf8.ValidString),
+			"Valid":              reflect.ValueOf(utf8.Valid),
+			"RuneError":          reflect.ValueOf(utf8.RuneError),
+			"MaxRune":            reflect.ValueOf(utf8.MaxRune),
+		},
+		"container/ring/ring": {
+			"New":  reflect.ValueOf(ring.New),
+			"Ring": reflect.ValueOf((*ring.Ring)(nil)),
 		},
 	}
 }

@@ -25,6 +25,7 @@
 import { stripTypeScriptTypes } from "./ts_strip.js";
 import { buildCallPlan } from "../protocol/problem_spec.js";
 import { createLcRuntime } from "../protocol/lc_runtime.js";
+import { installLeetCodeJsLibs } from "../protocol/js_lc_libs.js";
 
 const SOLUTION_URL = "lc-solution.js";
 const HARNESS_URL = "lc-harness.js";
@@ -549,9 +550,10 @@ export class CdpJsAdapter {
       return;
     }
 
-    // Clean previous-run globals (tab reuse).
+    // Clean previous-run globals (tab reuse) and ensure LeetCode JS preinstalled libs exist
+    // before evaluating user code (supports top-level require('@datastructures-js/*') / globals).
     await this.cdpSend("Runtime.evaluate", {
-      expression: "delete globalThis.__lcRunSolution; delete globalThis.__lcUserFuncs; delete globalThis.__lcTreeNodeCls; delete globalThis.__lcListNodeCls; delete globalThis._Node; 'ok'",
+      expression: `delete globalThis.__lcRunSolution; delete globalThis.__lcUserFuncs; delete globalThis.__lcTreeNodeCls; delete globalThis.__lcListNodeCls; delete globalThis._Node; (${installLeetCodeJsLibs.toString()})(globalThis); 'ok'`,
       returnByValue: true,
     }).catch(() => {});
 

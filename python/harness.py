@@ -10,17 +10,46 @@ from typing import Any, Dict, List, Optional, Tuple
 PREAMBLE = '''\
 import bisect
 import collections
+import copy
+import decimal
+import fractions
 import functools
 import heapq
 import itertools
 import json as _lc_json
 import math
 import operator
+import random
 import re
 import string
-from collections import Counter, defaultdict, deque
-from functools import cache, lru_cache
-from typing import Any, Dict, List, Optional, Set, Tuple
+import sys
+from bisect import bisect_left, bisect_right, insort, insort_left, insort_right
+from collections import Counter, OrderedDict, defaultdict, deque, namedtuple
+from functools import cache, cmp_to_key, lru_cache, partial, reduce
+from heapq import heapify, heappop, heappush, heappushpop, heapreplace, nlargest, nsmallest
+from itertools import (
+    accumulate,
+    chain,
+    combinations,
+    combinations_with_replacement,
+    count,
+    cycle,
+    groupby,
+    islice,
+    pairwise,
+    permutations,
+    product,
+    repeat,
+    zip_longest,
+)
+from math import ceil, comb, factorial, floor, gcd, inf, isqrt, lcm, log, log2, log10, nan, perm, sqrt
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
+
+try:
+    import sortedcontainers
+    from sortedcontainers import SortedDict, SortedList, SortedSet
+except ImportError:
+    pass
 
 
 class ListNode:

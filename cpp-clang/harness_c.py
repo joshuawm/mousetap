@@ -8,12 +8,19 @@ import sys
 from typing import Any, Dict, List
 
 
-PREAMBLE = """#include <stdbool.h>
+PREAMBLE = """#include <assert.h>
+#include <ctype.h>
+#include <limits.h>
+#include <math.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if __has_include(<uthash.h>)
+#include <uthash.h>
+#endif
 struct ListNode { int val; struct ListNode *next; };
 struct TreeNode { int val; struct TreeNode *left, *right; };
 """

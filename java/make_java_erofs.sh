@@ -103,15 +103,16 @@ const guestScript = `
 set -eu
 ${installPart}
 
-echo "[guest] Compiling TreeNode.java, ListNode.java, LcJavaDaemon.java into /opt/lc-debug/java..."
+echo "[guest] Compiling TreeNode.java, ListNode.java, Pair.java, LcJavaDaemon.java into /opt/lc-debug/java..."
 rm -rf /opt/lc-debug/java
 mkdir -p /opt/lc-debug/java
 javac -J-XX:TieredStopAtLevel=1 -J-XX:CICompilerCount=1 \
     -d /opt/lc-debug/java \
     /mnt/lc/java/TreeNode.java \
     /mnt/lc/java/ListNode.java \
+    /mnt/lc/java/Pair.java \
     /mnt/lc/java/LcJavaDaemon.java
-chmod 644 /opt/lc-debug/java/*.class
+find /opt/lc-debug/java -name '*.class' -exec chmod 644 {} +
 
 echo "[guest] Verifying java & javac..."
 java -version 2>&1 | head -n 1

@@ -19,14 +19,20 @@ var knownStdlibImports = map[string]string{
 	"sort":    "sort",
 	"math":    "math",
 	"bits":    "math/bits",
+	"big":     "math/big",
+	"rand":    "math/rand",
 	"strings": "strings",
 	"strconv": "strconv",
 	"bytes":   "bytes",
 	"unicode": "unicode",
+	"utf8":    "unicode/utf8",
 	"heap":    "container/heap",
 	"list":    "container/list",
+	"ring":    "container/ring",
 	"regexp":  "regexp",
 	"cmp":     "cmp",
+	"slices":  "lcdebug/lcslices",
+	"maps":    "lcdebug/lcmaps",
 }
 
 // debugEntryFuncName is the name user-level `func main` is renamed to, so that
@@ -109,6 +115,15 @@ func instrumentUserCode(rawCode string) (*instrumentResult, error) {
 			for _, spec := range gd.Specs {
 				if is, ok := spec.(*ast.ImportSpec); ok {
 					p, _ := strconv.Unquote(is.Path.Value)
+					if p == "slices" {
+						is.Name = ast.NewIdent("lcdebug_slices")
+						is.Path.Value = `"lcdebug/lcslices"`
+						p = "lcdebug/lcslices"
+					} else if p == "maps" {
+						is.Name = ast.NewIdent("lcdebug_maps")
+						is.Path.Value = `"lcdebug/lcmaps"`
+						p = "lcdebug/lcmaps"
+					}
 					existingImports[p] = true
 				}
 			}
@@ -130,8 +145,15 @@ func instrumentUserCode(rawCode string) (*instrumentResult, error) {
 	ast.Inspect(file, func(n ast.Node) bool {
 		if sel, ok := n.(*ast.SelectorExpr); ok {
 			if id, ok := sel.X.(*ast.Ident); ok {
-				if path, known := knownStdlibImports[id.Name]; known && !existingImports[path] {
-					neededImports[path] = true
+				if path, known := knownStdlibImports[id.Name]; known {
+					if !existingImports[path] {
+						neededImports[path] = true
+					}
+					if path == "lcdebug/lcslices" {
+						id.Name = "lcdebug_slices"
+					} else if path == "lcdebug/lcmaps" {
+						id.Name = "lcdebug_maps"
+					}
 				}
 			}
 		}
@@ -170,9 +192,15 @@ func instrumentUserCode(rawCode string) (*instrumentResult, error) {
 		},
 	}
 	for path := range neededImports {
-		impSpecs = append(impSpecs, &ast.ImportSpec{
+		spec := &ast.ImportSpec{
 			Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(path)},
-		})
+		}
+		if path == "lcdebug/lcslices" {
+			spec.Name = ast.NewIdent("lcdebug_slices")
+		} else if path == "lcdebug/lcmaps" {
+			spec.Name = ast.NewIdent("lcdebug_maps")
+		}
+		impSpecs = append(impSpecs, spec)
 	}
 	newDecls = append(newDecls, &ast.GenDecl{
 		Tok:   token.IMPORT,
