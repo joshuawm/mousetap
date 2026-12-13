@@ -42,6 +42,12 @@ class __LcDbg {
     public static bool $daemonQuitting = false;
     public static string $stdoutBuf = '';
     public static int $stdoutCursor = 0;
+    public static int $lastLine = 0;
+    public static string $lastFunc = '';
+    public static ?\Throwable $crashExc = null;
+    public static int $crashLine = 0;
+    public static string $crashFunc = '';
+    public static ?array $crashLocals = null;
 
     public static function emit(array $obj): void {
         fwrite(self::$protoOut, json_encode($obj, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
@@ -57,6 +63,27 @@ class __LcDbg {
         self::$startTime = microtime(true);
         self::$stdoutBuf = '';
         self::$stdoutCursor = 0;
+        self::$lastLine = 0;
+        self::$lastFunc = '';
+        self::$crashExc = null;
+        self::$crashLine = 0;
+        self::$crashFunc = '';
+        self::$crashLocals = null;
+    }
+
+    public static function recordCrash(\Throwable $e, array $vars): void {
+        if ($e instanceof __LcAbortRun || $e instanceof __LcTimeLimit) return;
+        if (self::$crashExc === $e) return;
+        self::$crashExc = $e;
+        self::$crashLine = self::$lastLine;
+        self::$crashFunc = self::$lastFunc;
+        self::$refs = [];
+        $locals = [];
+        foreach ($vars as $k => $v) {
+            if ($k === 'this' || str_starts_with($k, '__lc')) continue;
+            $locals['$' . $k] = self::summarize($v, 0);
+        }
+        self::$crashLocals = $locals;
     }
 
     public static function enter(): void { self::$depth++; }
@@ -232,6 +259,8 @@ class __LcDbg {
     }
 
     public static function step(int $line, string $func, array $vars): void {
+        self::$lastLine = $line;
+        self::$lastFunc = $func;
         self::$steps++;
         if ((self::$steps & 0x3FF) === 0 && self::$timeLimitSec > 0) {
             if ((microtime(true) - self::$startTime) > self::$timeLimitSec) {
@@ -366,7 +395,7 @@ function __lc_instrument(string $userCode, string $classSuffix): string {
 
         if ($text === '}') {
             if ($inFunc && $braceDepth === $funcBraceDepth) {
-                $out .= ' } finally { __LcDbg::exitFn(); } }';
+                $out .= ' } catch (\Throwable $__lc_e) { __LcDbg::recordCrash($__lc_e, get_defined_vars()); throw $__lc_e; } finally { __LcDbg::exitFn(); } }';
                 $inFunc = false;
                 $funcBraceDepth = -1;
                 $expectStmt = false;
@@ -475,7 +504,7 @@ function __lc_instrument_safe(string $userCode, string $namespace): string {
 
         if ($text === '}') {
             if ($inFunc && $braceDepth === $funcBraceDepth) {
-                $out .= ' } finally { \__LcDbg::exitFn(); } }';
+                $out .= ' } catch (\Throwable $__lc_e) { \__LcDbg::recordCrash($__lc_e, \get_defined_vars()); throw $__lc_e; } finally { \__LcDbg::exitFn(); } }';
                 $inFunc = false;
                 $funcBraceDepth = -1;
                 $expectStmt = false;
@@ -609,6 +638,7 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
     ob_start();
     $retVal = null;
     $errStr = null;
+    $crashExc = null;
     $aborted = false;
 
     try {
@@ -635,6 +665,7 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
     } catch (__LcTimeLimit $e) {
         $errStr = 'Time limit exceeded';
     } catch (\Throwable $e) {
+        $crashExc = $e;
         $errStr = get_class($e) . ': ' . $e->getMessage();
     } finally {
         $tailOut = __LcDbg::drainStdout();
@@ -644,10 +675,16 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
     __LcDbg::$refs = [];
     unset($sol, $results, $value);
     if ($aborted) continue;
-    __LcDbg::emit([
+    $ev = [
         'event' => 'exited',
         'returnValue' => $retVal,
         'stdout' => $tailOut,
         'error' => $errStr,
-    ]);
+    ];
+    if ($errStr !== null && $crashExc !== null && __LcDbg::$crashExc === $crashExc) {
+        if (__LcDbg::$crashLine >= 1) $ev['line'] = __LcDbg::$crashLine;
+        if (__LcDbg::$crashFunc !== '') $ev['function'] = __LcDbg::$crashFunc;
+        if (__LcDbg::$crashLocals !== null) $ev['locals'] = (object)__LcDbg::$crashLocals;
+    }
+    __LcDbg::emit($ev);
 }

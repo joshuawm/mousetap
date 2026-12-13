@@ -197,10 +197,16 @@ run_loaded(ProtoGL, Mod, Meta, TestCase, Bps, TimeLimitMs) ->
                             throw:lc_daemon_quit ->
                                 DaemonPid ! {worker_quit, self()};
                             throw:lc_time_limit ->
-                                DaemonPid ! {worker_err, self(), <<"Time limit exceeded">>};
+                                DaemonPid ! {worker_err, self(), <<"Time limit exceeded">>, undefined};
                             Class:Reason:Stack ->
                                 ErrBin = format_runtime_error(Class, Reason, Stack),
-                                DaemonPid ! {worker_err, self(), ErrBin}
+                                Snap = case get(lc_dbg) of
+                                    #{last_line := LL, last_func := LF, last_bindings := LB} when is_integer(LL), LL >= 1 ->
+                                        put(lc_refs, #{}),
+                                        #{line => LL, func => LF, locals => bindings_to_locals(LB)};
+                                    _ -> undefined
+                                end,
+                                DaemonPid ! {worker_err, self(), ErrBin, Snap}
                         end
                     end),
                     ResStatus = drive_worker(ProtoGL, WorkerPid, MonRef, CapturePid),
@@ -277,15 +283,21 @@ drive_worker(ProtoGL, WorkerPid, MonRef, CapturePid) ->
         {worker_quit, WorkerPid} ->
             wait_down(MonRef, WorkerPid),
             quit;
-        {worker_err, WorkerPid, ErrBin} ->
+        {worker_err, WorkerPid, ErrBin, Snap} ->
             wait_down(MonRef, WorkerPid),
             Stdout = drain_capture(CapturePid),
-            emit(ProtoGL, #{
+            Base = #{
                 <<"event">> => <<"exited">>,
                 <<"returnValue">> => null,
                 <<"stdout">> => Stdout,
                 <<"error">> => ErrBin
-            }),
+            },
+            Ev = case Snap of
+                #{line := LL, func := LF, locals := Locs} ->
+                    Base#{<<"line">> => LL, <<"function">> => LF, <<"locals">> => Locs};
+                _ -> Base
+            end,
+            emit(ProtoGL, Ev),
             ok;
         {'DOWN', MonRef, process, WorkerPid, Reason} ->
             Stdout = drain_capture(CapturePid),
@@ -345,7 +357,7 @@ step(Line, FuncBin, Bindings) ->
                     end;
                 false -> ok
             end,
-            St1 = St0#{steps := Steps},
+            St1 = St0#{steps := Steps, last_line => Line, last_func => FuncBin, last_bindings => Bindings},
             put(lc_dbg, St1),
 
             Mode = maps:get(mode, St1),

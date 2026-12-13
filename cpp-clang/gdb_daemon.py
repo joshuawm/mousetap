@@ -1101,19 +1101,35 @@ class CppDebugDaemon:
         if reason == "signal-received":
             self.gdb._limit_check = None
             try:
-                res, _ = self.gdb.cmd("-stack-list-frames 0 32", timeout=10.0)
+                res, _ = self.gdb.cmd("-stack-list-frames 0 64", timeout=10.0)
                 if res.startswith("^done"):
                     user_line, user_func, frame_level = _parse_user_crash_frame_with_level(
                         res, src_name, line_offset, user_line_count
                     )
                 if user_line is None:
                     self.gdb.cmd('-interpreter-exec console "sharedlibrary"', timeout=15.0)
-                    res, _ = self.gdb.cmd("-stack-list-frames 0 32", timeout=10.0)
+                    res, _ = self.gdb.cmd("-stack-list-frames 0 64", timeout=10.0)
                     if res.startswith("^done"):
                         user_line, user_func, frame_level = _parse_user_crash_frame_with_level(
                             res, src_name, line_offset, user_line_count
                         )
-                if user_line is not None and frame_level is not None:
+                if frame_level is None and LANGUAGE == "rust" and res.startswith("^done"):
+                    for fm in _MI_FRAME_RE.finditer(res):
+                        body = fm.group(1)
+                        m_func = re.search(r'\bfunc="((?:[^"\\]|\\.)*)"', body)
+                        func = _unescape_mi_cstring(m_func.group(1)) if m_func else ""
+                        if "Solution::" in func:
+                            m_level = re.search(r'\blevel="(\d+)"', body)
+                            m_line = re.search(r'\bline="(\d+)"', body)
+                            if m_level:
+                                frame_level = int(m_level.group(1))
+                                user_func = _short_crash_func(func)
+                                if m_line:
+                                    ul = int(m_line.group(1)) - line_offset
+                                    if 1 <= ul <= user_line_count:
+                                        user_line = ul
+                                break
+                if frame_level is not None:
                     sel, _ = self.gdb.cmd(f"-stack-select-frame {frame_level}", timeout=10.0)
                     if sel.startswith("^done"):
                         info = self.gdb.inspect_locals()
@@ -2026,11 +2042,16 @@ class CppDebugDaemon:
                 if LANGUAGE == "rust" and sig in ("SIGABRT", "SIGTRAP", "SIGILL", "SIGSEGV"):
                     # Rust panic path: the harness panic hook abort()s, so a
                     # panic stops here with the user frame on the stack
-                    # (unlike a plain exit(101)).  Report the user line from
-                    # the innermost Solution frame and end the run.
+                    # (unlike a plain exit(101)).  Report the user line and
+                    # locals from the innermost Solution frame and end the run.
                     user_line, panic_msg = self._rust_panic_record_only()
                     if not panic_msg:
                         user_line, panic_msg = self._rust_panic_user_line()
+                    c_line, c_func, _, crash_locals = self._collect_crash_info(
+                        src_name, line_offset, user_line_count, reason
+                    )
+                    if user_line is None:
+                        user_line = c_line
                     # The inferior is already dead or stopped by the signal;
                     # skip kill_inferior's -exec-interrupt round-trip (in
                     # sync-MI mode it SIGINTs gdb itself and wedges).
@@ -2040,15 +2061,19 @@ class CppDebugDaemon:
                     except Exception:
                         pass
                     self._mark_stopped()
-                    self.emit(
-                        {
-                            "event": "exited",
-                            "returnValue": None,
-                            "stdout": self._read_stdout(),
-                            "error": panic_msg or f"Signal {sig or reason}",
-                            "line": user_line,
-                        }
-                    )
+                    ev: Dict[str, Any] = {
+                        "event": "exited",
+                        "returnValue": None,
+                        "stdout": self._read_stdout(),
+                        "error": panic_msg or f"Signal {sig or reason}",
+                    }
+                    if user_line is not None:
+                        ev["line"] = user_line
+                    if c_func:
+                        ev["function"] = c_func
+                    if crash_locals is not None:
+                        ev["locals"] = crash_locals
+                    self.emit(ev)
                     return
                 user_line, user_func, stderr_text, crash_locals = self._collect_crash_info(
                     src_name, line_offset, user_line_count, reason

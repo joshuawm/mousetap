@@ -70,6 +70,26 @@ public static class __LcDbg
         StepCount = 0;
         StartTicks = Environment.TickCount64;
         UserOutCursor = 0;
+        LastLine = -1;
+        LastFunc = "";
+        LastGetLocals = null;
+    }
+
+    public static int LastLine = -1;
+    public static string LastFunc = "";
+    public static Func<Dictionary<string, object?>>? LastGetLocals = null;
+
+    public static JsonObject? CaptureCrashLocals()
+    {
+        if (LastGetLocals == null) return null;
+        LcJson.ClearRefs();
+        Dictionary<string, object?> locals;
+        try { locals = LastGetLocals(); }
+        catch { return null; }
+        var summarized = new JsonObject();
+        foreach (var kv in locals)
+            summarized[kv.Key] = LcJson.Summarize(kv.Value, 0);
+        return summarized;
     }
 
     public static void Enter() => Depth++;
@@ -77,6 +97,9 @@ public static class __LcDbg
 
     public static void Step(int line, string func, Func<Dictionary<string, object?>> getLocals)
     {
+        LastLine = line;
+        LastFunc = func;
+        LastGetLocals = getLocals;
         StepCount++;
         if ((StepCount & 0x3FF) == 0 && TimeLimitMs > 0)
         {
@@ -772,6 +795,7 @@ public static class Program
 
         JsonNode? retVal = null;
         string? errStr = null;
+        JsonObject? crashLocals = null;
         bool aborted = false;
 
         try
@@ -815,6 +839,7 @@ public static class Program
         catch (TargetInvocationException tie)
         {
             errStr = tie.InnerException?.ToString() ?? tie.ToString();
+            crashLocals = __LcDbg.CaptureCrashLocals();
         }
         catch (__LcDbg.AbortRunException)
         {
@@ -827,22 +852,31 @@ public static class Program
         catch (Exception ex)
         {
             errStr = ex.ToString();
+            crashLocals = __LcDbg.CaptureCrashLocals();
         }
         finally
         {
             Console.SetOut(oldOut);
             Console.SetError(oldErr);
             LcJson.ClearRefs();
+            __LcDbg.LastGetLocals = null;
             alc.Unload();
         }
 
         if (aborted) return;
-        LcJson.Emit(__LcDbg.ProtoOut, new JsonObject
+        var exitEv = new JsonObject
         {
             ["event"] = "exited",
             ["returnValue"] = retVal,
             ["stdout"] = __LcDbg.DrainStdout(),
             ["error"] = errStr,
-        });
+        };
+        if (errStr != null && errStr != "Time limit exceeded" && __LcDbg.LastLine >= 1)
+        {
+            exitEv["line"] = __LcDbg.LastLine;
+            if (!string.IsNullOrEmpty(__LcDbg.LastFunc)) exitEv["function"] = __LcDbg.LastFunc;
+            if (crashLocals != null) exitEv["locals"] = crashLocals;
+        }
+        LcJson.Emit(__LcDbg.ProtoOut, exitEv);
     }
 }

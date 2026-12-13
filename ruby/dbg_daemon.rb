@@ -301,10 +301,28 @@ def handle_start(msg)
   steps = 0
   start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   daemon_quitting = false
+  crash_exc = nil
+  crash_line = nil
+  crash_func = ""
+  crash_locals = nil
 
-  trace = TracePoint.new(:line, :call, :return) do |tp|
+  trace = TracePoint.new(:line, :call, :return, :raise) do |tp|
     next unless tp.path == VIRTUAL_FILE
     case tp.event
+    when :raise
+      exc = tp.raised_exception
+      next if exc.is_a?(AbortRun) || exc.is_a?(TimeLimitExceeded)
+      crash_exc = exc
+      crash_line = tp.lineno
+      crash_func = tp.method_id.to_s
+      Thread.current[:lc_refs] = {}
+      b = tp.binding
+      locals = {}
+      b.local_variables.each do |v|
+        next if v.to_s.start_with?("_")
+        locals[v.to_s] = summarize_value(b.local_variable_get(v))
+      end
+      crash_locals = locals
     when :call
       depth += 1
     when :return
@@ -397,6 +415,7 @@ def handle_start(msg)
   $stdout = user_out
   ret_val = nil
   err_str = nil
+  caught_exc = nil
   aborted = false
 
   begin
@@ -425,6 +444,7 @@ def handle_start(msg)
   rescue TimeLimitExceeded
     err_str = "Time limit exceeded"
   rescue Exception => e
+    caught_exc = e
     err_str = "#{e.class}: #{e.message}"
   ensure
     trace.disable if trace.enabled?
@@ -433,12 +453,18 @@ def handle_start(msg)
   end
 
   return daemon_quitting if aborted
-  emit({
+  ev = {
     "event" => "exited",
     "returnValue" => ret_val,
     "stdout" => drain_stdout.call,
     "error" => err_str,
-  })
+  }
+  if err_str && caught_exc && crash_exc.equal?(caught_exc)
+    ev["line"] = crash_line if crash_line && crash_line >= 1
+    ev["function"] = crash_func unless crash_func.empty?
+    ev["locals"] = crash_locals if crash_locals
+  end
+  emit(ev)
   false
 end
 

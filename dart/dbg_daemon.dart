@@ -540,11 +540,21 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
     }
   });
 
+  // Pause on exceptions to capture a crash snapshot inside user code before runZoned unwinds.
+  try {
+    await client.call('setIsolatePauseMode', {
+      'isolateId': isolateId,
+      'exceptionPauseMode': 'All',
+    });
+  } catch (_) {}
+
   // Resume the paused isolate to begin execution.
   iso.resume(iso.pauseCapability!);
 
   var aborted = false;
+  Map<String, dynamic>? crashSnap;
   await for (final ev in pauseQueue.stream) {
+    final kind = ev['kind'] as String?;
     refs.clear();
     final topFrame = (ev['topFrame'] as Map?)?.cast<String, dynamic>();
     var lineNo = 0;
@@ -564,6 +574,52 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
         if (name.isEmpty || name == 'this' || name.startsWith('_lc')) continue;
         locals[name] = await summarizeVmValue(client, isolateId, (vm['value'] as Map?)?.cast<String, dynamic>());
       }
+    }
+
+    if (kind == 'PauseException') {
+      Map<String, dynamic>? userFrame;
+      try {
+        final stackRes = await client.call('getStack', {'isolateId': isolateId});
+        final frames = (stackRes['frames'] as List?) ?? [];
+        final userLines = code.split('\n').length;
+        for (final f in frames) {
+          final fm = (f as Map).cast<String, dynamic>();
+          final fn = ((fm['function'] as Map?)?['name'] as String?) ?? '';
+          if (fn == 'main' || fn.startsWith('_lc')) continue;
+          final loc = (fm['location'] as Map?)?.cast<String, dynamic>();
+          final sc = (loc?['script'] as Map?)?.cast<String, dynamic>();
+          final uri = sc?['uri'] as String? ?? '';
+          if (uri == scriptUri || uri.endsWith('/${srcFile.uri.pathSegments.last}')) {
+            final ln = ((loc?['line'] as num?)?.toInt() ?? 0) - harnessLineOffset;
+            if (ln >= 1 && ln <= userLines) {
+              userFrame = fm;
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+      if (userFrame != null) {
+        final fn = ((userFrame['function'] as Map?)?['name'] as String?) ?? '<unknown>';
+        final loc = (userFrame['location'] as Map?)?.cast<String, dynamic>();
+        final ln = ((loc?['line'] as num?)?.toInt() ?? 0) - harnessLineOffset;
+        final crashLocals = <String, dynamic>{};
+        final vars = (userFrame['vars'] as List?) ?? [];
+        for (final v in vars) {
+          final vm = (v as Map).cast<String, dynamic>();
+          final name = vm['name'] as String? ?? '';
+          if (name.isEmpty || name == 'this' || name.startsWith('_lc')) continue;
+          crashLocals[name] = await summarizeVmValue(client, isolateId, (vm['value'] as Map?)?.cast<String, dynamic>());
+        }
+        crashSnap = {
+          'line': ln,
+          'function': fn,
+          'locals': crashLocals,
+        };
+      }
+      try {
+        await client.call('resume', {'isolateId': isolateId});
+      } catch (_) {}
+      continue;
     }
 
     emit({
@@ -644,10 +700,17 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
   if (aborted) return;
 
   final err = errors.join('\n').trim();
-  emit({
+  final exitEv = <String, dynamic>{
     'event': 'exited',
     'returnValue': retVal,
     'stdout': drainStdout(),
     'error': err.isNotEmpty ? err : null,
-  });
+  };
+  if (err.isNotEmpty && crashSnap != null) {
+    exitEv['line'] = crashSnap['line'];
+    final fn = crashSnap['function'] as String?;
+    if (fn != null && fn.isNotEmpty) exitEv['function'] = fn;
+    exitEv['locals'] = crashSnap['locals'];
+  }
+  emit(exitEv);
 }

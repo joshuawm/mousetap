@@ -320,8 +320,15 @@ public class LcKotlinDaemon {
         return String.valueOf(val);
     }
 
+    static int lastLine = -1;
+    static String lastFunc = "";
+    static Object[] lastKv = null;
+
     @SuppressWarnings("unchecked")
     public static void step(int line, String func, Object... kv) {
+        lastLine = line;
+        lastFunc = func != null ? func : "";
+        lastKv = kv;
         steps++;
         if ((steps & 0x3FF) == 0 && timeLimitMs > 0 && (System.currentTimeMillis() - startMs > timeLimitMs)) {
             throw new TimeLimit();
@@ -669,6 +676,7 @@ public class LcKotlinDaemon {
             }
 
             mode = "run"; depth = 0; targetDepth = -1; steps = 0;
+            lastLine = -1; lastFunc = ""; lastKv = null;
             startMs = System.currentTimeMillis();
             userOutBuf.reset(); userOutCursor = 0;
             PrintStream oldOut = System.out;
@@ -725,6 +733,18 @@ public class LcKotlinDaemon {
             ex.put("returnValue", retVal);
             ex.put("stdout", drainStdout());
             ex.put("error", errStr);
+            if (errStr != null && !"Time limit exceeded".equals(errStr) && lastLine >= 1) {
+                ex.put("line", lastLine);
+                if (lastFunc != null && !lastFunc.isEmpty()) ex.put("function", lastFunc);
+                if (lastKv != null) {
+                    Map<String, Object> summ = new LinkedHashMap<>();
+                    for (int i = 0; i + 1 < lastKv.length; i += 2) {
+                        summ.put(String.valueOf(lastKv[i]), summarizeDVal(lastKv[i + 1], 0));
+                    }
+                    ex.put("locals", summ);
+                }
+            }
+            lastKv = null;
             emit(ex);
         }
     }

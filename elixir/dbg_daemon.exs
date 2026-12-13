@@ -201,7 +201,7 @@ defmodule LcDbg do
           end
         end
 
-        st = %{st | steps: steps}
+        st = %{st | steps: steps, last_line: line, last_func: func_name, last_bindings: bindings}
         Process.put(:lc_dbg, st)
 
         should_pause =
@@ -306,7 +306,7 @@ defmodule LcDbg do
     end
   end
 
-  defp bindings_to_locals(bindings) do
+  def bindings_to_locals(bindings) do
     Enum.reduce(bindings, %{}, fn {k, v}, acc ->
       ks = Atom.to_string(k)
       if String.starts_with?(ks, "_") do
@@ -829,7 +829,10 @@ defmodule LcElixirDaemon do
                   bps: bps,
                   steps: 0,
                   start_ms: start_ms,
-                  time_limit_ms: limit_ms
+                  time_limit_ms: limit_ms,
+                  last_line: nil,
+                  last_func: "",
+                  last_bindings: []
                 })
 
                 try do
@@ -845,7 +848,14 @@ defmodule LcElixirDaemon do
                   e ->
                     st = Process.get(:lc_dbg)
                     stdout = LcDbg.drain_stdout(io_pid, st.out_cursor)
-                    send(daemon_pid, {:worker_err, self(), "#{inspect(e.__struct__)}: #{Exception.message(e)}", stdout})
+                    snap =
+                      if is_integer(st.last_line) and st.last_line >= 1 do
+                        Process.put(:lc_refs, %{})
+                        %{line: st.last_line, func: st.last_func, locals: LcDbg.bindings_to_locals(st.last_bindings)}
+                      else
+                        nil
+                      end
+                    send(daemon_pid, {:worker_err, self(), "#{inspect(e.__struct__)}: #{Exception.message(e)}", stdout, snap})
                 catch
                   :throw, :lc_abort_run ->
                     send(daemon_pid, {:worker_abort, self()})
@@ -854,11 +864,18 @@ defmodule LcElixirDaemon do
                   :throw, :lc_time_limit ->
                     st = Process.get(:lc_dbg)
                     stdout = LcDbg.drain_stdout(io_pid, st.out_cursor)
-                    send(daemon_pid, {:worker_err, self(), "Time limit exceeded", stdout})
+                    send(daemon_pid, {:worker_err, self(), "Time limit exceeded", stdout, nil})
                   kind, reason ->
                     st = Process.get(:lc_dbg)
                     stdout = LcDbg.drain_stdout(io_pid, st.out_cursor)
-                    send(daemon_pid, {:worker_err, self(), "#{kind}: #{inspect(reason)}", stdout})
+                    snap =
+                      if is_integer(st.last_line) and st.last_line >= 1 do
+                        Process.put(:lc_refs, %{})
+                        %{line: st.last_line, func: st.last_func, locals: LcDbg.bindings_to_locals(st.last_bindings)}
+                      else
+                        nil
+                      end
+                    send(daemon_pid, {:worker_err, self(), "#{kind}: #{inspect(reason)}", stdout, snap})
                 end
               end)
 
@@ -923,14 +940,25 @@ defmodule LcElixirDaemon do
         wait_down(mon_ref, worker_pid)
         :quit
 
-      {:worker_err, ^worker_pid, err_str, stdout} ->
+      {:worker_err, ^worker_pid, err_str, stdout, snap} ->
         wait_down(mon_ref, worker_pid)
-        emit(proto_io, %{
+        ev = %{
           "event" => "exited",
           "returnValue" => nil,
           "stdout" => stdout,
           "error" => err_str
-        })
+        }
+        ev =
+          case snap do
+            %{line: ln, func: fn_name, locals: locs} ->
+              ev
+              |> Map.put("line", ln)
+              |> Map.put("function", fn_name)
+              |> Map.put("locals", locs)
+            _ ->
+              ev
+          end
+        emit(proto_io, ev)
         :ok
 
       {:DOWN, ^mon_ref, :process, ^worker_pid, reason} ->

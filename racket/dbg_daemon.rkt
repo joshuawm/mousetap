@@ -223,6 +223,9 @@
 (define dbg-out-port (open-output-string))
 (define dbg-out-cursor 0)
 (define dbg-user-ns #f)
+(define dbg-last-line #f)
+(define dbg-last-func "")
+(define dbg-last-locals '())
 
 (define (drain-stdout)
   (define full (get-output-string dbg-out-port))
@@ -243,6 +246,9 @@
     (set! dbg-depth (- dbg-depth 1))))
 
 (define (lc-step line func-name locals-alist)
+  (set! dbg-last-line line)
+  (set! dbg-last-func func-name)
+  (set! dbg-last-locals locals-alist)
   (set! dbg-steps (+ dbg-steps 1))
   (when (and (= (bitwise-and dbg-steps 1023) 0)
              (> dbg-time-limit-ms 0.0)
@@ -1108,12 +1114,30 @@
                     (set! dbg-start-ms (current-inexact-monotonic-milliseconds))
                     (set! dbg-out-port (open-output-string))
                     (set! dbg-out-cursor 0)
+                    (set! dbg-last-line #f)
+                    (set! dbg-last-func "")
+                    (set! dbg-last-locals '())
+                    (define crash-line #f)
+                    (define crash-func "")
+                    (define crash-locals #f)
 
                     (with-handlers
                         ([exn:lc-abort? (lambda (_) (set! aborted? #t))]
                          [exn:lc-quit? (lambda (_) (set! aborted? #t) (set! quit-daemon? #t))]
                          [exn:lc-tle? (lambda (_) (set! err-str "Time limit exceeded"))]
-                         [exn:fail? (lambda (e) (set! err-str (exn-message e)))])
+                         [exn:fail? (lambda (e)
+                                      (set! err-str (exn-message e))
+                                      (when dbg-last-line
+                                        (set! crash-line dbg-last-line)
+                                        (set! crash-func dbg-last-func)
+                                        (define locals-ht (make-hash))
+                                        (hash-clear! dbg-refs)
+                                        (for ([kv (in-list dbg-last-locals)])
+                                          (define ksym (car kv))
+                                          (define kstr (symbol->string ksym))
+                                          (unless (string-prefix? kstr "_")
+                                            (hash-set! locals-ht kstr (summarize-dval (cdr kv) 0 (hasheq)))))
+                                        (set! crash-locals locals-ht)))])
                       (parameterize ([current-output-port dbg-out-port]
                                      [current-namespace user-ns])
                         (define raw-res (apply target-proc (cdr args-res)))
@@ -1124,10 +1148,18 @@
                       [quit-daemon? #t]
                       [aborted? #f]
                       [else
-                       (emit (hasheq 'event "exited"
-                                     'returnValue ret-val
-                                     'stdout (drain-stdout)
-                                     'error err-str))
+                       (define ev (make-hasheq
+                                   (list (cons 'event "exited")
+                                         (cons 'returnValue ret-val)
+                                         (cons 'stdout (drain-stdout))
+                                         (cons 'error err-str))))
+                       (when (and crash-line (not (eq? err-str 'null)))
+                         (hash-set! ev 'line crash-line)
+                         (unless (string=? crash-func "")
+                           (hash-set! ev 'function crash-func))
+                         (when crash-locals
+                           (hash-set! ev 'locals crash-locals)))
+                       (emit ev)
                        #f])))))])]))
 
 (emit (hasheq 'event "ready"))
