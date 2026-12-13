@@ -1769,15 +1769,7 @@
     btn.type = "button";
     btn.title = isZh ? "猫步 · 本地单步调试" : "Mousetap — Local step-by-step debugger";
     btn.innerHTML = `
-      <svg class="lc-dbg-btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/>
-        <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/>
-        <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/>
-        <path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/>
-        <path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/>
-        <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/>
-        <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
-      </svg>
+      <svg class="lc-dbg-btn-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><defs><mask id="lc-dbg-paw-m" maskUnits="userSpaceOnUse" x="-40" y="-40" width="120" height="120"><rect x="-40" y="-40" width="120" height="120" fill="#fff"/><g fill="#000"><circle cx="-13.8" cy="-2.8" r="6.2"/><circle cx="-5.4" cy="-9.8" r="6.6"/><circle cx="5.4" cy="-9.8" r="6.6"/><circle cx="13.8" cy="-2.8" r="6.2"/><path d="M0 13.4C-4.6 10.8-6.6 8.6-6.6 6.2A3.3 3.3 0 0 1 0 4.6A3.3 3.3 0 0 1 6.6 6.2C6.6 8.6 4.6 10.8 0 13.4z"/></g></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7"></g><g fill="currentColor" transform="translate(22.4 22.6) rotate(-50) translate(0 -13.6) scale(0.56)"><g mask="url(#lc-dbg-paw-m)"><path d="M-9.2 6V70H9.2V6z"/><path d="M0-4.5C9.5-4.5 15.5 1.5 15.5 8.2C15.5 13.8 11.6 16.6 7.4 16.6C4.8 16.6 2.6 15.6 0 15.6S-4.8 16.6-7.4 16.6C-11.6 16.6-15.5 13.8-15.5 8.2C-15.5 1.5-9.5-4.5 0-4.5z"/></g><circle cx="-13.8" cy="-2.8" r="4.7"/><circle cx="-5.4" cy="-9.8" r="5.1"/><circle cx="5.4" cy="-9.8" r="5.1"/><circle cx="13.8" cy="-2.8" r="4.7"/></g></svg>
       <span class="lc-dbg-btn-label">${L.debugBtn}</span>
     `;
     btn.addEventListener("click", (e) => {
