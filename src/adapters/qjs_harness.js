@@ -168,7 +168,7 @@ globalThis.__lcEmitStopped = function(line, col, func, rawStack, rawLocals) {
     event: "stopped",
     line,
     col,
-    func: func || "<anonymous>",
+    function: func || "<anonymous>",
     stack,
     locals,
     stdout: __lcDrainStdout(),
@@ -181,9 +181,9 @@ globalThis.__lcEmitEval = function(rawLocals, expr, reqId) {
     const vals = keys.map((k) => rawLocals[k]);
     const fn = new Function(...keys, "return (" + expr + ");");
     const val = fn(...vals);
-    return { event: "evalResult", reqId, value: __lcSerialize(val), error: null, stdout: __lcDrainStdout() };
+    return { event: "evalResult", reqId, result: __lcSerialize(val), error: null, stdout: __lcDrainStdout() };
   } catch (err) {
-    return { event: "evalResult", reqId, value: null, error: (err && err.message) || String(err), stdout: __lcDrainStdout() };
+    return { event: "evalResult", reqId, result: null, error: (err && err.message) || String(err), stdout: __lcDrainStdout() };
   }
 };
 

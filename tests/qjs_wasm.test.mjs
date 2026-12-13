@@ -58,6 +58,7 @@ test("qjs_dbg.wasm: breakpoint, stepOver, locals, eval, stdout, twoSum", async (
   const stops = events.filter((e) => e.event === "stopped");
   assert.equal(stops.length, 2);
   assert.equal(stops[0].line, 4);
+  assert.equal(stops[0].function, "twoSum");
   assert.equal(stops[0].locals.i.v, "0");
   assert.equal(stops[1].line, 5);
   assert.equal(stops[1].locals.need.v, "7");
@@ -65,7 +66,7 @@ test("qjs_dbg.wasm: breakpoint, stepOver, locals, eval, stdout, twoSum", async (
   const evRes = events.find((e) => e.event === "evalResult");
   assert.ok(evRes);
   assert.equal(evRes.reqId, 7);
-  assert.equal(evRes.value.v, "9");
+  assert.equal(evRes.result.v, "9");
 
   const exited = events.find((e) => e.event === "exited");
   assert.ok(exited);

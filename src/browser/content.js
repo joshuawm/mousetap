@@ -117,6 +117,11 @@
   }
 
   function extractTestCaseFromDom() {
+    const fields = document.querySelectorAll('[data-e2e-locator="console-testcase-input"][contenteditable="true"]');
+    if (fields.length) {
+      return Array.from(fields, field => field.textContent.trim()).join("\n");
+    }
+
     // Newer LeetCode testcase panel uses contenteditable / CodeMirror or multiple inputs.
     const cmContents = document.querySelectorAll('[data-e2e-locator="console-testcase-input"] .cm-content');
     if (cmContents.length > 0) {
