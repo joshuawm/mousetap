@@ -23,6 +23,7 @@ Ready-to-paste copy, permission justifications, privacy answers, and reviewer no
 
   KEY FEATURES
   - 7 Core Languages Included: JavaScript, TypeScript, Python, Java, Go, C, and C++.
+  - Need more languages? The 18-language Full edition (adding Rust, Swift, C#, Kotlin, Scala, PHP, Ruby, Dart, Erlang, Elixir, and Racket) is available on GitHub Releases.
   - Native In-Page Experience: Seamlessly integrates with LeetCode's Monaco editor, light/dark themes, and bottom tab panel.
   - Inspect Everything: View local variables, changed-value highlights, call frames, watch expressions, stdout, return values, and crash snapshots.
   - 100% Local & Private: Your code runs entirely inside local WebAssembly runtimes bundled in the extension. Zero telemetry, zero external servers, and no `debugger` permission required.
@@ -50,6 +51,7 @@ Ready-to-paste copy, permission justifications, privacy answers, and reviewer no
 
   核心特性
   - 内置 7 门主流语言：JavaScript、TypeScript、Python、Java、Go、C、C++。
+  - 需要更多语言？包含全部 18 门语言（额外支持 Rust、Swift、C#、Kotlin、Scala、PHP、Ruby、Dart、Erlang、Elixir、Racket）的完整 Full 版可在 GitHub Releases 下载。
   - 原生页面融合：贴合力扣明暗主题与底部面板布局，支持断点列表、变量检查、Watch 监视表达式、输出控制台与崩溃现场快照。
   - 100% 本地与隐私优先：所有代码均在扩展内置的本地 WebAssembly 运行时中执行，无遥测、不上传代码、不申请 debugger 权限。
 
