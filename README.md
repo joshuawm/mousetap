@@ -19,10 +19,10 @@
 
 ## Features
 
-- **Native In-Page Workflow** — Injects a **Debug** button next to Run/Submit, a draggable floating debug toolbar, and a resizable bottom **Debug** panel (Shadow DOM isolated) that follows LeetCode SPA navigation.
+- **Native In-Page Workflow** — Injects a **Debug** button next to Run/Submit, a draggable floating debug toolbar, and a resizable bottom **Debug** panel (Shadow DOM isolated, with an explicit **Start debugging** button) that follows LeetCode SPA navigation.
 - **Monaco Gutter Breakpoints & Stepping** — Click the gutter to toggle breakpoints and control execution with **Continue** (`F8`), **Step Over** (`F10`), **Step Into** (`F11`), **Step Out** (`Shift+F11`), **Restart**, and **Stop**.
 - **Rich Data Structure Visualization** — Automatically renders `TreeNode` as interactive SVG trees, `ListNode` as linked-list diagrams (with cycle detection), and 2D arrays as grids, alongside changed-value highlighting and paginated expansion for large collections.
-- **Watch & Interactive Debug Console** — Pin watch expressions that re-evaluate on every pause, view `stdout` and return/error banners, and evaluate ad-hoc expressions while paused.
+- **Watch, Console & Crash Snapshots** — Pin watch expressions that re-evaluate on every pause, view `stdout`, return/error banners, and evaluate ad-hoc expressions while paused. When code throws or crashes, Mousetap highlights the failing line and preserves local variables in a crash snapshot.
 - **100% Local Execution** — Reads the live Monaco buffer and problem metadata (GraphQL with embedded-metadata fallback) and executes entirely inside the browser via four local backends:
   - **QuickJS-ng WASM Worker (Store JS/TS)** — In-browser QuickJS-ng WASM debugger (`qjs_dbg.wasm`) running in a Web Worker with zero `debugger` permission or `unsafe-eval` sandbox.
   - **CDP Sandbox (Full/Dev JS/TS)** — Disposable V8 target via Chrome DevTools Protocol for JavaScript & TypeScript.
@@ -37,22 +37,22 @@ Mousetap builds in two release profiles — **Store** (7 core languages) and **F
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
 | JavaScript (`js`) | Store, Full | QuickJS-ng WASM (Store) / CDP (Full) | — | ✓ | ✓ | Store ✓ / Full — |
 | TypeScript (`ts`) | Store, Full | QuickJS-ng WASM (Store) / CDP (Full) | — | ✓ | ✓ | Store ✓ / Full — |
-| Go (`golang`) | Store, Full | Go WASM Worker | — | — | ✓ | — |
+| Go (`golang`) | Store, Full | Go WASM Worker | — | ✓ | ✓ | ✓ |
 | Python (`python3`) | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
 | Java | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
 | C++ (`c++`) | Store, Full | `unkernel` + GDB | `llvm` | ✓ | ✓ | ✓ |
-| C | Store, Full | `unkernel` + GDB | `llvm` | — | ✓ | ✓ |
-| Rust | Full | `unkernel` + GDB | `llvm`, `rustc` | — | ✓ | ✓ |
-| Swift | Full | `unkernel` + GDB | `llvm`, `swift-frontend` | — | ✓ | ✓ |
-| PHP | Full | `unkernel` | — | — | — | — |
-| Ruby | Full | `unkernel` | — | — | — | — |
-| C# (`c#`) | Full | `unkernel` (.NET) | — | — | — | — |
-| Kotlin | Full | `unkernel` (JVM) | — | — | — | — |
-| Scala | Full | `unkernel` (JVM) | — | — | — | — |
-| Dart | Full | `unkernel` (Dart VM) | — | — | — | — |
-| Erlang | Full | `unkernel` (BEAM) | — | — | — | — |
-| Elixir | Full | `unkernel` (BEAM) | — | — | — | — |
-| Racket | Full | `unkernel` | — | — | — | — |
+| C | Store, Full | `unkernel` + GDB | `llvm` | ✓ | ✓ | ✓ |
+| Rust | Full | `unkernel` + GDB | `llvm`, `rustc` | ✓ | ✓ | ✓ |
+| Swift | Full | `unkernel` + GDB | `llvm`, `swift-frontend` | ✓ | ✓ | ✓ |
+| PHP | Full | `unkernel` | — | ✓ | ✓ | ✓ |
+| Ruby | Full | `unkernel` | — | ✓ | ✓ | ✓ |
+| C# (`c#`) | Full | `unkernel` (.NET) | — | ✓ | ✓ | ✓ |
+| Kotlin | Full | `unkernel` (JVM) | — | ✓ | ✓ | ✓ |
+| Scala | Full | `unkernel` (JVM) | — | ✓ | ✓ | ✓ |
+| Dart | Full | `unkernel` (Dart VM) | — | ✓ | ✓ | ✓ |
+| Erlang | Full | `unkernel` (BEAM) | — | ✓ | ✓ | ✓ |
+| Elixir | Full | `unkernel` (BEAM) | — | ✓ | ✓ | ✓ |
+| Racket | Full | `unkernel` | — | ✓ | ✓ | ✓ |
 
 > **Browser notes:** The **Store** profile does **not** request the `debugger` permission or an `unsafe-eval` sandbox (JS/TS run in a QuickJS-ng WASM Web Worker). In the **Full** and **Dev** profiles, the `debugger` permission attaches only to a disposable V8 sandbox target for JS/TS. Other runtimes run in an Offscreen document; `unkernel` Linux guests require a JSPI-capable Chromium browser.
 
@@ -74,13 +74,22 @@ Measured on `dist/store` (v0.2.2) from clicking **Debug** to first breakpoint pa
 src/
   browser/     # MV3 manifest, background/offscreen/content scripts, page bridge, UI & icons
   core/        # Language registry (registry.ts) and debug session state machine (session.ts)
-  adapters/    # CDP, unkernel, TS stripping, and package-disk adapters
+  adapters/    # QuickJS-ng, CDP, unkernel, TS stripping, and package-disk adapters
   protocol/    # DVal value contract, CallPlan / problem_spec, and runtime helpers
 scripts/       # Build, asset lock/fetch/verify, EROFS packaging, and snapshot builders
 tests/         # Node unit tests (no npm dependencies)
-docs/          # Architecture and runtime upgrade guide
+docs/          # Architecture, runtime upgrade guide, and store listing assets
 <lang>/        # Per-language debug daemons, harnesses, and image/toolchain build scripts
 ```
+
+## Install (Prebuilt Releases)
+
+Download a ready-to-install archive from [GitHub Releases](https://github.com/joshuawm/mousetap/releases):
+
+- **`mousetap-store-<version>.zip`** (~140 MB, recommended): 7 core languages, zero `debugger` permission.
+- **`mousetap-full-<version>.zip`** (~972 MB): all 18 languages, uses CDP for JS/TS.
+
+Unzip the archive, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the unzipped folder containing `manifest.json`.
 
 ## Build from Source
 
@@ -92,12 +101,13 @@ docs/          # Architecture and runtime upgrade guide
 
 ### Steps
 
-1. **Check out `unkernel`** at `../unkernel` (or set `UNKERNEL_DIR`) at the exact commit pinned in [`runtime.lock.json`](runtime.lock.json) (host WASI PR branch), then install its SDK bundler dependencies:
+1. **Check out `unkernel`** at `../unkernel` (or set `UNKERNEL_DIR`) from [`joshuawm/unkernel`](https://github.com/joshuawm/unkernel) (`feat/host-wasi-modules` branch) at the exact commit pinned in [`runtime.lock.json`](runtime.lock.json), then install its SDK bundler dependencies:
    ```bash
-   pnpm install --frozen-lockfile
+   git clone -b feat/host-wasi-modules https://github.com/joshuawm/unkernel.git ../unkernel
+   cd ../unkernel && pnpm install --frozen-lockfile
    ```
 
-2. **Fetch verified runtime assets** (defaults to the matching GitHub Release; override with `LC_ASSET_BASE=/path/to/assets` for a local mirror):
+2. **Fetch verified runtime assets** (automatically downloads and verifies sha256 from the `runtime-assets-v<version>` GitHub Release; override with `LC_ASSET_BASE=/path/to/assets` for a local mirror):
    ```bash
    # Store profile assets (7 languages)
    npm run assets:fetch -- store
@@ -129,9 +139,14 @@ docs/          # Architecture and runtime upgrade guide
   npm test
   ```
 
-- **Browser E2E tests** (uses a mocked LeetCode page, no live account required; requires Python Playwright + Chromium):
+- **Browser E2E tests** (mocked LeetCode page, no live account required; requires Python Playwright + Chromium):
   ```bash
   xvfb-run -a npm run test:e2e
+  ```
+
+- **Live LeetCode E2E smoke test** (runs against live `leetcode.cn` and `leetcode.com` pages):
+  ```bash
+  xvfb-run -a npm run test:e2e:live
   ```
 
 - **Multi-language deep audit** (breakpoints, stepping, locals, Watch, array/list/tree mutations, return values, JS/Python recursion, nested same-line Racket breakpoints):

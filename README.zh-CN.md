@@ -15,14 +15,14 @@
 
 ---
 
-**猫步（Mousetap）** 是一个 Chrome Manifest V3 扩展，将力扣内置的 Monaco 编辑器升级为完整的本地单步调试环境。点击行号左侧即可打断点，点击 **Debug** 即可在题目页面内查看局部变量、调用栈、监视表达式以及树/链表等数据结构可视化。
+**猫步（Mousetap）** 是一个 Chrome Manifest V3 扩展，将力扣内置的 Monaco 编辑器升级为完整的本地单步调试环境。点击行号左侧即可打断点，点击 **调试**（英文站为 **Debug**）即可在题目页面内查看局部变量、调用栈、监视表达式、崩溃快照以及树/链表等数据结构可视化。
 
 ## 核心特性
 
-- **原生页面内调试体验** — 在「运行 / 提交」旁注入 **Debug** 按钮，提供可拖拽悬浮调试控制条与支持拖拽缩放的底部 **调试** 面板（Shadow DOM 隔离），并兼容力扣 SPA 页面切换。
+- **原生页面内调试体验** — 在「运行 / 提交」旁注入 **调试** 按钮，提供可拖拽悬浮调试控制条与支持拖拽缩放的底部 **调试** 面板（Shadow DOM 隔离，空闲态提供显式 **开始调试** 按钮），并兼容力扣 SPA 页面切换与明暗主题。
 - **Monaco 断点与单步控制** — 直接在行号栏切换断点，支持快捷键：**继续**（`F8`）、**单步跳过**（`F10`）、**单步进入**（`F11`）、**单步跳出**（`Shift+F11`）、**重新调试** 与 **停止**。
 - **数据结构可视化** — 自动将 `TreeNode` 渲染为交互式 SVG 二叉树、`ListNode` 渲染为链表结构图（支持环检测）、二维数组渲染为网格表格；同时支持变量变化高亮与大集合分页展开。
-- **监视表达式与调试控制台** — 支持添加固定 **监视（Watch）** 表达式并在每次暂停时自动求值；**输出** 面板展示标准输出、返回值/错误横幅，并支持暂停时即时求值。
+- **监视表达式、控制台与崩溃快照** — 支持添加固定 **监视（Watch）** 表达式并在每次暂停时自动求值；**输出** 面板展示标准输出、返回值/错误横幅并支持即时求值；发生运行时异常或崩溃时自动高亮崩溃行并冻结局部变量快照。
 - **100% 本地运行** — 读取当前 Monaco 编辑器内容与题目元数据（优先 GraphQL，支持页面内嵌元数据回退），完全在浏览器本地通过四种后端执行：
   - **QuickJS-ng WASM Worker（Store 版 JS/TS）** — 在 Web Worker 中运行 QuickJS-ng WASM 调试器（`qjs_dbg.wasm`），无需 `debugger` 权限或 `unsafe-eval` 沙箱。
   - **CDP 沙箱（Full/Dev 版 JS/TS）** — 通过 Chrome DevTools Protocol 附加至独立可销毁的 V8 沙箱目标，运行 JavaScript 与 TypeScript。
@@ -37,22 +37,22 @@
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
 | JavaScript (`js`) | Store, Full | QuickJS-ng WASM（Store）/ CDP（Full） | — | ✓ | ✓ | Store ✓ / Full — |
 | TypeScript (`ts`) | Store, Full | QuickJS-ng WASM（Store）/ CDP（Full） | — | ✓ | ✓ | Store ✓ / Full — |
-| Go (`golang`) | Store, Full | Go WASM Worker | — | — | ✓ | — |
+| Go (`golang`) | Store, Full | Go WASM Worker | — | ✓ | ✓ | ✓ |
 | Python (`python3`) | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
 | Java | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
 | C++ (`c++`) | Store, Full | `unkernel` + GDB | `llvm` | ✓ | ✓ | ✓ |
-| C | Store, Full | `unkernel` + GDB | `llvm` | — | ✓ | ✓ |
-| Rust | Full | `unkernel` + GDB | `llvm`, `rustc` | — | ✓ | ✓ |
-| Swift | Full | `unkernel` + GDB | `llvm`, `swift-frontend` | — | ✓ | ✓ |
-| PHP | Full | `unkernel` | — | — | — | — |
-| Ruby | Full | `unkernel` | — | — | — | — |
-| C# (`c#`) | Full | `unkernel` (.NET) | — | — | — | — |
-| Kotlin | Full | `unkernel` (JVM) | — | — | — | — |
-| Scala | Full | `unkernel` (JVM) | — | — | — | — |
-| Dart | Full | `unkernel` (Dart VM) | — | — | — | — |
-| Erlang | Full | `unkernel` (BEAM) | — | — | — | — |
-| Elixir | Full | `unkernel` (BEAM) | — | — | — | — |
-| Racket | Full | `unkernel` | — | — | — | — |
+| C | Store, Full | `unkernel` + GDB | `llvm` | ✓ | ✓ | ✓ |
+| Rust | Full | `unkernel` + GDB | `llvm`, `rustc` | ✓ | ✓ | ✓ |
+| Swift | Full | `unkernel` + GDB | `llvm`, `swift-frontend` | ✓ | ✓ | ✓ |
+| PHP | Full | `unkernel` | — | ✓ | ✓ | ✓ |
+| Ruby | Full | `unkernel` | — | ✓ | ✓ | ✓ |
+| C# (`c#`) | Full | `unkernel` (.NET) | — | ✓ | ✓ | ✓ |
+| Kotlin | Full | `unkernel` (JVM) | — | ✓ | ✓ | ✓ |
+| Scala | Full | `unkernel` (JVM) | — | ✓ | ✓ | ✓ |
+| Dart | Full | `unkernel` (Dart VM) | — | ✓ | ✓ | ✓ |
+| Erlang | Full | `unkernel` (BEAM) | — | ✓ | ✓ | ✓ |
+| Elixir | Full | `unkernel` (BEAM) | — | ✓ | ✓ | ✓ |
+| Racket | Full | `unkernel` | — | ✓ | ✓ | ✓ |
 
 > **浏览器权限与环境说明**：**Store** 版**不申请** `debugger` 权限，也不使用 `unsafe-eval` 沙箱（JS/TS 运行在 QuickJS-ng WASM Web Worker 中）。在 **Full / Dev** 版中，`debugger` 权限仅用于控制 JS/TS 的独立可销毁 V8 沙箱目标；其余语言运行在 Offscreen 文档中，其中 `unkernel` Linux 客户机需要支持 JSPI 的 Chromium 浏览器。
 
@@ -74,13 +74,22 @@
 src/
   browser/     # MV3 manifest、background/offscreen/content 脚本、page_bridge、调试 UI 与图标
   core/        # 语言注册表（registry.ts）与调试会话状态机（session.ts）
-  adapters/    # CDP、unkernel、TypeScript 剥离与磁盘镜像适配器
+  adapters/    # QuickJS-ng、CDP、unkernel、TypeScript 剥离与磁盘镜像适配器
   protocol/    # DVal 数据协议、CallPlan / problem_spec 与运行时辅助模块
 scripts/       # 构建、资产锁定/拉取/校验、EROFS 打包与快照生成脚本
 tests/         # Node 单元测试（零 npm 依赖）
-docs/          # 架构说明与运行时升级文档
+docs/          # 架构说明、运行时升级文档与商店上架素材
 <lang>/        # 各语言调试守护进程、测试框架与镜像/工具链构建脚本
 ```
+
+## 快速安装（预构建安装包）
+
+直接前往 [GitHub Releases](https://github.com/joshuawm/mousetap/releases) 下载对应安装包：
+
+- **`mousetap-store-<version>.zip`**（约 140 MB，推荐）：内置 7 门主流语言，不申请 `debugger` 权限。
+- **`mousetap-full-<version>.zip`**（约 972 MB）：完整 18 门语言，JS/TS 使用 Chrome 原生 CDP。
+
+解压后打开 `chrome://extensions`（或 `edge://extensions`），开启**开发者模式**，点击**加载已解压的扩展程序**并选择包含 `manifest.json` 的目录即可。
 
 ## 从源码构建
 
@@ -92,12 +101,13 @@ docs/          # 架构说明与运行时升级文档
 
 ### 构建步骤
 
-1. **检出 `unkernel`**：将 `unkernel` 放在 `../unkernel`（或通过 `UNKERNEL_DIR` 指定路径），切换到 [`runtime.lock.json`](runtime.lock.json) 中锁定的精确提交（host WASI PR 分支），并在该目录安装 SDK 打包依赖：
+1. **检出 `unkernel`**：从 [`joshuawm/unkernel`](https://github.com/joshuawm/unkernel)（`feat/host-wasi-modules` 分支）检出到 `../unkernel`（或通过 `UNKERNEL_DIR` 指定路径）并切换到 [`runtime.lock.json`](runtime.lock.json) 中锁定的提交，然后安装 SDK 打包依赖：
    ```bash
-   pnpm install --frozen-lockfile
+   git clone -b feat/host-wasi-modules https://github.com/joshuawm/unkernel.git ../unkernel
+   cd ../unkernel && pnpm install --frozen-lockfile
    ```
 
-2. **拉取并校验运行时资产**（默认从对应的 GitHub Release 拉取并校验 sha256；也可通过 `LC_ASSET_BASE=/path/to/assets` 指定本地目录）：
+2. **拉取并校验运行时资产**（默认自动从 `runtime-assets-v<version>` GitHub Release 拉取并校验 sha256；也可通过 `LC_ASSET_BASE=/path/to/assets` 指定本地目录）：
    ```bash
    # 拉取 Store 配置资产（7 种语言）
    npm run assets:fetch -- store
@@ -132,6 +142,11 @@ docs/          # 架构说明与运行时升级文档
 - **浏览器 E2E 测试**（使用本地模拟的力扣页面，无需真实账号；需先安装 Python Playwright 与 Chromium）：
   ```bash
   xvfb-run -a npm run test:e2e
+  ```
+
+- **真实力扣页面 E2E 冒烟测试**（直连真实 `leetcode.cn` 与 `leetcode.com` 页面）：
+  ```bash
+  xvfb-run -a npm run test:e2e:live
   ```
 
 - **多语言深度审计**（验证断点、单步、局部变量、Watch、数组/链表/树修改、返回值、JS/Python 递归以及 Racket 同行嵌套断点）：
