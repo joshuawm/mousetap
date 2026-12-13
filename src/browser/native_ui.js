@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: MIT
-// Copyright (C) 2026 unkernel contributors
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Mousetap contributors
 // Native in-page LeetCode Debugger UI (VS Code-style UX):
 //   - Top toolbar native Debug button (next to Run/Submit)
 //   - Floating draggable VS Code Debug Control Bar at top-center of Code Editor
@@ -15,14 +15,16 @@
 
   const isZh = window.location.hostname.endsWith(".cn") || (document.documentElement.lang || "").startsWith("zh");
   const L = {
-    debugBtn: "Debug",
+    debugBtn: isZh ? "调试" : "Debug",
+    debugBtnRunning: isZh ? "调试中" : "Debugging",
+    debugBtnPaused: isZh ? "已暂停" : "Paused",
     tabTitle: isZh ? "调试" : "Debug",
     varsIdle: isZh ? "未在调试，断点暂停后在此显示变量" : "Not debugging. Variables appear here when paused.",
     varsRunning: isZh ? "运行中，等待断点暂停..." : "Running, waiting for breakpoint...",
     noLocalsInFrame: isZh ? "当前栈帧暂无局部变量" : "No local variables in current frame.",
     idleHint: isZh
-      ? "点击行号左侧打断点，按顶部 Debug 开始调试"
-      : "Click the gutter to set breakpoints, then press Debug.",
+      ? "点击行号左侧设置断点，然后点击「开始调试」"
+      : "Click the gutter to set breakpoints, then press Start debugging.",
     running: isZh ? "正在启动调试..." : "Starting debug session...",
     stopped: isZh ? "已停止" : "Stopped.",
     disconnected: isZh ? "调试连接已断开，请重新启动调试" : "Debugger disconnected. Restart debugging.",
@@ -59,6 +61,18 @@
     btnStop: isZh ? "停止" : "Stop",
   };
 
+  // Unified "Run and Debug" icon (play triangle + small bug, VS Code style)
+  // shared by the top toolbar button, bottom Debug tab, and panel Start button.
+  function debugIconSvg(size, cls = "") {
+    const clsAttr = cls ? ` class="${cls}"` : "";
+    return `<svg${clsAttr} width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M2 2.2a.6.6 0 0 1 .92-.51l6.2 3.9a.6.6 0 0 1 0 1.02L2.92 10.5a.6.6 0 0 1-.92-.51V2.2z" fill="currentColor"/>
+        <ellipse cx="11.4" cy="11.6" rx="2.2" ry="2.6" stroke="currentColor" stroke-width="1.35"/>
+        <path d="M10.1 9.2a1.4 1.4 0 0 1 2.6 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+        <path d="M10.2 8.2L9.6 7.3M12.6 8.2l.6-.9M7.9 10.6h1.3M7.7 12.3h1.5M13.6 10.6h1.3M13.6 12.3h1.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+      </svg>`;
+  }
+
   // Step-control icons shared by the floating VS Code-style bar and the
   // IDEA-style toolbar in the Debug panel header.
   const ICONS = {
@@ -90,8 +104,8 @@
       </svg>`,
   };
 
-  function stepButtonsHtml(prefix) {
-    return `
+  function stepButtonsHtml(prefix, opts = {}) {
+    const activeButtons = `
       <button id="${prefix}-continue" class="vbtn blue" type="button" title="${L.btnContinue}" aria-label="${L.btnContinue}">${ICONS.continue}</button>
       <button id="${prefix}-over" class="vbtn blue" type="button" title="${L.btnStepOver}" aria-label="${L.btnStepOver}">${ICONS.stepOver}</button>
       <button id="${prefix}-into" class="vbtn blue" type="button" title="${L.btnStepInto}" aria-label="${L.btnStepInto}">${ICONS.stepInto}</button>
@@ -100,11 +114,20 @@
       <button id="${prefix}-restart" class="vbtn green" type="button" title="${L.btnRestart}" aria-label="${L.btnRestart}">${ICONS.restart}</button>
       <button id="${prefix}-stop" class="vbtn red" type="button" title="${L.btnStop}" aria-label="${L.btnStop}">${ICONS.stop}</button>
     `;
+    if (opts.withStart) {
+      return `
+        <button id="${prefix}-start" class="start-btn" type="button" title="${L.btnStart}" aria-label="${L.btnStart}">${debugIconSvg(15, "start-btn-icon")}<span>${L.btnStart}</span></button>
+        <span id="${prefix}-active-controls" class="active-controls">${activeButtons}</span>
+      `;
+    }
+    return activeButtons;
   }
 
   function queryStepButtons(root, prefix) {
     const $ = (id) => root.getElementById(`${prefix}-${id}`);
     return {
+      btnStart: $("start"),
+      activeControls: $("active-controls"),
       btnContinue: $("continue"),
       btnStepOver: $("over"),
       btnStepInto: $("into"),
@@ -114,9 +137,38 @@
     };
   }
 
-  // .vbtn / .sep rules embedded in both shadow roots (each defines
-  // --hover, --sep, --blue, --green, --red).
+  // .vbtn / .sep / .start-btn rules embedded in both shadow roots (each defines
+  // --hover, --sep, --blue, --green, --red, --green-bg, --val-str).
   const STEP_BUTTON_CSS = `
+        .active-controls {
+          display: inline-flex;
+          align-items: center;
+          gap: 2px;
+          flex-shrink: 0;
+        }
+        .start-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          height: 28px;
+          padding: 0 10px;
+          border: none;
+          border-radius: 5px;
+          background: var(--green-bg);
+          color: var(--val-str);
+          font-family: inherit;
+          font-size: 13px;
+          font-weight: 500;
+          line-height: 1;
+          cursor: pointer;
+          white-space: nowrap;
+          flex-shrink: 0;
+          transition: background 0.12s, opacity 0.12s;
+        }
+        .start-btn:hover:not(:disabled) { background: rgba(40, 194, 68, 0.22); }
+        .start-btn:disabled { opacity: 0.45; cursor: default; }
+        .start-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+        .start-btn-icon { flex-shrink: 0; }
         .vbtn {
           display: inline-flex;
           align-items: center;
@@ -386,6 +438,7 @@
     if (tabBtnEl) tabBtnEl.dataset.theme = theme;
     const tabDivider = document.getElementById("lc-debug-tab-divider");
     if (tabDivider) tabDivider.dataset.theme = theme;
+    if (observedTabbar) observedTabbar.dataset.lcDbgTheme = theme;
     if (panelHostEl) panelHostEl.classList.toggle("light", !dark);
     if (floatingBarEl) floatingBarEl.classList.toggle("light", !dark);
   }
@@ -501,7 +554,7 @@
       topBtnEl.classList.toggle("lc-dbg-paused", paused);
       const label = topBtnEl.querySelector(".lc-dbg-btn-label");
       if (label) {
-        label.textContent = paused ? "Paused" : active ? "Debugging" : L.debugBtn;
+        label.textContent = paused ? L.debugBtnPaused : active ? L.debugBtnRunning : L.debugBtn;
       }
     }
 
@@ -530,10 +583,15 @@
     }
 
     if (dom) {
-      // While idle the panel's restart button starts a fresh session.
-      const restartTitle = active ? L.btnRestart : L.btnStart;
-      dom.controls.btnRestart.title = restartTitle;
-      dom.controls.btnRestart.setAttribute("aria-label", restartTitle);
+      if (dom.controls.btnStart) {
+        dom.controls.btnStart.style.display = active ? "none" : "inline-flex";
+        dom.controls.btnStart.disabled = state.starting;
+      }
+      if (dom.controls.activeControls) {
+        dom.controls.activeControls.style.display = active ? "inline-flex" : "none";
+      }
+      dom.controls.btnRestart.title = L.btnRestart;
+      dom.controls.btnRestart.setAttribute("aria-label", L.btnRestart);
       // Runtime name (e.g. "unkernel (cpp)") stays available as a tooltip
       // on the status headline instead of a header chip.
       dom.headline.title = state.runtimeLabel || "";
@@ -542,6 +600,9 @@
   }
 
   function bindStepButtons(c) {
+    if (c.btnStart) {
+      c.btnStart.addEventListener("click", () => startNativeDebug());
+    }
     c.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
     c.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
     c.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));
@@ -1527,7 +1588,7 @@
     wrap.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;";
     wrap.innerHTML = `
       <div class="infobar">
-        <div class="toolbar" role="toolbar">${stepButtonsHtml("p")}</div>
+        <div class="toolbar" role="toolbar">${stepButtonsHtml("p", { withStart: true })}</div>
         <span id="p-headline" class="headline">
           <span id="p-dot" class="status-dot ready"></span>
           <span id="p-headline-text">${L.stateIdle}</span>
@@ -1743,6 +1804,22 @@
         margin-left: 2px;
         background: #28c244;
       }
+      /* When our Debug tab is active, render LeetCode's native selected tab
+         as visually unselected without mutating its React-managed classes. */
+      [data-lc-dbg-open="1"] .flexlayout__tab_button--selected {
+        opacity: 0.58 !important;
+      }
+      [data-lc-dbg-open="1"] .flexlayout__tab_button--selected,
+      [data-lc-dbg-open="1"] .flexlayout__tab_button--selected * {
+        font-weight: 400 !important;
+      }
+      [data-lc-dbg-open="1"] .flexlayout__tab_button--selected:hover {
+        opacity: 0.88 !important;
+      }
+      [data-lc-dbg-open="1"] .flexlayout__tab_button--selected::before,
+      [data-lc-dbg-open="1"] .flexlayout__tab_button--selected::after {
+        opacity: 0 !important;
+      }
       #lc-debug-panel-host.lc-dbg-panel-inline {
         position: absolute;
         inset: 0;
@@ -1832,7 +1909,7 @@
     btn.type = "button";
     btn.title = isZh ? "猫步 · 本地单步调试" : "Mousetap — Local step-by-step debugger";
     btn.innerHTML = `
-      <svg class="lc-dbg-btn-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><defs><mask id="lc-dbg-paw-m" maskUnits="userSpaceOnUse" x="-40" y="-40" width="120" height="120"><rect x="-40" y="-40" width="120" height="120" fill="#fff"/><g fill="#000"><circle cx="-13.8" cy="-2.8" r="6.2"/><circle cx="-5.4" cy="-9.8" r="6.6"/><circle cx="5.4" cy="-9.8" r="6.6"/><circle cx="13.8" cy="-2.8" r="6.2"/><path d="M0 13.4C-4.6 10.8-6.6 8.6-6.6 6.2A3.3 3.3 0 0 1 0 4.6A3.3 3.3 0 0 1 6.6 6.2C6.6 8.6 4.6 10.8 0 13.4z"/></g></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7"></g><g fill="currentColor" transform="translate(22.4 22.6) rotate(-50) translate(0 -13.6) scale(0.56)"><g mask="url(#lc-dbg-paw-m)"><path d="M-9.2 6V70H9.2V6z"/><path d="M0-4.5C9.5-4.5 15.5 1.5 15.5 8.2C15.5 13.8 11.6 16.6 7.4 16.6C4.8 16.6 2.6 15.6 0 15.6S-4.8 16.6-7.4 16.6C-11.6 16.6-15.5 13.8-15.5 8.2C-15.5 1.5-9.5-4.5 0-4.5z"/></g><circle cx="-13.8" cy="-2.8" r="4.7"/><circle cx="-5.4" cy="-9.8" r="5.1"/><circle cx="5.4" cy="-9.8" r="5.1"/><circle cx="13.8" cy="-2.8" r="4.7"/></g></svg>
+      ${debugIconSvg(16, "lc-dbg-btn-icon")}
       <span class="lc-dbg-btn-label">${L.debugBtn}</span>
     `;
     btn.addEventListener("click", (e) => {
@@ -1883,13 +1960,7 @@
     tab.id = "lc-debug-tab-btn";
     tab.setAttribute("role", "tab");
     tab.innerHTML = `
-      <svg class="lc-dbg-tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/>
-        <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/>
-        <path d="M12 20v-9"/><path d="M6 13H2"/><path d="M22 13h-4"/>
-        <path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
-        <path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/>
-      </svg>
+      ${debugIconSvg(14, "lc-dbg-tab-icon")}
       <span>${L.tabTitle}</span>
       <span class="lc-dbg-tab-dot"></span>
     `;
@@ -1921,6 +1992,16 @@
     }
   });
 
+  function syncTabbarOpenState() {
+    if (!observedTabbar) return;
+    if (state.panelOpen && !state.usingFallbackDrawer) {
+      observedTabbar.dataset.lcDbgOpen = "1";
+      observedTabbar.dataset.lcDbgTheme = isDarkTheme() ? "dark" : "light";
+    } else {
+      delete observedTabbar.dataset.lcDbgOpen;
+    }
+  }
+
   function openDebugPanel() {
     state.panelOpen = true;
     ensureMounted();
@@ -1934,6 +2015,7 @@
       tabBtnEl.classList.add("lc-dbg-tab-active");
       tabBtnEl.setAttribute("aria-selected", "true");
     }
+    syncTabbarOpenState();
   }
 
   function closeDebugPanel() {
@@ -1943,6 +2025,7 @@
       tabBtnEl.classList.remove("lc-dbg-tab-active");
       tabBtnEl.setAttribute("aria-selected", "false");
     }
+    syncTabbarOpenState();
   }
 
   function ensureMounted() {
@@ -1977,6 +2060,10 @@
       }
 
       if (observedTabbar !== bottomAnchor.tabbar) {
+        if (observedTabbar) {
+          delete observedTabbar.dataset.lcDbgOpen;
+          delete observedTabbar.dataset.lcDbgTheme;
+        }
         tabbarEvents?.abort();
         tabbarEvents = new AbortController();
         observedTabbar = bottomAnchor.tabbar;
@@ -2008,6 +2095,7 @@
     }
 
     host.style.display = state.panelOpen ? "flex" : "none";
+    syncTabbarOpenState();
     updateControls();
   }
 
