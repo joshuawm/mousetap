@@ -8,8 +8,8 @@ export const root = path.resolve(import.meta.dirname, "..");
 export const checkout = path.resolve(process.env.UNKERNEL_DIR || path.join(root, "../unkernel"));
 const lockfile = path.join(root, "runtime.lock.json");
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-export const input = file => path.join(root, file === "go_dbg.wasm" ? "go" : "assets", file);
-export const vendor = file => path.join("vendor", file === "go_dbg.wasm" ? "go" : "unkernel", file);
+export const input = file => path.join(root, file === "go_dbg.wasm" ? "go" : file === "qjs_dbg.wasm" ? "js-qjs" : "assets", file);
+export const vendor = file => path.join("vendor", file === "go_dbg.wasm" ? "go" : file === "qjs_dbg.wasm" ? "qjs" : "unkernel", file);
 export function definitions(profile) {
   if (!Object.hasOwn(profiles, profile)) throw new Error(`Unknown profile: ${profile}`);
   return profiles[profile];
@@ -33,7 +33,8 @@ if (import.meta.main) {
   const [action, profile = action === "verify" ? "store" : "full"] = process.argv.slice(2);
   const files = assetsFor(definitions(profile));
   if (action === "lock") {
-    const assets = Object.fromEntries(assetsFor(profiles.full).map(file => [file, digest(readFileSync(input(file)))]));
+    const allFiles = [...new Set([...assetsFor(profiles.full), ...assetsFor(profiles.store)])].sort();
+    const assets = Object.fromEntries(allFiles.map(file => [file, digest(readFileSync(input(file)))]));
     writeFileSync(lockfile, JSON.stringify({ unkernel: revision(), protocol: 1, assets }, null, 2) + "\n");
   } else if (action === "fetch") {
     const { assets } = JSON.parse(readFileSync(lockfile));

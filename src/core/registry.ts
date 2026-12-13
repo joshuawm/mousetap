@@ -9,7 +9,7 @@ type Guest = {
 export type LanguageDefinition = {
   id: string;
   aliases: string[];
-  backend: "cdp" | "go" | "unkernel";
+  backend: "cdp" | "qjs" | "go" | "unkernel";
   group: string;
   guest?: Guest;
   capabilities: { callPlan: boolean; expand: boolean; reuseAfterExit: boolean };
@@ -65,13 +65,16 @@ export const languages: LanguageDefinition[] = [
 export const profiles = {
   dev: languages,
   full: languages,
-  store: languages.filter(({ id }) => ["javascript", "typescript", "python", "java", "go", "c", "cpp"].includes(id)),
+  store: languages
+    .filter(({ id }) => ["javascript", "typescript", "python", "java", "go", "c", "cpp"].includes(id))
+    .map(spec => spec.backend === "cdp" ? { ...spec, backend: "qjs" as const, capabilities: reusable } : spec),
 };
 
 export function assetsFor(definitions: LanguageDefinition[]) {
   const files = new Set<string>();
   for (const { guest, backend } of definitions) {
     if (backend === "go") files.add("go_dbg.wasm");
+    if (backend === "qjs") files.add("qjs_dbg.wasm");
     if (!guest) continue;
     files.add("unkernel.wasm").add(guest.image).add(guest.snapshot);
     if (guest.hostModules.length) files.add("wasi-manifest.json");

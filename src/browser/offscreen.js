@@ -2,10 +2,16 @@ import "./registry.js";
 import { SessionManager } from "./session.js";
 import { UnkernelAdapter } from "./adapters/unkernel-adapter.js";
 import { goWorkerAdapter } from "./adapters/go-worker-adapter.js";
+import { qjsWorkerAdapter } from "./adapters/qjs-worker-adapter.js";
 
 async function createAdapter(spec, emit) {
   if (spec.backend === "go") {
     return goWorkerAdapter(new Worker("go-worker.js", { type: "module" }), emit);
+  }
+  if (spec.backend === "qjs") {
+    return qjsWorkerAdapter(new Worker("js-worker.js", { type: "module" }), emit, {
+      isTypeScript: spec.id === "typescript",
+    });
   }
   return new UnkernelAdapter(emit, { language: spec.id });
 }

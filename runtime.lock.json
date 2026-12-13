@@ -17,6 +17,7 @@
     "lang-scala.erofs": "64750c38581ee84f29cb38445116481ecaf674a241dbf42a035a62ced9241f73",
     "lang-swift.erofs": "eeec53f3229196323abce30f62af3d8c02104eb09a8f592a41b275753e4513b9",
     "llvm.wasm.dr": "cd5890c5121c2b497ffcda19b73fc55e6931058f6c47dde1b98f06cec2ca7c67",
+    "qjs_dbg.wasm": "a194b52570bec97500c5334ec0a5291ecb87f34ab0d473aa76df2335f25fce09",
     "rustc.wasm.dr": "7d6e1da47fe8881223c49defe6165882f629eab7fb4d0e6383e59034460281dd",
     "snap-cpp.kwsnap.dr": "6bab4665bb1622ed588f6a6089efaaff6e5ea63811d90f0f8d8aa18ebffe6361",
     "snap-csharp.kwsnap.dr": "f51a501a6b16a96e0480357d59597b070baa2e69388b8e0c439b64ad5c724708",

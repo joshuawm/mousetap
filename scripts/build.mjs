@@ -21,6 +21,16 @@ rmSync(output, { recursive: true, force: true });
 mkdirSync(sdk, { recursive: true });
 const sourceRoot = path.join(root, "src");
 cpSync(path.join(sourceRoot, "browser"), output, { recursive: true });
+if (profile === "store") {
+  // Store profile uses QuickJS-ng WASM for JS/TS (zero debugger permission, zero unsafe-eval sandbox).
+  const manifestPath = path.join(output, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.permissions = (manifest.permissions || []).filter(p => p !== "debugger");
+  delete manifest.sandbox;
+  if (manifest.content_security_policy) delete manifest.content_security_policy.sandbox;
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+  rmSync(path.join(output, "cdp_sandbox.html"), { force: true });
+}
 for (const directory of ["adapters", "protocol"]) {
   cpSync(path.join(sourceRoot, directory), path.join(output, directory), { recursive: true });
 }

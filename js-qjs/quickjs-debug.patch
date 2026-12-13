@@ -1,0 +1,207 @@
+diff --git a/quickjs.c b/quickjs.c
+index e0cd280..860748e 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -382,6 +382,12 @@ struct JSRuntime {
+     JSInterruptHandler *interrupt_handler;
+     void *interrupt_opaque;
+ 
++    JSDebugHook *debug_hook;
++    void *debug_opaque;
++    struct JSStackFrame *debug_last_frame;
++    int debug_last_line;
++    bool debug_in_hook;
++
+     JSRandomBytesFunc *random_bytes; // NULL: ask the operating system
+     void *random_opaque;
+ 
+@@ -18220,6 +18226,9 @@ static bool needs_backtrace(JSValue exc)
+     return can_store_error_stack(exc) || can_add_backtrace(exc);
+ }
+ 
++static int js_debug_check_step(JSContext *ctx, JSStackFrame *sf,
++                               JSFunctionBytecode *b, const uint8_t *pc);
++
+ /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
+ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                                JSValueConst this_obj, JSValueConst new_target,
+@@ -18243,8 +18252,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+ #define DUMP_BYTECODE_OR_DONT(pc)
+ #endif
+ 
++#define QJS_DEBUG_STEP(pc) \
++    if (unlikely(rt->debug_hook && !rt->debug_in_hook && b->pc2line_buf)) { \
++        sf->cur_pc = pc; \
++        if (js_debug_check_step(ctx, sf, b, pc)) goto exception; \
++    }
++
+ #if !DIRECT_DISPATCH
+-#define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) switch (opcode = *pc++)
++#define SWITCH(pc)      QJS_DEBUG_STEP(pc) DUMP_BYTECODE_OR_DONT(pc) switch (opcode = *pc++)
+ #define CASE(op)        case op
+ #define DEFAULT         default
+ #define BREAK           break
+@@ -18255,7 +18270,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+ #include "quickjs-opcode.h"
+         [ OP_COUNT ... 255 ] = &&case_default
+     };
+-#define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
++#define SWITCH(pc)      QJS_DEBUG_STEP(pc) DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
+ #define CASE(op)        case_ ## op
+ #define DEFAULT         case_default
+ #define BREAK           SWITCH(pc)
+@@ -21247,6 +21262,9 @@ static JSValue js_create_from_ctor(JSContext *ctx, JSValueConst ctor,
+     return obj;
+ }
+ 
++static int js_debug_check_step(JSContext *ctx, JSStackFrame *sf,
++                               JSFunctionBytecode *b, const uint8_t *pc);
++
+ /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
+ static JSValue JS_CallConstructorInternal(JSContext *ctx,
+                                           JSValueConst func_obj,
+@@ -65387,6 +65405,126 @@ uintptr_t js_std_cmd(int cmd, ...) {
+     return rv;
+ }
+ 
++static int js_debug_check_step(JSContext *ctx, JSStackFrame *sf,
++                               JSFunctionBytecode *b, const uint8_t *pc)
++{
++    JSRuntime *rt = ctx->rt;
++    int col = 1;
++    int line = find_line_num(ctx, b, (uint32_t)(pc - b->byte_code_buf), &col);
++    if (line < 0)
++        return 0;
++    if (sf == rt->debug_last_frame && line == rt->debug_last_line)
++        return 0;
++    rt->debug_last_frame = sf;
++    rt->debug_last_line = line;
++
++    int depth = 0;
++    for (JSStackFrame *f = sf; f != NULL; f = f->prev_frame)
++        depth++;
++
++    const char *fname = b->filename ? JS_AtomToCString(ctx, b->filename) : "<anonymous>";
++    const char *func = b->func_name ? JS_AtomToCString(ctx, b->func_name) : "<anonymous>";
++    rt->debug_in_hook = true;
++    int ret = rt->debug_hook(ctx, fname ? fname : "<anonymous>",
++                             func ? func : "<anonymous>",
++                             line, col, depth, rt->debug_opaque);
++    rt->debug_in_hook = false;
++    if (b->filename && fname) JS_FreeCString(ctx, fname);
++    if (b->func_name && func) JS_FreeCString(ctx, func);
++    if (ret != 0) {
++        JS_ThrowInternalError(ctx, "debug interrupted");
++        return -1;
++    }
++    return 0;
++}
++
++void JS_SetDebugHook(JSRuntime *rt, JSDebugHook *cb, void *opaque)
++{
++    rt->debug_hook = cb;
++    rt->debug_opaque = opaque;
++    rt->debug_last_frame = NULL;
++    rt->debug_last_line = -1;
++}
++
++JSValue JS_DebugGetCallStack(JSContext *ctx)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue arr = JS_NewArray(ctx);
++    uint32_t idx = 0;
++    for (JSStackFrame *sf = rt->current_stack_frame; sf != NULL; sf = sf->prev_frame) {
++        if (!JS_IsObject(sf->cur_func))
++            continue;
++        JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
++        if (!js_class_has_bytecode(p->class_id))
++            continue;
++        JSFunctionBytecode *b = p->u.func.function_bytecode;
++        if (!b)
++            continue;
++        int col = 1, line = b->line_num;
++        if (sf->cur_pc && b->pc2line_buf)
++            line = find_line_num(ctx, b, (uint32_t)(sf->cur_pc - b->byte_code_buf), &col);
++        JSValue obj = JS_NewObject(ctx);
++        const char *fname = b->filename ? JS_AtomToCString(ctx, b->filename) : "<anonymous>";
++        const char *func = b->func_name ? JS_AtomToCString(ctx, b->func_name) : "<anonymous>";
++        JS_SetPropertyStr(ctx, obj, "file", JS_NewString(ctx, fname ? fname : "<anonymous>"));
++        JS_SetPropertyStr(ctx, obj, "func", JS_NewString(ctx, func ? func : "<anonymous>"));
++        JS_SetPropertyStr(ctx, obj, "line", JS_NewInt32(ctx, line));
++        JS_SetPropertyStr(ctx, obj, "col", JS_NewInt32(ctx, col));
++        if (b->filename && fname) JS_FreeCString(ctx, fname);
++        if (b->func_name && func) JS_FreeCString(ctx, func);
++        JS_SetPropertyUint32(ctx, arr, idx++, obj);
++    }
++    return arr;
++}
++
++JSValue JS_DebugGetFrameLocals(JSContext *ctx, int frame_idx)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue out = JS_NewObject(ctx);
++    JSStackFrame *sf = rt->current_stack_frame;
++    int cur = 0;
++    while (sf != NULL) {
++        if (JS_IsObject(sf->cur_func)) {
++            JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
++            if (js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode) {
++                if (cur == frame_idx) {
++                    JSFunctionBytecode *b = p->u.func.function_bytecode;
++                    if (b->vardefs) {
++                        for (int i = 0; i < b->arg_count; i++) {
++                            JSAtom name = b->vardefs[i].var_name;
++                            if (name != JS_ATOM_NULL && sf->arg_buf) {
++                                JSValue v = sf->arg_buf[i];
++                                if (!JS_IsUninitialized(v))
++                                    JS_SetProperty(ctx, out, name, JS_DupValue(ctx, v));
++                            }
++                        }
++                        for (int i = 0; i < b->var_count; i++) {
++                            JSAtom name = b->vardefs[b->arg_count + i].var_name;
++                            if (name != JS_ATOM_NULL && sf->var_buf) {
++                                JSValue v = sf->var_buf[i];
++                                if (!JS_IsUninitialized(v))
++                                    JS_SetProperty(ctx, out, name, JS_DupValue(ctx, v));
++                            }
++                        }
++                    }
++                    if (b->closure_var && p->u.func.var_refs) {
++                        for (int i = 0; i < b->closure_var_count; i++) {
++                            JSAtom name = b->closure_var[i].var_name;
++                            JSVarRef *vr = p->u.func.var_refs[i];
++                            if (name != JS_ATOM_NULL && vr && vr->pvalue && !JS_IsUninitialized(*vr->pvalue))
++                                JS_SetProperty(ctx, out, name, JS_DupValue(ctx, *vr->pvalue));
++                        }
++                    }
++                    break;
++                }
++                cur++;
++            }
++        }
++        sf = sf->prev_frame;
++    }
++    return out;
++}
++
+ #undef malloc
+ #undef free
+ #undef realloc
+diff --git a/quickjs.h b/quickjs.h
+index 9fb9016..f4ff5ae 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1207,6 +1207,13 @@ JS_EXTERN void JS_SetHostPromiseRejectionTracker(JSRuntime *rt, JSHostPromiseRej
+ /* return != 0 if the JS code needs to be interrupted */
+ typedef int JSInterruptHandler(JSContext *ctx, void *opaque);
+ JS_EXTERN void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
++
++/* Line-level debugger hook */
++typedef int JSDebugHook(JSContext *ctx, const char *filename, const char *func_name,
++                        int line, int col, int depth, void *opaque);
++JS_EXTERN void JS_SetDebugHook(JSRuntime *rt, JSDebugHook *cb, void *opaque);
++JS_EXTERN JSValue JS_DebugGetFrameLocals(JSContext *ctx, int frame_idx);
++JS_EXTERN JSValue JS_DebugGetCallStack(JSContext *ctx);
+ /* if can_block is true, Atomics.wait() can be used */
+ JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
+ /* set the [IsHTMLDDA] internal slot */
