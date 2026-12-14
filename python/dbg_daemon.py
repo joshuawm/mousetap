@@ -323,7 +323,7 @@ class LeetCodeDebugger(bdb.Bdb):
                     continue
                 msg = json.loads(raw)
                 cmd = msg.get("cmd")
-                if cmd in ("quit", "start"):
+                if cmd in ("quit", "stop", "start"):
                     self.abort_flag = True
                     self.abort_reason = cmd
                     if cmd == "start":
@@ -610,11 +610,13 @@ class LeetCodeDebugger(bdb.Bdb):
                             ),
                         }
                     )
-            elif cmd == "quit":
-                self.daemon_quitting = True
+            elif cmd in ("quit", "stop"):
+                self.abort_reason = cmd
+                self.daemon_quitting = cmd == "quit"
                 self.set_quit()
                 return
             elif cmd == "start":
+                self.abort_reason = cmd
                 self.pending_start = msg
                 self.set_quit()
                 return
@@ -794,6 +796,9 @@ class LeetCodeDebugger(bdb.Bdb):
             self._in_run = False
         self._refs: List[Any] = [None]
 
+        if self.abort_reason == "stop":
+            self.emit({"event": "cancelled"})
+            return
         if aborted and (self.abort_reason is not None or self.daemon_quitting):
             # Aborted by quit/start: no exited event (matches previous protocol).
             return
@@ -856,7 +861,10 @@ def main() -> None:
                 if cmd == "quit":
                     dbg.daemon_quitting = True
                     return
-                if cmd == "start":
+                if cmd == "stop":
+                    dbg.pending_start = None
+                    dbg.emit({"event": "cancelled"})
+                elif cmd == "start":
                     dbg.pending_start = msg
                 elif cmd == "eval":
                     dbg.emit({"event": "error", "message": "eval outside of a paused session"})

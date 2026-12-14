@@ -204,6 +204,7 @@ public static class __LcDbg
                         });
                     }
                     break;
+                case "stop":
                 case "quit":
                     throw new AbortRunException();
                 default:
@@ -863,7 +864,11 @@ public static class Program
             alc.Unload();
         }
 
-        if (aborted) return;
+        if (aborted)
+        {
+            LcJson.Emit(__LcDbg.ProtoOut, new JsonObject { ["event"] = "cancelled" });
+            return;
+        }
         var exitEv = new JsonObject
         {
             ["event"] = "exited",

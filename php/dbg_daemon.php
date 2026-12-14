@@ -324,7 +324,7 @@ class __LcDbg {
                 } else {
                     self::emit(['event' => 'evalResult', 'error' => "Variable not in scope: $expr"]);
                 }
-            } elseif ($cmd === 'quit') {
+            } elseif ($cmd === 'stop' || $cmd === 'quit') {
                 throw new __LcAbortRun();
             } else {
                 self::emit(['event' => 'error', 'message' => "Unknown command while paused: $cmd"]);
@@ -674,7 +674,10 @@ while (!__LcDbg::$daemonQuitting && ($line = fgets(__LcDbg::$protoIn)) !== false
 
     __LcDbg::$refs = [];
     unset($sol, $results, $value);
-    if ($aborted) continue;
+    if ($aborted) {
+        __LcDbg::emit(['event' => 'cancelled']);
+        continue;
+    }
     $ev = [
         'event' => 'exited',
         'returnValue' => $retVal,

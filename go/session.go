@@ -49,6 +49,8 @@ func runDebugLoop(rt *DebugRuntime) {
 		switch cmd.Cmd {
 		case "start":
 			runSession(rt, curatedSyms, cmd)
+		case "stop":
+			rt.emitFn(map[string]any{"event": "cancelled"})
 		case "quit":
 			return
 		case "eval":
@@ -245,6 +247,7 @@ func runSession(rt *DebugRuntime, syms interp.Exports, req protoCmd) {
 		}
 	}()
 
+	runAborted = runAborted || rt.abortFlag.Load()
 	if runAborted {
 		// Superseded (new start) or quit: a clean, uniform user-facing error.
 		// The extension drops stale events from superseded sessions by

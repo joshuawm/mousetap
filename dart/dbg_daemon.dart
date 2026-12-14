@@ -673,7 +673,7 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
         } catch (e) {
           emit({'event': 'evalResult', 'error': e.toString()});
         }
-      } else if (c == 'quit') {
+      } else if (c == 'stop' || c == 'quit') {
         aborted = true;
         iso.kill(priority: Isolate.immediate);
         break;
@@ -697,7 +697,10 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamQueue<String> cmdQueue)
   }
   try { srcFile.deleteSync(); } catch (_) {}
 
-  if (aborted) return;
+  if (aborted) {
+    emit({'event': 'cancelled'});
+    return;
+  }
 
   final err = errors.join('\n').trim();
   final exitEv = <String, dynamic>{

@@ -402,7 +402,7 @@ def handle_start(msg)
           rescue Exception => e
             emit({ "event" => "evalResult", "error" => "#{e.class}: #{e.message}" })
           end
-        when "quit"
+        when "stop", "quit"
           raise AbortRun
         else
           emit({ "event" => "error", "message" => "Unknown command while paused: #{cmsg['cmd']}" })
@@ -452,7 +452,10 @@ def handle_start(msg)
     $stdout = old_stdout
   end
 
-  return daemon_quitting if aborted
+  if aborted
+    emit({ "event" => "cancelled" })
+    return daemon_quitting
+  end
   ev = {
     "event" => "exited",
     "returnValue" => ret_val,

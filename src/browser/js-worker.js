@@ -6,6 +6,7 @@ import { buildQjsStartPayload } from "./adapters/qjs_harness.js";
 let ctrl = null;
 let data = null;
 let qjsPromise = null;
+let cancelled = false;
 
 async function ensureQjs() {
   if (!qjsPromise) {
@@ -20,6 +21,7 @@ async function ensureQjs() {
           Atomics.wait(ctrl, 0, 0);
           const state = Atomics.load(ctrl, 0);
           if (state === 2) {
+            cancelled = true;
             Atomics.store(ctrl, 0, 0);
             return null;
           }
@@ -50,12 +52,14 @@ self.onmessage = async (event) => {
     return;
   }
   if (msg && msg.type === "start") {
+    cancelled = false;
     try {
       const qjs = await ensureQjs();
       const payload = buildQjsStartPayload(msg.command, {
         isTypeScript: msg.isTypeScript,
       });
       qjs.runStart(payload);
+      if (cancelled) self.postMessage({ event: "cancelled" });
     } catch (err) {
       self.postMessage({ event: "exited", returnValue: null, stdout: "", error: (err && err.message) || String(err) });
     }

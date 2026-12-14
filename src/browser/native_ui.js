@@ -26,6 +26,7 @@
       ? "点击行号左侧设置断点，然后点击「开始调试」"
       : "Click the gutter to set breakpoints, then press Start debugging.",
     running: isZh ? "正在启动调试..." : "Starting debug session...",
+    reused: isZh ? "已复用运行环境，正在执行..." : "Running with the existing runtime…",
     stopped: isZh ? "已停止" : "Stopped.",
     disconnected: isZh ? "调试连接已断开，请重新启动调试" : "Debugger disconnected. Restart debugging.",
     watchEmpty: isZh ? "点击 + 添加 Watch 表达式" : "Click + to add watch expressions",
@@ -223,8 +224,6 @@
     runId: null,
     pauseId: 0,
     requestId: 0,
-    // false until the program first pauses or exits: status events before
-    // that are runtime boot/compile steps, shown as "Initializing".
     booted: false,
     starting: false,
     panelOpen: false,
@@ -316,7 +315,7 @@
     if (cmd === "start" && heartbeat === null) {
       heartbeat = setInterval(() => p.postMessage({ cmd: "heartbeat" }), 20000);
     }
-    if (cmd === "quit") stopHeartbeat();
+    if (cmd === "stop") stopHeartbeat();
     p.postMessage({ cmd, payload, runId: state.runId, pauseId: state.pauseId, requestId: ++state.requestId });
   }
 
@@ -608,10 +607,10 @@
     c.btnStepInto.addEventListener("click", () => sendStepCommand("stepInto"));
     c.btnStepOut.addEventListener("click", () => sendStepCommand("stepOut"));
     c.btnRestart.addEventListener("click", () => {
-      if (state.sessionState !== "idle") sendPortCmd("quit");
+      if (state.sessionState !== "idle") sendPortCmd("stop");
       startNativeDebug();
     });
-    c.btnStop.addEventListener("click", () => sendStepCommand("quit"));
+    c.btnStop.addEventListener("click", () => sendStepCommand("stop"));
   }
 
   function renderBreakpoints() {
@@ -823,11 +822,10 @@
   function handleAdapterEvent(ev) {
     if (!ev || typeof ev !== "object") return;
     switch (ev.event) {
+      case "reused":
       case "ready":
-        setStatus(
-          state.sessionState === "idle" ? "ready" : state.booted ? "running" : "starting",
-          `${state.runtimeLabel || state.language} ready`
-        );
+        state.booted = true;
+        setStatus("running", ev.event === "reused" ? L.reused : `${state.runtimeLabel || state.language} ready`);
         break;
       case "status":
         setStatus(state.booted ? "running" : "starting", ev.message || "Working...");
@@ -953,7 +951,7 @@
     }
     updateControls();
     state.booted = false;
-    setStatus("starting", L.running);
+    setStatus("running", L.running);
 
     try {
       const contentApi = window.__LC_DEBUG_CONTENT__;
@@ -987,8 +985,8 @@
   }
 
   function sendStepCommand(cmd) {
-    if (cmd === "quit") {
-      sendPortCmd("quit");
+    if (cmd === "stop") {
+      sendPortCmd("stop");
       clearSessionRuntimeUI("ready", L.stopped);
       return;
     }
@@ -2128,7 +2126,9 @@
       observer.disconnect();
       clearTimeout(mountTimer);
       mountTimer = null;
-      if (state.sessionState !== "idle") sendStepCommand("quit");
+      if (state.sessionState !== "idle") clearSessionRuntimeUI();
+      port?.disconnect();
+      port = null;
       resetMonacoBridge();
       state.metaData = null;
       closeDebugPanel();

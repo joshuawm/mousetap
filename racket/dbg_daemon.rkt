@@ -314,7 +314,7 @@
                      (define expr-str (string-trim (format "~a" (hash-ref msg "expr" ""))))
                      (emit (eval-expr expr-str locals-alist))
                      (pause-loop)]
-                    [("quit")
+                    [("stop" "quit")
                      (raise (exn:lc-abort "Aborted" (current-continuation-marks)))]
                     [else
                      (emit (hasheq 'event "error"
@@ -1146,7 +1146,7 @@
 
                     (cond
                       [quit-daemon? #t]
-                      [aborted? #f]
+                      [aborted? (emit (hasheq 'event "cancelled")) #f]
                       [else
                        (define ev (make-hasheq
                                    (list (cons 'event "exited")

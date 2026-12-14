@@ -556,6 +556,7 @@ public class LcScalaDaemon {
                         emit(res);
                         break;
                     }
+                    case "stop":
                     case "quit": throw new AbortRun();
                     default: {
                         Map<String, Object> err = new LinkedHashMap<>();
@@ -1153,7 +1154,11 @@ public class LcScalaDaemon {
                 System.setOut(oldOut);
             }
 
-            if (aborted) continue;
+            if (aborted) {
+                pages.clear();
+                emit(Map.of("event", "cancelled"));
+                continue;
+            }
             Map<String, Object> ex = new LinkedHashMap<>();
             ex.put("event", "exited");
             ex.put("returnValue", retVal);

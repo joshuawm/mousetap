@@ -2410,8 +2410,8 @@ class CppDebugDaemon:
     def _dispatch_active(self, msg: Dict[str, Any]) -> None:
         """Handle a stdin command while a session is active on the worker thread."""
         cmd = msg.get("cmd")
-        if cmd == "quit":
-            self.daemon_quitting = True
+        if cmd in ("stop", "quit"):
+            self.daemon_quitting = cmd == "quit"
             self._request_abort()
             return
         if cmd == "start":
@@ -2498,7 +2498,7 @@ class CppDebugDaemon:
             cmd = msg.get("cmd")
             if self._run_thread is not None and self._run_thread.is_alive():
                 self._dispatch_active(msg)
-                if cmd in ("quit", "start"):
+                if cmd in ("quit", "stop", "start"):
                     # Wait for the worker to release GDB before continuing.
                     self._run_thread.join(timeout=KILL_TIMEOUT + 20)
                     if self._run_thread.is_alive():
@@ -2508,11 +2508,18 @@ class CppDebugDaemon:
                             self.gdb.proc.kill()
                         except Exception:
                             pass
+                        if cmd == "stop":
+                            self.emit({"event": "error", "message": "GDB did not stop"})
+                            break
                     self._run_thread = None
+                    if cmd == "stop":
+                        self.emit({"event": "cancelled"})
                 continue
 
             if cmd == "start":
                 self._begin_session(msg)
+            elif cmd == "stop":
+                self.emit({"event": "cancelled"})
             elif cmd == "quit":
                 break
             else:

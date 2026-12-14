@@ -75,7 +75,7 @@ public class LcJavaDaemon {
             depth = 0;
             targetDepth = 0;
             userLineCount = lineCount;
-            abort = false;
+            abort = "stop".equals(daemon.abortReason);
             stepCount = 0;
             crashThrowable = null;
             crashLine = -1;
@@ -158,10 +158,10 @@ public class LcJavaDaemon {
                     Object o = pump.poll(1);
                     if (o instanceof Map) {
                         String c = String.valueOf(((Map<?, ?>) o).get("cmd"));
-                        if ("quit".equals(c) || "start".equals(c)) {
+                        if ("quit".equals(c) || "start".equals(c) || "stop".equals(c)) {
                             daemon.abortReason = c;
                             abort = true;
-                            daemon.pendingStart = "start".equals(c) ? (Map<String, Object>) o : daemon.pendingStart;
+                            daemon.pendingCommand = (Map<String, Object>) o;
                             throw new AbortError();
                         }
                         // Other commands mid-run are not expected; drop them.
@@ -230,7 +230,7 @@ public class LcJavaDaemon {
     private ByteArrayOutputStream stdoutCapture;
     private int stdoutSent = 0; // bytes already delivered in stopped/eval events
     private boolean daemonQuitting = false;
-    private Map<String, Object> pendingStart = null;
+    private Map<String, Object> pendingCommand = null;
     // Why the current run was aborted: null | "start" | "quit". When set, the
     // aborted run stays silent (no exited event) — the client asked for it.
     private volatile String abortReason = null;
@@ -293,7 +293,7 @@ public class LcJavaDaemon {
                         continue;
                     }
                     String cmd = asString(msg.get("cmd"));
-                    if ("quit".equals(cmd) || "start".equals(cmd)) {
+                    if ("quit".equals(cmd) || "start".equals(cmd) || "stop".equals(cmd)) {
                         // Interrupt a running session (if any); keep reading.
                         // Reason first: the run may observe the flag at any point.
                         abortReason = cmd;
@@ -376,10 +376,6 @@ public class LcJavaDaemon {
         // Check for an abort request that arrived while the run was executing:
         // quit/start set Dbg.abort before this pause could happen.
         if (Dbg.abort && abortReason != null) {
-            if ("start".equals(abortReason)) {
-                // Consume the queued start so main resumes with it.
-                drainToPendingStart();
-            }
             throw new AbortError();
         }
 
@@ -456,21 +452,12 @@ public class LcJavaDaemon {
             } else if ("quit".equals(cmd)) {
                 daemonQuitting = true;
                 throw new AbortError();
-            } else if ("start".equals(cmd)) {
-                pendingStart = msg;
+            } else if ("start".equals(cmd) || "stop".equals(cmd)) {
+                pendingCommand = msg;
                 throw new AbortError();
             } else {
                 emitError("Unknown command while paused: " + cmd);
             }
-        }
-    }
-
-    /** Move a queued start command (if any) into pendingStart. */
-    private void drainToPendingStart() {
-        if (pendingStart != null) return;
-        Map<String, Object> msg = cmdQueue.poll();
-        if (msg != null && "start".equals(asString(msg.get("cmd")))) {
-            pendingStart = msg;
         }
     }
 
@@ -681,7 +668,7 @@ public class LcJavaDaemon {
             System.err.flush();
         }
 
-                if (aborted && (abortReason != null || pendingStart != null)) {
+        if (aborted && (abortReason != null || pendingCommand != null)) {
             // Aborted by quit/start: no exited event (matches previous protocol).
             return;
         }
@@ -757,7 +744,7 @@ public class LcJavaDaemon {
             System.err.flush();
         }
 
-        if (aborted && (abortReason != null || pendingStart != null)) {
+        if (aborted && (abortReason != null || pendingCommand != null)) {
             return;
         }
         if (timedOut) {
@@ -1562,9 +1549,9 @@ public class LcJavaDaemon {
 
         while (!daemon.daemonQuitting) {
             Map<String, Object> msg;
-            if (daemon.pendingStart != null) {
-                msg = daemon.pendingStart;
-                daemon.pendingStart = null;
+            if (daemon.pendingCommand != null) {
+                msg = daemon.pendingCommand;
+                daemon.pendingCommand = null;
             } else {
                 try {
                     msg = daemon.cmdQueue.take();
@@ -1585,6 +1572,8 @@ public class LcJavaDaemon {
                 } catch (Throwable t) {
                     daemon.emitExited(null, "", t.getClass().getSimpleName() + ": " + t.getMessage());
                 }
+            } else if ("stop".equals(cmd)) {
+                daemon.emit(Map.of("event", "cancelled"));
             } else if ("quit".equals(cmd)) {
                 break;
             } else {

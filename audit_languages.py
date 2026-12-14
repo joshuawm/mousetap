@@ -10,6 +10,8 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwrig
 from test_native_e2e import MOCK_GRAPHQL_RESPONSE, MOCK_LEETCODE_HTML, ROOT_DIR
 
 
+DEBUG_BUTTON = "button#lc-debug-native-btn, #lc-debug-native-btn .lc-dbg-split-main"
+
 CASES = {
     "javascript": "function answer(x) {\n  let y = x + 1;\n  return y;\n}",
     "typescript": "function answer(x: number): number {\n  let y = x + 1;\n  return y;\n}",
@@ -55,7 +57,7 @@ def start_case(page, language, code, line, **fixture):
     panel = page.locator("#lc-debug-panel-host")
     toolbar = page.locator("#lc-debug-floating-bar")
     start = monotonic()
-    page.locator("#lc-debug-native-btn").click()
+    page.locator(DEBUG_BUTTON).click()
     return panel, toolbar, start
 
 
@@ -75,7 +77,39 @@ def probe_watch(panel, expression):
     return value.text_content().strip() == "41" and not row.locator(".val-err").count()
 
 
-def audit(page, language, report, deep=False, pause_seconds=0):
+def check_lifecycle(page, panel, toolbar, report, line, reusable):
+    panel.evaluate("""host => {
+      const root = host.shadowRoot;
+      window.runtimeTrace = [];
+      new MutationObserver(() => {
+        window.runtimeTrace.push([root.querySelector('#p-dot').className, root.querySelector('#p-status').textContent]);
+      }).observe(root.querySelector('#p-status'), {childList: true});
+    }""")
+    for action in ("restart", "stop", "finish"):
+        if action == "stop":
+            toolbar.locator("#f-stop").click()
+            panel.locator("#p-dot.ready").wait_for(state="attached", timeout=3000)
+            assert not toolbar.is_visible()
+        if action == "finish":
+            toolbar.locator("#f-continue").click()
+            check_result(panel, "42")
+            page.evaluate("window.debugCode = window.debugCode.replace('+ 1', '+ 2').replace('(+ x 1)', '(+ x 2)')")
+        page.evaluate("window.runtimeTrace = []")
+        button = toolbar.locator("#f-restart") if action == "restart" else page.locator(DEBUG_BUTTON)
+        started = monotonic()
+        button.evaluate("button => button.click()")
+        panel.locator("#p-dot:is(.paused,.done,.error)").wait_for(state="attached", timeout=120000)
+        report[action + "_ms"] = round((monotonic() - started) * 1000)
+        trace = page.evaluate("window.runtimeTrace")
+        assert trace and trace[-1][1].endswith(f"line {line}"), (action, trace)
+        reused = any("existing runtime" in text or "已复用运行环境" in text for _, text in trace)
+        assert reused == reusable, (action, trace)
+        if reusable:
+            assert all("starting" not in state for state, _ in trace), (action, trace)
+    report["lifecycle"] = True
+
+
+def audit(page, language, report, deep=False, pause_seconds=0, lifecycle=False, reusable=False):
     code = CASES[language]
     line = next(index for index, text in enumerate(code.splitlines(), 1) if "+" in text)
     panel, toolbar, start = start_case(page, language, code, line)
@@ -95,6 +129,8 @@ def audit(page, language, report, deep=False, pause_seconds=0):
                 raise AssertionError(status)
             report["breakpoint"] = True
             report["first_pause_ms"] = round((monotonic() - start) * 1000)
+            if lifecycle:
+                check_lifecycle(page, panel, toolbar, report, line, reusable)
             if pause_seconds:
                 page.wait_for_timeout(pause_seconds * 1000)
                 report["pause_seconds"] = pause_seconds
@@ -123,7 +159,7 @@ def audit(page, language, report, deep=False, pause_seconds=0):
     result = panel.locator("#p-result")
     result.wait_for(state="visible", timeout=30000)
     report["output"] = result.inner_text().strip()[:300]
-    report["correct"] = report["output"].split()[-1:] == ["42"]
+    report["correct"] = report["output"].split()[-1:] == ["43" if lifecycle else "42"]
 
 
 EXPECTED = {"integer[]": "[6,2,7]", "ListNode": "[5,3,7]", "TreeNode": "[5,2,8]"}
@@ -295,7 +331,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pause-seconds", type=int, default=0, help="Wait at the first breakpoint before stepping")
     parser.add_argument("languages", nargs="*")
-    parser.add_argument("--profile", choices=["store", "full"], default="full")
+    parser.add_argument("--profile", choices=["store", "full", "dev"], default="full")
+    parser.add_argument("--lifecycle", action="store_true", help="Check restart, stop/start, and edited code after exit")
     parser.add_argument("--expand", action="store_true", help="Verify a 96-element array on Expand-capable runtimes")
     parser.add_argument("--deep", action="store_true", help="Check locals, Watch and structures; also recursion for JS and Python")
     args = parser.parse_args()
@@ -305,8 +342,8 @@ def main():
     selected = args.languages or list(available)
     if args.expand and not args.languages:
         selected = [name for name in selected if available[name]["capabilities"]["expand"]]
-    if args.expand and args.deep:
-        parser.error("Run --expand separately from --deep")
+    if args.expand and (args.deep or args.lifecycle):
+        parser.error("Run --expand separately from --deep and --lifecycle")
     if set(selected) - (available.keys() & CASES.keys()):
         parser.error("Missing fixture or language not in build")
     failed = []
@@ -328,7 +365,8 @@ def main():
                         report = {"language": language, "expanded": False}
                         report["expanded"] = expansion_case(page, language, report)
                     else:
-                        audit(page, language, report, args.deep, args.pause_seconds)
+                        audit(page, language, report, args.deep, args.pause_seconds, args.lifecycle,
+                              available[language]["capabilities"]["reuseAfterExit"])
                     if args.deep:
                         for kind in structures:
                             page.close()
@@ -345,6 +383,8 @@ def main():
                     context.close()
             print(json.dumps(report, ensure_ascii=False), flush=True)
             required = ["expanded"] if args.expand else ["breakpoint", "step", "correct"]
+            if args.lifecycle:
+                required.append("lifecycle")
             if args.deep:
                 required.extend(["local", "watch"])
                 required.extend(structures)

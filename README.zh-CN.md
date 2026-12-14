@@ -56,6 +56,8 @@
 
 > **浏览器权限与环境说明**：**Store** 版**不申请** `debugger` 权限，也不使用 `unsafe-eval` 沙箱（JS/TS 运行在 QuickJS-ng WASM Web Worker 中）。在 **Full / Dev** 版中，`debugger` 权限仅用于控制 JS/TS 的独立可销毁 V8 沙箱目标；其余语言运行在 Offscreen 文档中，其中 `unkernel` Linux 客户机需要支持 JSPI 的 Chromium 浏览器。
 
+支持热复用的语言在运行结束或确认停止后，会在同一标签页、同一道题中保留运行环境，空闲最长 5 分钟。「重新调试」也会复用这个环境。修改代码后可能仍需编译。如果后端在 2 秒内无法确认停止，下一轮会重新创建运行环境。
+
 ### Store 版冷启动与内存实测（全新 Chromium Profile）
 
 基于 `dist/store`（v0.2.2）在 `226. 翻转二叉树` 上从点击「调试」到首次命中断点的实测数据：
@@ -152,8 +154,10 @@ docs/          # 架构说明、运行时升级文档与商店上架素材
 - **多语言深度审计**（验证断点、单步、局部变量、Watch、数组/链表/树修改、返回值、JS/Python 递归以及 Racket 同行嵌套断点）：
   ```bash
   xvfb-run -a python3 audit_languages.py --deep
+  xvfb-run -a python3 audit_languages.py --lifecycle
+  xvfb-run -a python3 audit_languages.py --lifecycle --profile store
   ```
-  使用 `--expand` 可单独测试支持分页展开的运行时对 96 元素数组的完整索引与值读取。两种模式均支持 `--profile store` 或指定语言名称。
+  `--lifecycle` 验证重新调试、停止后再启动，以及执行结束后修改代码再运行。使用 `--expand` 可单独测试支持分页展开的运行时对 96 元素数组的完整索引与值读取。以上模式均支持 `--profile store` 或指定语言名称。
 
 - **Host WASI 编译器校验**：
   ```bash

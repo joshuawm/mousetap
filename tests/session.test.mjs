@@ -33,15 +33,125 @@ test("stop during preparation never sends start", async () => {
   assert.equal(events[0].event.event, "cancelled");
 });
 
-test("restart tears down the active VM and rejects stale commands and replies", async () => {
+test("restart waits for stop acknowledgement and rejects stale commands and replies", async () => {
+  const { manager, instances, events } = fixture();
+  await manager.handle(start, python);
+  const [adapter] = instances;
+  const previous = adapter.onEvent;
+  previous({ event: "stopped" });
+  await manager.handle({ ...start, pauseId: 1, cmd: "eval" });
+  await manager.handle({ ...start, runId: "second" }, python);
+  previous({ event: "evalResult" });
+  previous({ event: "exited" });
+  previous({ event: "stopped" });
+  await manager.handle({ ...start, cmd: "quit" });
+  assert.deepEqual(adapter.commands.map(command => command.cmd), ["start", "eval", "stop"]);
+  previous({ event: "cancelled" });
+  previous({ event: "exited" });
+  adapter.onEvent({ event: "stopped" });
+  assert.deepEqual(adapter.commands.map(command => command.cmd), ["start", "eval", "stop", "start"]);
+  assert.deepEqual(events.map(message => [message.runId, message.event.event, message.pauseId]), [
+    ["first", "stopped", 1], ["second", "reused", 0], ["second", "stopped", 1],
+  ]);
+  assert.equal(instances.length, 1);
+  assert.equal(adapter.disposed, false);
+  await manager.close();
+  assert.equal(adapter.disposed, true);
+});
+
+test("stop and quit preserve a confirmed runtime for five minutes, including across a restart", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { manager, instances, events } = fixture();
+  await manager.handle(start, python);
+  const [adapter] = instances;
+  await manager.handle({ ...start, cmd: "stop" });
+  assert.equal(adapter.commands.at(-1).cmd, "stop");
+  assert.equal(events.length, 0);
+  adapter.onEvent({ event: "cancelled" });
+  assert.equal(events.at(-1).event.event, "cancelled");
+  await manager.handle({ ...start, cmd: "quit" });
+  context.mock.timers.tick(299_999);
+  assert.equal(adapter.disposed, false);
+  await manager.handle({ ...start, runId: "next" }, python);
+  context.mock.timers.tick(1);
+  assert.equal(adapter.disposed, false);
+  adapter.onEvent({ event: "exited" });
+  context.mock.timers.tick(300_000);
+  assert.equal(adapter.disposed, true);
+  assert.equal(instances.length, 1);
+});
+
+test("a non-interruptible guest stops on the next pause or finishes without a queued stop", async () => {
+  const { manager, instances } = fixture();
+  const ruby = profiles.full.find(spec => spec.id === "ruby");
+  await manager.handle(start, ruby);
+  const [adapter] = instances;
+  await manager.handle({ ...start, cmd: "stop" });
+  assert.equal(adapter.commands.length, 1);
+  adapter.onEvent({ event: "stopped" });
+  assert.equal(adapter.commands.at(-1).cmd, "stop");
+  adapter.onEvent({ event: "cancelled" });
+  await manager.handle({ ...start, runId: "second" }, ruby);
+  await manager.handle({ ...start, runId: "third" }, ruby);
+  adapter.onEvent({ event: "exited" });
+  assert.deepEqual(adapter.commands.map(command => command.cmd), ["start", "stop", "start", "start"]);
+  assert.equal(instances.length, 1);
+  await manager.close();
+});
+
+test("stop timeout or adapter failure starts only the latest queued run on a fresh VM", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const reason of ["timeout", "error", "write"]) {
+    const { manager, instances, events } = fixture();
+    await manager.handle(start, python);
+    const [adapter] = instances;
+    await manager.handle({ ...start, runId: "second" }, python);
+    await manager.handle({ ...start, runId: "third" }, python);
+    if (reason === "timeout") context.mock.timers.tick(2_000);
+    else if (reason === "error") adapter.onEvent({ event: "error" });
+    else {
+      adapter.onEvent({ event: "cancelled" });
+      adapter.send = async () => { throw new Error("broken transport"); };
+      await manager.handle({ ...start, runId: "fourth" }, python);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(adapter.disposed, true);
+    assert.equal(instances.length, 2);
+    adapter.onEvent({ event: "cancelled" });
+    instances[1].onEvent({ event: "stopped" });
+    assert.equal(events.at(-1).runId, reason === "write" ? "fourth" : "third");
+    assert.equal(instances[1].commands.length, 1);
+    await manager.close();
+  }
+});
+
+test("cancelling a queued restart or disconnecting never resurrects a run", async () => {
   const { manager, instances, events } = fixture();
   await manager.handle(start, python);
   await manager.handle({ ...start, runId: "second" }, python);
-  instances[0].onEvent({ event: "stopped" });
-  await manager.handle({ ...start, cmd: "quit" });
+  await manager.handle({ ...start, runId: "second", cmd: "stop" });
+  instances[0].onEvent({ event: "cancelled" });
+  assert.equal(events.at(-1).runId, "second");
+  assert.equal(instances[0].commands.length, 2);
+  await manager.handle(start, python);
+  await manager.handle({ ...start, runId: "third" }, python);
+  await manager.close();
+  instances[0].onEvent({ event: "cancelled" });
+  assert.equal(instances.length, 1);
   assert.equal(instances[0].disposed, true);
-  assert.equal(instances[1].disposed, false);
-  assert.equal(events.length, 0);
+  assert.equal(instances[0].commands.length, 4);
+});
+
+test("language changes and disposable CDP targets release the old adapter", async () => {
+  const { manager, instances } = fixture();
+  const javascript = profiles.full.find(spec => spec.id === "javascript");
+  await manager.handle(start, python);
+  await manager.handle({ ...start, cmd: "stop" });
+  await manager.handle({ ...start, runId: "next" }, javascript);
+  assert.equal(instances[0].disposed, true);
+  await manager.handle({ ...start, runId: "next", cmd: "stop" });
+  assert.equal(instances[1].disposed, true);
   await manager.close();
 });
 

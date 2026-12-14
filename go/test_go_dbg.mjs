@@ -80,6 +80,7 @@ function startDaemon() {
   };
   const quit = () =>
     new Promise((resolve) => {
+      if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
       send({ cmd: "quit" });
       const t = setTimeout(() => proc.kill("SIGKILL"), 3000);
       proc.on("exit", () => {
@@ -457,6 +458,28 @@ test("long non-infinite loop finishes under time limit and aborts on quit", asyn
   } finally {
     await d.quit().catch(() => {});
     if (d.proc.exitCode === null && d.proc.signalCode === null) d.proc.kill("SIGKILL");
+  }
+});
+
+test("stop acknowledges cleanup before the next run on the same daemon", async () => {
+  const daemon = startDaemon();
+  try {
+    await waitReady(daemon);
+    const request = {
+      cmd: "start", metaData: { name: "answer", params: [], return: { type: "integer" } },
+      code: "func answer() int {\n return 42\n}", testCase: "", breakpoints: [2],
+    };
+    daemon.send(request);
+    assert.equal((await daemon.events.next()).event, "stopped");
+    daemon.send({ cmd: "stop" });
+    const exit = await daemon.events.next();
+    assert.equal(exit.event, "exited");
+    assert.equal(exit.error, "Stopped by user");
+    assert.equal((await daemon.events.next()).event, "cancelled");
+    daemon.send({ ...request, breakpoints: [] });
+    assert.equal((await daemon.events.next()).returnValue, 42);
+  } finally {
+    await daemon.quit();
   }
 });
 

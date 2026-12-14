@@ -100,7 +100,7 @@ async function route(client, message) {
   const request = { ...message, sessionId: client.id };
   if (client.backend === "cdp") {
     void cdp.handle(request, globalThis.LC_LANGUAGES[payload.language]);
-  } else if (cmd === "quit" && !offscreenPort) {
+  } else if ((cmd === "stop" || cmd === "quit") && !offscreenPort) {
     client.runId = null;
     client.port.postMessage({ ...request, type: "EVENT", event: { event: "cancelled" } });
   } else {

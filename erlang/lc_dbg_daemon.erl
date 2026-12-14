@@ -279,6 +279,7 @@ drive_worker(ProtoGL, WorkerPid, MonRef, CapturePid) ->
             ok;
         {worker_abort, WorkerPid} ->
             wait_down(MonRef, WorkerPid),
+            emit(ProtoGL, #{<<"event">> => <<"cancelled">>}),
             ok;
         {worker_quit, WorkerPid} ->
             wait_down(MonRef, WorkerPid),
@@ -420,7 +421,7 @@ pause_loop(St0, Bindings) ->
                     EvRes = eval_expr(ExprBin, Bindings),
                     DaemonPid ! {emit, self(), EvRes},
                     pause_loop(St1, Bindings);
-                <<"quit">> ->
+                Command when Command =:= <<"stop">>; Command =:= <<"quit">> ->
                     throw(lc_abort_run);
                 <<"daemon_quit">> ->
                     throw(lc_daemon_quit);

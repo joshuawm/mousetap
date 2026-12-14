@@ -56,6 +56,8 @@ Mousetap builds in two release profiles — **Store** (7 core languages) and **F
 
 > **Browser notes:** The **Store** profile does **not** request the `debugger` permission or an `unsafe-eval` sandbox (JS/TS run in a QuickJS-ng WASM Web Worker). In the **Full** and **Dev** profiles, the `debugger` permission attaches only to a disposable V8 sandbox target for JS/TS. Other runtimes run in an Offscreen document; `unkernel` Linux guests require a JSPI-capable Chromium browser.
 
+Warm reuse keeps the runtime for up to five idle minutes in the same tab and problem after completion or a confirmed stop. Restart also reuses it. Editing code may still require compilation. If the backend cannot confirm a stop within two seconds, the next run starts fresh.
+
 ### Store Profile Cold-Start & Memory (Fresh Chromium Profile)
 
 Measured on `dist/store` (v0.2.2) from clicking **Debug** to first breakpoint pause on `226. Invert Binary Tree`:
@@ -152,8 +154,10 @@ Unzip the archive, open `chrome://extensions` (or `edge://extensions`), enable *
 - **Multi-language deep audit** (breakpoints, stepping, locals, Watch, array/list/tree mutations, return values, JS/Python recursion, nested same-line Racket breakpoints):
   ```bash
   xvfb-run -a python3 audit_languages.py --deep
+  xvfb-run -a python3 audit_languages.py --lifecycle
+  xvfb-run -a python3 audit_languages.py --lifecycle --profile store
   ```
-  Use `--expand` separately to verify paginated expansion across 96 array elements on runtimes advertising `expand`. Both modes accept `--profile store` or explicit language names.
+  `--lifecycle` checks restart, stop/start and edited code after completion. Use `--expand` separately to verify paginated expansion across 96 array elements on runtimes advertising `expand`. These modes accept `--profile store` or explicit language names.
 
 - **Host WASI compiler verifiers**:
   ```bash

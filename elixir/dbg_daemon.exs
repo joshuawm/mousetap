@@ -273,7 +273,7 @@ defmodule LcDbg do
             send(st.daemon_pid, {:emit, self(), ev_res})
             pause_loop(st, bindings)
 
-          "quit" ->
+          command when command in ["stop", "quit"] ->
             throw(:lc_abort_run)
 
           "daemon_quit" ->
@@ -934,6 +934,7 @@ defmodule LcElixirDaemon do
 
       {:worker_abort, ^worker_pid} ->
         wait_down(mon_ref, worker_pid)
+        emit(proto_io, %{"event" => "cancelled"})
         :ok
 
       {:worker_quit, ^worker_pid} ->

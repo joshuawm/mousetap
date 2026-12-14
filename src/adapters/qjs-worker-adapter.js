@@ -49,7 +49,10 @@ export function qjsWorkerAdapter(worker, emit, { isTypeScript = false } = {}) {
         worker.postMessage({ type: "start", command, isTypeScript });
         return;
       }
-      if (running) {
+      if (command.cmd === "stop") {
+        Atomics.store(ctrl, 0, 2);
+        Atomics.notify(ctrl, 0, 1);
+      } else if (running) {
         sendSyncCommand(command);
       }
     },
@@ -64,7 +67,7 @@ export function qjsWorkerAdapter(worker, emit, { isTypeScript = false } = {}) {
   worker.onmessage = (message) => {
     const ev = message.data;
     if (!ev || ev.event === "ready") return;
-    if (ev.event === "exited" || ev.event === "error") running = false;
+    if (ev.event === "exited" || ev.event === "cancelled" || ev.event === "error") running = false;
     adapter.onEvent(ev);
   };
   worker.onerror = (error) => {

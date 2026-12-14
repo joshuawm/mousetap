@@ -4,10 +4,30 @@
 the run. `native_ui.js` owns the page UI. The action opens that same UI.
 `background.js` assigns a session per content port. CDP runs there; other
 commands cross an offscreen port. Both hosts use `src/core/session.ts`. A port
-disconnect invalidates sessions. Offscreen permits two simultaneous runtimes,
-evicts idle guests first and releases completed reusable guests after 60 seconds.
-Active Stop disposes the runtime, terminating the Go worker or killing the VM.
-Only completed runs allow warm reuse.
+disconnect invalidates sessions. Changing the problem disconnects the content
+port. Offscreen permits two simultaneous runtimes, evicts idle guests first
+and releases reusable runtimes after five idle minutes.
+
+## Run and runtime lifetimes
+
+Stop (`stop`, or `quit` from older clients) ends the current run. Restart queues
+the latest start for the same runtime group while the previous run stops.
+After a normal `exited` or a confirmed stop, the next start reuses the adapter
+and emits `reused`. This preserves the VM, daemon and any compiler caches.
+The new run has its own pause counter and inspection requests.
+
+All reusable backends accept `stop` at a breakpoint. Python, Java, Go and
+the GDB guests also accept it during execution (`stopWhileRunning`). Other
+backends can finish or reach a breakpoint while a stop is pending. Once
+`stop` has been sent, the manager discards old events, including `exited`,
+until the backend sends `cancelled` after cleanup. A guest's own `quit`
+command can shut down its daemon and is never used for this handshake.
+
+An error or two seconds without confirmation discards the runtime. A queued
+restart then creates a fresh adapter. Stop during initialization, switching
+runtime groups, and closing the session also release the adapter. CDP targets
+are disposable. Test both profiles with `python3 audit_languages.py --lifecycle`
+and `python3 audit_languages.py --lifecycle --profile store`.
 
 ## Protocol v1
 
@@ -34,8 +54,7 @@ process per run. Racket uses `name%` classes and kebab-case public methods.
 The compiled C, Swift, Rust and Dart drivers generate code per call sequence;
 very long inputs can increase compile time and memory use.
 
-All guests and the Go worker support reuse after exit. CDP targets are still
-disposed after each run. Collection previews use pause-scoped references;
+Collection previews use pause-scoped references.
 `expand` reads a page from the stopped runtime, not from the preview.
 `src/protocol/dval.js` defines the tagged local and inspection value contract.
 

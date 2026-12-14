@@ -485,7 +485,7 @@ func rtPause(line int, fnName string, locals map[string]any) {
 			rt.mu.Unlock()
 			rt.abortFlag.Store(true)
 			panic(abortSignal{})
-		case "start":
+		case "start", "stop":
 			c := cmd
 			rt.mu.Lock()
 			rt.pending = &c

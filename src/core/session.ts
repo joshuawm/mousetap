@@ -12,16 +12,25 @@ type Adapter = {
   dispose(): Promise<void>;
   onEvent: Emit;
 };
+type Stop = {
+  sent: boolean;
+  request?: Message;
+  next?: { message: Message; spec: LanguageDefinition };
+};
 type Run = {
   spec: LanguageDefinition;
   start: Message;
   pauseId: number;
   state: "preparing" | "running" | "paused" | "idle";
   adapter?: Adapter;
+  stopping?: Stop;
   timer?: ReturnType<typeof setTimeout>;
   evaluations: Message[];
   expansions: Map<number, Message>;
 };
+
+const IDLE_TIMEOUT = 5 * 60_000;
+const STOP_TIMEOUT = 2_000;
 
 export class SessionManager {
   private runs = new Map<string, Run>();
@@ -40,9 +49,62 @@ export class SessionManager {
     this.post({ type: "EVENT", sessionId, runId, requestId, pauseId, event });
   }
 
+  private idle(run: Run) {
+    const { sessionId } = run.start;
+    run.state = "idle";
+    run.evaluations.length = 0;
+    run.expansions.clear();
+    run.timer = setTimeout(() => void this.release(sessionId), IDLE_TIMEOUT);
+  }
+
+  private finishStop(run: Run, reusable: boolean) {
+    const { sessionId } = run.start;
+    if (this.runs.get(sessionId) !== run || !run.stopping) return;
+    const { next, request } = run.stopping;
+    run.stopping = undefined;
+    clearTimeout(run.timer);
+    if (reusable) this.idle(run);
+    else void this.release(sessionId);
+    if (request) this.reply(request, { event: "cancelled" });
+    if (next) void this.handle(next.message, next.spec);
+  }
+
+  private sendStop(run: Run) {
+    if (!run.stopping || run.stopping.sent) return;
+    run.stopping.sent = true;
+    void run.adapter!.send({ cmd: "stop" }).catch(() => this.finishStop(run, false));
+  }
+
+  private stop(run: Run, request?: Message, next?: Stop["next"]) {
+    if (run.stopping) {
+      run.stopping.next = next;
+      if (request) run.stopping.request = request;
+      return;
+    }
+    run.stopping = { sent: false, request, next };
+    if (run.state === "preparing" || !run.spec.capabilities.reuseAfterExit) {
+      this.finishStop(run, false);
+      return;
+    }
+    run.timer = setTimeout(() => this.finishStop(run, false), STOP_TIMEOUT);
+    if (run.state === "paused" || run.spec.capabilities.stopWhileRunning) this.sendStop(run);
+  }
+
   private receive(run: Run, event: DebugEvent) {
     const { sessionId } = run.start;
-    if (this.runs.get(sessionId) !== run || run.state === "idle") return;
+    if (this.runs.get(sessionId) !== run) return;
+    if (run.stopping) {
+      if (event.event === "error") this.finishStop(run, false);
+      else if (event.event === "stopped") this.sendStop(run);
+      else if (event.event === "cancelled" || (event.event === "exited" && !run.stopping.sent)) {
+        this.finishStop(run, true);
+      }
+      return;
+    }
+    if (run.state === "idle") {
+      if (event.event === "error") void this.release(sessionId);
+      return;
+    }
     if (event.event === "evalResult" || event.event === "expandResult") {
       const request = event.event === "evalResult" ? run.evaluations.shift() : run.expansions.get(event.reqId!);
       if (event.reqId != null) run.expansions.delete(event.reqId);
@@ -55,8 +117,7 @@ export class SessionManager {
     }
     this.reply(run.start, event, run.pauseId);
     if (event.event === "exited" && run.spec.capabilities.reuseAfterExit) {
-      run.state = "idle";
-      run.timer = setTimeout(() => void this.release(sessionId), 60_000);
+      this.idle(run);
     } else if (event.event === "exited" || event.event === "error") {
       void this.release(sessionId);
     }
@@ -77,10 +138,11 @@ export class SessionManager {
   async handle(message: Message, spec?: LanguageDefinition) {
     const { sessionId, cmd, payload, runId } = message;
     let run = this.runs.get(sessionId);
-    if (cmd !== "start" && (!run || run.start.runId !== runId)) return;
-    if (cmd === "quit") {
-      await this.release(sessionId);
-      this.reply(message, { event: "cancelled" });
+    const currentId = run?.stopping?.next?.message.runId ?? run?.start.runId;
+    if (cmd !== "start" && (!run || currentId !== runId)) return;
+    if (run && (cmd === "quit" || cmd === "stop")) {
+      if (run.state === "idle") this.reply(message, { event: "cancelled" });
+      else this.stop(run, message);
       return;
     }
     try {
@@ -90,6 +152,11 @@ export class SessionManager {
           const idle = [...this.runs.values()].find(item => item.state === "idle");
           if (!idle) throw new Error("Runtime limit reached. Stop another debug session first.");
           void this.release(idle.start.sessionId);
+        }
+        if (run && run.spec.group === spec.group && run.state !== "idle" && run.state !== "preparing"
+            && run.spec.capabilities.reuseAfterExit) {
+          this.stop(run, undefined, { message, spec });
+          return;
         }
         const warm = run?.state === "idle" && run.spec.group === spec.group ? run.adapter : undefined;
         clearTimeout(run?.timer);
@@ -104,13 +171,14 @@ export class SessionManager {
         if (this.runs.get(sessionId) !== active) return await adapter.dispose();
         active.adapter = adapter;
         adapter.onEvent = emit;
-        if (!warm) await adapter.init();
+        if (warm) this.reply(message, { event: "reused" });
+        else await adapter.init();
         if (this.runs.get(sessionId) !== active) return await adapter.dispose();
         active.state = "running";
         await adapter.send({ ...payload, cmd });
         return;
       }
-      if (!run?.adapter || run.state === "idle" || run.state === "preparing") return;
+      if (!run?.adapter || run.stopping || run.state === "idle" || run.state === "preparing") return;
       if (cmd !== "setBreakpoints") {
         if (run.state !== "paused" || message.pauseId !== run.pauseId) return;
         if (cmd === "eval") run.evaluations.push(message);
@@ -120,6 +188,7 @@ export class SessionManager {
       await run.adapter.send({ ...payload, cmd });
     } catch (error) {
       if (this.runs.get(sessionId) !== run) return;
+      if (run?.stopping) return this.finishStop(run, false);
       this.reply(message, { event: "error", message: String(error) });
       if (run) await this.release(sessionId);
     }

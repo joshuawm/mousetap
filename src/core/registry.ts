@@ -12,7 +12,7 @@ export type LanguageDefinition = {
   backend: "cdp" | "qjs" | "go" | "unkernel";
   group: string;
   guest?: Guest;
-  capabilities: { callPlan: boolean; expand: boolean; reuseAfterExit: boolean };
+  capabilities: { callPlan: boolean; expand: boolean; reuseAfterExit: boolean; stopWhileRunning: boolean };
 };
 
 function guest(id: string, command: string, options: Partial<Guest> & {
@@ -28,19 +28,19 @@ function guest(id: string, command: string, options: Partial<Guest> & {
       memoryMiB: options.memoryMiB ?? 256,
       hostModules: options.hostModules ?? [],
     },
-    capabilities: { ...reusable },
+    capabilities: { ...reusable, stopWhileRunning: command.startsWith(gdb) || id === "python" || id === "java" },
   };
 }
 
 const gdb = "python3 -u /opt/lc-debug/gdb_daemon.py";
 const jvm = "-XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -cp";
 const compiled = { hostModules: ["llvm"] };
-const native = { callPlan: true, expand: true, reuseAfterExit: false };
+const native = { callPlan: true, expand: true, reuseAfterExit: false, stopWhileRunning: false };
 const reusable = { ...native, reuseAfterExit: true };
 export const languages: LanguageDefinition[] = [
   { id: "javascript", aliases: ["js"], backend: "cdp", group: "javascript", capabilities: native },
   { id: "typescript", aliases: ["ts"], backend: "cdp", group: "typescript", capabilities: native },
-  { id: "go", aliases: ["golang"], backend: "go", group: "go", capabilities: reusable },
+  { id: "go", aliases: ["golang"], backend: "go", group: "go", capabilities: { ...reusable, stopWhileRunning: true } },
   guest("python", "python3 -u /opt/lc-debug/dbg_daemon.py", {
     aliases: ["python3", "python 3"], image: "base-thin.erofs",
   }),

@@ -41,7 +41,7 @@ func main() {
 				continue
 			}
 			switch cmd.Cmd {
-			case "quit", "start":
+			case "quit", "stop", "start":
 				// Set the abort flag directly so a running session stops
 				// promptly even though the debug loop is busy executing.
 				rt.abortFlag.Store(true)
