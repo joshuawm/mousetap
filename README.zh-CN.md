@@ -5,7 +5,7 @@
 <h1 align="center">猫步（Mousetap）</h1>
 
 <p align="center">
-  <strong>力扣网页内本地单步调试器</strong><br />
+  <strong>力扣本地调试与可视化工具</strong><br />
   直接在 <code>leetcode.com</code> 与 <code>leetcode.cn</code> 页面中设置断点并单步调试，无需任何远程编译服务器。
 </p>
 

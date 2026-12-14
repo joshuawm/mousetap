@@ -5,7 +5,7 @@
 <h1 align="center">Mousetap</h1>
 
 <p align="center">
-  <strong>In-page local step-by-step debugger for LeetCode</strong><br />
+  <strong>Local Debugger & Visualizer for LeetCode</strong><br />
   Debug directly inside <code>leetcode.com</code> and <code>leetcode.cn</code> — no remote compiler service required.
 </p>
 

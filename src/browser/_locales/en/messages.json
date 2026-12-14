@@ -1,5 +1,8 @@
 {
   "extName": {
+    "message": "Mousetap - Local Debugger & Visualizer for LeetCode"
+  },
+  "extShortName": {
     "message": "Mousetap"
   },
   "extDescription": {

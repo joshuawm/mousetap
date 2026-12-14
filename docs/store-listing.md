@@ -7,7 +7,7 @@ Ready-to-paste copy, permission justifications, privacy answers, and reviewer no
 ## 1. Store Listing Copy
 
 ### English (`en`)
-- **Name**: `Mousetap — Local LeetCode Debugger (Beta)`
+- **Name**: `Mousetap - Local Debugger & Visualizer for LeetCode` (pulled from `manifest.json` / `_locales/en/messages.json`)
 - **Short Summary (≤ 132 chars)**:
   `Step-by-step local debugger inside LeetCode. Set breakpoints, step, inspect variables & watch expressions — 100% in your browser.`
 - **Category**: `Developer Tools`
@@ -22,10 +22,9 @@ Ready-to-paste copy, permission justifications, privacy answers, and reviewer no
   4. Step through your solution with Continue (F8), Step Over (F10), Step Into (F11), and Step Out (Shift+F11).
 
   KEY FEATURES
-  - 7 Core Languages Included: JavaScript, TypeScript, Python, Java, Go, C, and C++.
-  - Need more languages? The 18-language Full edition (adding Rust, Swift, C#, Kotlin, Scala, PHP, Ruby, Dart, Erlang, Elixir, and Racket) is available on GitHub Releases.
+  - Multi-Language Support: Debug solutions across 7 major programming languages directly inside your browser (see the project page on GitHub for the full language list and extended builds).
   - Native In-Page Experience: Seamlessly integrates with LeetCode's Monaco editor, light/dark themes, and bottom tab panel.
-  - Inspect Everything: View local variables, changed-value highlights, call frames, watch expressions, stdout, return values, and crash snapshots.
+  - Inspect Everything: View local variables, TreeNode/ListNode diagrams, call frames, watch expressions, stdout, return values, and crash snapshots.
   - 100% Local & Private: Your code runs entirely inside local WebAssembly runtimes bundled in the extension. Zero telemetry, zero external servers, and no `debugger` permission required.
 
   OPEN SOURCE
@@ -36,7 +35,7 @@ Ready-to-paste copy, permission justifications, privacy answers, and reviewer no
   ```
 
 ### Simplified Chinese (`zh_CN`)
-- **Name**: `猫步 Mousetap — 力扣本地单步调试器 (Beta)`
+- **Name**: `猫步 Mousetap - 力扣本地调试与可视化` (pulled from `manifest.json` / `_locales/zh_CN/messages.json`)
 - **Short Summary**:
   `在力扣网页内直接打断点单步调试：查看变量、监视表达式与崩溃快照，支持 7 门主流语言，100% 浏览器本地运行。`
 - **Detailed Description**:
@@ -50,9 +49,8 @@ Ready-to-paste copy, permission justifications, privacy answers, and reviewer no
   4. 使用快捷键 F8（继续）、F10（单步跳过）、F11（单步进入）、Shift+F11（单步跳出）逐行排查代码。
 
   核心特性
-  - 内置 7 门主流语言：JavaScript、TypeScript、Python、Java、Go、C、C++。
-  - 需要更多语言？包含全部 18 门语言（额外支持 Rust、Swift、C#、Kotlin、Scala、PHP、Ruby、Dart、Erlang、Elixir、Racket）的完整 Full 版可在 GitHub Releases 下载。
-  - 原生页面融合：贴合力扣明暗主题与底部面板布局，支持断点列表、变量检查、Watch 监视表达式、输出控制台与崩溃现场快照。
+  - 多语言本地支持：内置 7 门主流编程语言的本地调试运行时（完整语言清单与扩展版本见 GitHub 项目主页）。
+  - 原生页面融合：贴合力扣明暗主题与底部面板布局，支持断点列表、变量检查、树/链表图形可视化、Watch 监视表达式、输出控制台与崩溃现场快照。
   - 100% 本地与隐私优先：所有代码均在扩展内置的本地 WebAssembly 运行时中执行，无遥测、不上传代码、不申请 debugger 权限。
 
   开源地址：https://github.com/joshuawm/mousetap

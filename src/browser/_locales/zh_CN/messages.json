@@ -1,5 +1,8 @@
 {
   "extName": {
+    "message": "猫步 Mousetap - 力扣本地调试与可视化"
+  },
+  "extShortName": {
     "message": "猫步"
   },
   "extDescription": {
