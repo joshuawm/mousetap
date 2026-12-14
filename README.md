@@ -173,6 +173,10 @@ Unzip the archive, open `chrome://extensions` (or `edge://extensions`), enable *
 - [Privacy Policy](PRIVACY.md)
 - [Web Store & Edge Submission Kit](docs/store-listing.md)
 
+## Acknowledgments
+
+- **[unkernel](https://github.com/pithings/unkernel)** — Mousetap's in-browser Linux guest runtimes and snapshot-accelerated execution are built on top of `unkernel`. Special thanks to the upstream `unkernel` project and its contributors for making local, sandboxed Linux execution inside WebAssembly possible.
+
 ## License
 
 Mousetap's source code is licensed under the [Apache License 2.0](LICENSE) (individual files with explicit SPDX headers retain their stated licenses).

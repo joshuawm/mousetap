@@ -173,6 +173,10 @@ docs/          # 架构说明、运行时升级文档与商店上架素材
 - [隐私政策（中英双语）](PRIVACY.md)
 - [Web Store 与 Edge 上架提审材料](docs/store-listing.md)
 
+## 致谢
+
+- **[unkernel](https://github.com/pithings/unkernel)** — 猫步（Mousetap）的浏览器内 Linux 客户机运行时与快照加速执行基于 `unkernel` 构建。衷心感谢上游 `unkernel` 项目及其贡献者，让浏览器内基于 WebAssembly 的本地沙箱 Linux 执行成为可能。
+
 ## 许可证
 
 猫步（Mousetap）自身源代码采用 [Apache License 2.0](LICENSE) 许可（带有独立 SPDX 头的文件保留其声明的许可证）。
