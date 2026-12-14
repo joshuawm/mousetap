@@ -5,6 +5,7 @@
 
 (() => {
   let bridgeInjected = false;
+  const questionCache = new Map();
 
   function ensurePageBridge() {
     if (bridgeInjected) return;
@@ -142,6 +143,55 @@
     return "";
   }
 
+  const CASE_TAB_RE = /^(?:Case|测试样例)\s*(\d+)$/i;
+
+  function isActiveCaseTabEl(el) {
+    if (!el) return false;
+    if (el.getAttribute("aria-selected") === "true" || el.dataset?.state === "active") {
+      return true;
+    }
+    const tokens = String(el.className || "").split(/\s+/).filter(Boolean);
+    return tokens.some(
+      (t) =>
+        t === "bg-fill-3" ||
+        t === "dark:bg-dark-fill-3" ||
+        t === "bg-fill-2" ||
+        t === "dark:bg-dark-fill-2" ||
+        t === "bg-sd-accent"
+    );
+  }
+
+  function getDomTestCaseSnapshot() {
+    const domValue = extractTestCaseFromDom();
+    const candidates = document.querySelectorAll(
+      '[data-e2e-locator="console-testcase-tab"], button, [role="tab"], div.cursor-pointer'
+    );
+    const tabs = [];
+    const seen = new Set();
+    for (const el of candidates) {
+      if (el.closest("#lc-debug-native-btn, #lc-debug-case-popover, #lc-debug-panel-host")) continue;
+      const text = (el.textContent || "").trim();
+      const match = CASE_TAB_RE.exec(text);
+      if (!match) continue;
+      // Avoid matching outer container wrappers that contain a single Case button.
+      if (el.querySelector("button")) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      const num = parseInt(match[1], 10);
+      if (seen.has(num)) continue;
+      seen.add(num);
+      tabs.push({
+        num,
+        label: `Case ${num}`,
+        el,
+        active: isActiveCaseTabEl(el) || isActiveCaseTabEl(el.parentElement),
+      });
+    }
+    let activeIndex = tabs.findIndex((t) => t.active);
+    if (activeIndex < 0 && tabs.length > 0) activeIndex = 0;
+    return { tabs, activeIndex, domValue };
+  }
+
   async function fetchProblemGraphQL(titleSlug) {
     const query = `
       query questionData($titleSlug: String!) {
@@ -184,7 +234,9 @@
       throw new Error("Question not found in GraphQL response");
     }
 
-    return normalizeQuestion(q, titleSlug);
+    const normalized = normalizeQuestion(q, titleSlug);
+    questionCache.set(titleSlug, normalized);
+    return normalized;
   }
 
   function normalizeQuestion(q, titleSlug) {
@@ -225,6 +277,39 @@
     return null;
   }
 
+  function getCachedOrPageQuestion(slug) {
+    if (!slug) return null;
+    if (questionCache.has(slug)) return questionCache.get(slug);
+    const pageQ = readPageQuestion(slug);
+    if (pageQ) questionCache.set(slug, pageQ);
+    return pageQ;
+  }
+
+  async function fetchProblemCases(slug) {
+    const targetSlug = slug || getProblemSlug();
+    if (!targetSlug) return null;
+    let q = getCachedOrPageQuestion(targetSlug);
+    if (!q) {
+      try {
+        q = await fetchProblemGraphQL(targetSlug);
+      } catch {
+        q = null;
+      }
+    }
+    if (!q) return null;
+    const examples =
+      q.exampleTestcaseList && q.exampleTestcaseList.length > 0
+        ? q.exampleTestcaseList
+        : q.sampleTestCase
+          ? [q.sampleTestCase]
+          : [];
+    return {
+      slug: targetSlug,
+      metaData: q.metaData || null,
+      examples,
+    };
+  }
+
   async function getProblemState() {
     const slug = getProblemSlug();
     if (!slug) {
@@ -235,14 +320,16 @@
     }
 
     const warnings = [];
-    let gqlData = null;
-    try {
-      gqlData = await fetchProblemGraphQL(slug);
-    } catch (err) {
-      warnings.push(`GraphQL fetch failed: ${err.message}`);
+    let gqlData = questionCache.get(slug) || null;
+    if (!gqlData) {
+      try {
+        gqlData = await fetchProblemGraphQL(slug);
+      } catch (err) {
+        warnings.push(`GraphQL fetch failed: ${err.message}`);
+      }
     }
 
-    if (!gqlData?.metaData) gqlData = readPageQuestion(slug);
+    if (!gqlData?.metaData) gqlData = getCachedOrPageQuestion(slug);
     if (!gqlData) {
       const reason = warnings[0] || "GraphQL returned no metadata";
       const message = location.hostname.endsWith(".cn")
@@ -285,6 +372,9 @@
     ensurePageBridge,
     getProblemSlug,
     getProblemState,
+    getCachedOrPageQuestion,
+    fetchProblemCases,
+    getDomTestCaseSnapshot,
     normalizeLanguage,
     extractTestCaseFromDom,
   };

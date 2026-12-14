@@ -29,7 +29,7 @@
     reused: isZh ? "已复用运行环境，正在执行..." : "Running with the existing runtime…",
     stopped: isZh ? "已停止" : "Stopped.",
     disconnected: isZh ? "调试连接已断开，请重新启动调试" : "Debugger disconnected. Restart debugging.",
-    watchEmpty: isZh ? "点击 + 添加 Watch 表达式" : "Click + to add watch expressions",
+    watchEmpty: isZh ? "点击 + 添加监视表达式" : "Click + to add watch expressions",
     watchPlaceholder: isZh ? "输入表达式按 Enter 添加..." : "Expression to watch (Enter)...",
     evalPlaceholder: isZh ? "输入表达式求值 (Enter)..." : "Evaluate expression (Enter)...",
     evalNeedPause: isZh ? "请先暂停后再求值。" : "Pause at a breakpoint or step before evaluating.",
@@ -59,7 +59,13 @@
     btnStepOut: isZh ? "单步跳出 (Shift+F11)" : "Step Out (Shift+F11)",
     btnRestart: isZh ? "重新调试" : "Restart",
     btnStart: isZh ? "开始调试" : "Start debugging",
+    btnStartShort: isZh ? "调试" : "Debug",
     btnStop: isZh ? "停止" : "Stop",
+    caseSelectTip: isZh ? "选择测试用例" : "Select test case",
+    caseCustomBadge: isZh ? "自定义" : "Custom",
+    caseEmpty: isZh ? "暂无测试用例" : "No test cases",
+    watchAddVar: isZh ? "添加到监视" : "Add to Watch",
+    watchAddedVar: isZh ? "已在监视中" : "In Watch",
   };
 
   // Unified "Run and Debug" icon (play triangle + small bug, VS Code style)
@@ -103,6 +109,16 @@
     stop: `<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
         <rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/>
       </svg>`,
+    chevronDown: `<svg class="lc-dbg-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 4.5L6 7.5L9 4.5"/>
+      </svg>`,
+    check: `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.2 6.3L4.8 8.8L9.8 3.5"/>
+      </svg>`,
+    eye: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8s-2.4 4.2-6.5 4.2S1.5 8 1.5 8z"/>
+        <circle cx="8" cy="8" r="2"/>
+      </svg>`,
   };
 
   function stepButtonsHtml(prefix, opts = {}) {
@@ -117,7 +133,11 @@
     `;
     if (opts.withStart) {
       return `
-        <button id="${prefix}-start" class="start-btn" type="button" title="${L.btnStart}" aria-label="${L.btnStart}">${debugIconSvg(15, "start-btn-icon")}<span>${L.btnStart}</span></button>
+        <div id="${prefix}-start-group" class="start-split">
+          <button id="${prefix}-start" class="start-split-main" type="button" title="${L.btnStart}" aria-label="${L.btnStart}">${debugIconSvg(15, "start-btn-icon")}<span>${L.btnStartShort}</span><span id="${prefix}-start-case" class="start-case-tag">Case 1</span></button>
+          <span class="start-split-sep" aria-hidden="true"></span>
+          <button id="${prefix}-start-drop" class="start-split-drop" type="button" aria-haspopup="listbox" aria-expanded="false" title="${L.caseSelectTip}" aria-label="${L.caseSelectTip}">${ICONS.chevronDown}</button>
+        </div>
         <span id="${prefix}-active-controls" class="active-controls">${activeButtons}</span>
       `;
     }
@@ -127,7 +147,10 @@
   function queryStepButtons(root, prefix) {
     const $ = (id) => root.getElementById(`${prefix}-${id}`);
     return {
+      startGroup: $("start-group"),
       btnStart: $("start"),
+      btnStartCase: $("start-case"),
+      btnStartDrop: $("start-drop"),
       activeControls: $("active-controls"),
       btnContinue: $("continue"),
       btnStepOver: $("over"),
@@ -138,7 +161,7 @@
     };
   }
 
-  // .vbtn / .sep / .start-btn rules embedded in both shadow roots (each defines
+  // .vbtn / .sep / .start-split rules embedded in both shadow roots (each defines
   // --hover, --sep, --blue, --green, --red, --green-bg, --val-str).
   const STEP_BUTTON_CSS = `
         .active-controls {
@@ -147,28 +170,76 @@
           gap: 2px;
           flex-shrink: 0;
         }
-        .start-btn {
+        .start-split {
           display: inline-flex;
-          align-items: center;
-          gap: 6px;
+          align-items: stretch;
           height: 28px;
-          padding: 0 10px;
-          border: none;
           border-radius: 5px;
           background: var(--green-bg);
           color: var(--val-str);
+          flex-shrink: 0;
+          overflow: hidden;
+          transition: opacity 0.12s;
+        }
+        .start-split.disabled { opacity: 0.45; }
+        .start-split-main, .start-split-drop {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          border: none;
+          background: transparent;
+          color: inherit;
           font-family: inherit;
           font-size: 13px;
           font-weight: 500;
           line-height: 1;
           cursor: pointer;
           white-space: nowrap;
-          flex-shrink: 0;
-          transition: background 0.12s, opacity 0.12s;
+          transition: background 0.12s;
         }
-        .start-btn:hover:not(:disabled) { background: rgba(40, 194, 68, 0.22); }
-        .start-btn:disabled { opacity: 0.45; cursor: default; }
-        .start-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+        .start-split-main {
+          gap: 6px;
+          padding: 0 8px 0 10px;
+        }
+        .start-split-drop {
+          width: 26px;
+          padding: 0;
+        }
+        .start-split-main:hover:not(:disabled),
+        .start-split-drop:hover:not(:disabled),
+        .start-split-drop[aria-expanded="true"] {
+          background: rgba(40, 194, 68, 0.22);
+        }
+        .start-split-main:disabled,
+        .start-split-drop:disabled {
+          cursor: default;
+        }
+        .start-split-main:focus-visible,
+        .start-split-drop:focus-visible {
+          outline: 2px solid var(--blue);
+          outline-offset: -2px;
+        }
+        .start-split-sep {
+          width: 1px;
+          height: 14px;
+          align-self: center;
+          background: rgba(40, 194, 68, 0.3);
+          flex-shrink: 0;
+        }
+        .start-case-tag {
+          font-size: 11.5px;
+          font-weight: 500;
+          opacity: 0.85;
+          padding: 2px 5px;
+          border-radius: 4px;
+          background: rgba(40, 194, 68, 0.14);
+        }
+        .start-split-drop .lc-dbg-chev {
+          transition: transform 0.15s ease;
+        }
+        .start-split-drop[aria-expanded="true"] .lc-dbg-chev {
+          transform: rotate(180deg);
+        }
         .start-btn-icon { flex-shrink: 0; }
         .vbtn {
           display: inline-flex;
@@ -235,6 +306,13 @@
     evalQueue: [],
     activeEval: null,
     prevLocals: null,
+    // Test cases: [{ label: "Case 1", value: "...", custom: false }]
+    cases: [],
+    exampleValues: [],
+    selectedCaseIndex: 0,
+    runningCaseLabel: "",
+    runningCasePreview: "",
+    caseLoadSlug: "",
   };
 
   let port = null;
@@ -250,6 +328,9 @@
   let floatingBarEl = null;
   let floatDom = null;
   let dom = null;
+  let casePopoverEl = null;
+  let casePopoverAnchor = null; // "top" | "bottom" | null
+  let casePopoverCleanup = null;
   let observedTabbar = null;
   let tabbarEvents = null;
   let floatCustomPos = null; // { left, top } once user drags the floating bar
@@ -440,6 +521,363 @@
     if (observedTabbar) observedTabbar.dataset.lcDbgTheme = theme;
     if (panelHostEl) panelHostEl.classList.toggle("light", !dark);
     if (floatingBarEl) floatingBarEl.classList.toggle("light", !dark);
+    if (casePopoverEl) casePopoverEl.dataset.theme = theme;
+  }
+
+  // ==========================================================================
+  // Test Case Selection & Split-Button Popover
+  // ==========================================================================
+
+  function formatCasePreview(rawValue, metaData) {
+    const text = String(rawValue || "").trim();
+    if (!text) return "";
+    const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const params = Array.isArray(metaData?.params) ? metaData.params : [];
+    if (params.length > 0 && !metaData?.classname && lines.length === params.length) {
+      return lines.map((line, i) => `${params[i].name}=${line}`).join(", ");
+    }
+    return lines.join(", ");
+  }
+
+  function getSelectedCase() {
+    if (state.cases.length === 0) {
+      return { label: "Case 1", value: "", custom: false };
+    }
+    const idx = Math.max(0, Math.min(state.selectedCaseIndex, state.cases.length - 1));
+    state.selectedCaseIndex = idx;
+    return state.cases[idx];
+  }
+
+  function normalizeCaseText(s) {
+    return String(s || "").replace(/\r\n/g, "\n").trim();
+  }
+
+  function recomputeCustomFlags() {
+    const ex = state.exampleValues;
+    if (ex.length === 0) return;
+    for (let i = 0; i < state.cases.length; i++) {
+      const c = state.cases[i];
+      if (i >= ex.length) {
+        c.custom = true;
+      } else {
+        c.custom = Boolean(c.value) && normalizeCaseText(c.value) !== normalizeCaseText(ex[i]);
+      }
+    }
+  }
+
+  function mergeExamplesIntoCases(examples) {
+    if (!Array.isArray(examples) || examples.length === 0) return;
+    state.exampleValues = examples.slice();
+    if (state.cases.length === 0) {
+      state.cases = examples.map((val, i) => ({
+        label: `Case ${i + 1}`,
+        value: val,
+        custom: false,
+      }));
+      return;
+    }
+    for (let i = 0; i < examples.length; i++) {
+      if (!state.cases[i]) {
+        state.cases[i] = { label: `Case ${i + 1}`, value: examples[i], custom: false };
+      } else if (!state.cases[i].value) {
+        state.cases[i].value = examples[i];
+      }
+    }
+    recomputeCustomFlags();
+  }
+
+  function syncCasesFromDom(options = {}) {
+    const contentApi = window.__LC_DEBUG_CONTENT__;
+    const snap = contentApi?.getDomTestCaseSnapshot?.();
+    if (!snap) return;
+
+    const { tabs, activeIndex, domValue } = snap;
+    if (tabs.length > 0) {
+      for (let i = 0; i < tabs.length; i++) {
+        if (!state.cases[i]) {
+          state.cases[i] = {
+            label: tabs[i].label || `Case ${i + 1}`,
+            value: state.exampleValues[i] || "",
+            custom: state.exampleValues.length > 0 ? i >= state.exampleValues.length : false,
+          };
+        } else if (tabs[i].label) {
+          state.cases[i].label = tabs[i].label;
+        }
+      }
+      if (state.cases.length > tabs.length) {
+        state.cases.length = tabs.length;
+      }
+    }
+
+    if (domValue && activeIndex >= 0) {
+      if (!state.cases[activeIndex]) {
+        state.cases[activeIndex] = {
+          label: `Case ${activeIndex + 1}`,
+          value: domValue,
+          custom: state.exampleValues.length > 0 ? activeIndex >= state.exampleValues.length : false,
+        };
+      } else if (state.cases[activeIndex].value !== domValue) {
+        state.cases[activeIndex].value = domValue;
+      }
+    } else if (domValue && state.cases.length === 0) {
+      state.cases = [{ label: "Case 1", value: domValue, custom: false }];
+    }
+
+    recomputeCustomFlags();
+
+    if (options.adoptActiveIndex && activeIndex >= 0 && state.sessionState === "idle") {
+      state.selectedCaseIndex = Math.min(activeIndex, Math.max(0, state.cases.length - 1));
+    } else if (state.selectedCaseIndex >= state.cases.length && state.cases.length > 0) {
+      state.selectedCaseIndex = state.cases.length - 1;
+    }
+
+    updateCaseUi();
+  }
+
+  async function ensureCasesLoaded() {
+    const contentApi = window.__LC_DEBUG_CONTENT__;
+    const slug = state.slug || contentApi?.getProblemSlug?.() || "";
+    if (!slug) return;
+
+    if (state.caseLoadSlug !== slug) {
+      state.caseLoadSlug = slug;
+      const quick = contentApi?.getCachedOrPageQuestion?.(slug);
+      if (quick) {
+        if (!state.metaData && quick.metaData) state.metaData = quick.metaData;
+        const examples =
+          quick.exampleTestcaseList?.length > 0
+            ? quick.exampleTestcaseList
+            : quick.sampleTestCase
+              ? [quick.sampleTestCase]
+              : [];
+        mergeExamplesIntoCases(examples);
+      }
+      syncCasesFromDom({ adoptActiveIndex: true });
+
+      if (state.exampleValues.length === 0 && contentApi?.fetchProblemCases) {
+        const fetched = await contentApi.fetchProblemCases(slug);
+        if (fetched && state.slug === slug) {
+          if (!state.metaData && fetched.metaData) state.metaData = fetched.metaData;
+          mergeExamplesIntoCases(fetched.examples);
+          syncCasesFromDom({ adoptActiveIndex: false });
+        }
+      }
+    } else {
+      syncCasesFromDom({ adoptActiveIndex: false });
+    }
+  }
+
+  function updateCaseUi() {
+    const sel = getSelectedCase();
+    const preview = formatCasePreview(sel.value, state.metaData);
+    const active = state.sessionState === "running" || state.sessionState === "paused";
+    const startTip = preview
+      ? `${L.btnStart} · ${sel.label}: ${preview}`
+      : `${L.btnStart} · ${sel.label}`;
+
+    if (topBtnEl) {
+      const tag = topBtnEl.querySelector(".lc-dbg-case-tag");
+      if (tag) tag.textContent = sel.label;
+      const mainBtn = topBtnEl.querySelector(".lc-dbg-split-main");
+      if (mainBtn) {
+        mainBtn.title = active
+          ? (isZh ? "猫步 · 打开调试面板" : "Mousetap — Open debug panel")
+          : startTip;
+      }
+      const dropBtn = topBtnEl.querySelector(".lc-dbg-split-drop");
+      if (dropBtn) {
+        dropBtn.setAttribute("aria-expanded", casePopoverAnchor === "top" ? "true" : "false");
+      }
+    }
+
+    if (dom?.controls) {
+      if (dom.controls.btnStartCase) dom.controls.btnStartCase.textContent = sel.label;
+      if (dom.controls.btnStart) dom.controls.btnStart.title = startTip;
+      if (dom.controls.btnStartDrop) {
+        dom.controls.btnStartDrop.setAttribute(
+          "aria-expanded",
+          casePopoverAnchor === "bottom" ? "true" : "false"
+        );
+      }
+    }
+
+    if (dom?.activeCaseChip) {
+      if (active && state.runningCaseLabel) {
+        dom.activeCaseChip.style.display = "inline-flex";
+        dom.activeCaseChip.textContent = state.runningCaseLabel;
+        dom.activeCaseChip.title = state.runningCasePreview
+          ? `${state.runningCaseLabel}: ${state.runningCasePreview}`
+          : state.runningCaseLabel;
+      } else {
+        dom.activeCaseChip.style.display = "none";
+      }
+    }
+  }
+
+  function closeCasePopover() {
+    if (casePopoverCleanup) {
+      casePopoverCleanup();
+      casePopoverCleanup = null;
+    }
+    if (casePopoverEl) {
+      casePopoverEl.style.display = "none";
+      casePopoverEl.innerHTML = "";
+    }
+    casePopoverAnchor = null;
+    updateCaseUi();
+  }
+
+  function openCasePopover(anchorKind, anchorEl) {
+    if (state.sessionState !== "idle" || state.starting) return;
+    if (!anchorEl) return;
+
+    syncCasesFromDom({ adoptActiveIndex: false });
+
+    if (!casePopoverEl || !document.contains(casePopoverEl)) {
+      casePopoverEl = document.createElement("div");
+      casePopoverEl.id = "lc-debug-case-popover";
+      casePopoverEl.setAttribute("role", "listbox");
+      casePopoverEl.setAttribute("aria-label", L.caseSelectTip);
+      document.body.appendChild(casePopoverEl);
+    }
+    casePopoverEl.dataset.theme = isDarkTheme() ? "dark" : "light";
+    casePopoverEl.innerHTML = "";
+
+    const cases = state.cases.length > 0 ? state.cases : [{ label: "Case 1", value: "", custom: false }];
+    let focusedIdx = Math.max(0, Math.min(state.selectedCaseIndex, cases.length - 1));
+    const itemEls = [];
+
+    const selectCase = (idx) => {
+      if (state.sessionState !== "idle" || state.starting) {
+        closeCasePopover();
+        return;
+      }
+      state.selectedCaseIndex = idx;
+      closeCasePopover();
+      updateCaseUi();
+    };
+
+    cases.forEach((c, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `lc-dbg-case-opt${idx === state.selectedCaseIndex ? " selected" : ""}`;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", idx === state.selectedCaseIndex ? "true" : "false");
+
+      const topRow = document.createElement("div");
+      topRow.className = "lc-dbg-case-opt-head";
+
+      const check = document.createElement("span");
+      check.className = "lc-dbg-case-opt-check";
+      if (idx === state.selectedCaseIndex) check.innerHTML = ICONS.check;
+      topRow.appendChild(check);
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "lc-dbg-case-opt-label";
+      labelEl.textContent = c.label || `Case ${idx + 1}`;
+      topRow.appendChild(labelEl);
+
+      if (c.custom) {
+        const badge = document.createElement("span");
+        badge.className = "lc-dbg-case-opt-badge";
+        badge.textContent = L.caseCustomBadge;
+        topRow.appendChild(badge);
+      }
+      btn.appendChild(topRow);
+
+      const previewText = formatCasePreview(c.value, state.metaData);
+      if (previewText) {
+        const prevEl = document.createElement("div");
+        prevEl.className = "lc-dbg-case-opt-preview";
+        prevEl.textContent = previewText;
+        btn.appendChild(prevEl);
+      }
+
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        selectCase(idx);
+      });
+      casePopoverEl.appendChild(btn);
+      itemEls.push(btn);
+    });
+
+    casePopoverAnchor = anchorKind;
+    casePopoverEl.style.display = "block";
+    casePopoverEl.style.visibility = "hidden";
+
+    // Measure & position with auto-flip for bottom panel
+    const rect = anchorEl.getBoundingClientRect();
+    const popRect = casePopoverEl.getBoundingClientRect();
+    const gap = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = anchorKind === "top" ? rect.right - popRect.width : rect.left;
+    left = Math.max(8, Math.min(left, vw - popRect.width - 8));
+
+    const spaceBelow = vh - rect.bottom - gap;
+    const spaceAbove = rect.top - gap;
+    const openUp = anchorKind === "bottom" ? spaceBelow < popRect.height + 12 && spaceAbove > spaceBelow : spaceBelow < popRect.height + 12 && spaceAbove > popRect.height;
+    let top = openUp ? rect.top - popRect.height - gap : rect.bottom + gap;
+    top = Math.max(8, Math.min(top, vh - popRect.height - 8));
+
+    casePopoverEl.style.left = `${Math.round(left)}px`;
+    casePopoverEl.style.top = `${Math.round(top)}px`;
+    casePopoverEl.style.visibility = "visible";
+
+    updateCaseUi();
+    itemEls[focusedIdx]?.focus({ preventScroll: true });
+
+    const onOutsidePointer = (e) => {
+      const path = e.composedPath ? e.composedPath() : [e.target];
+      if (path.includes(casePopoverEl) || path.includes(anchorEl)) return;
+      closeCasePopover();
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCasePopover();
+        anchorEl.focus?.();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        focusedIdx = (focusedIdx + 1) % itemEls.length;
+        itemEls[focusedIdx]?.focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        focusedIdx = (focusedIdx - 1 + itemEls.length) % itemEls.length;
+        itemEls[focusedIdx]?.focus();
+      } else if (e.key === "Enter" || e.key === " ") {
+        if (document.activeElement && itemEls.includes(document.activeElement)) {
+          e.preventDefault();
+          selectCase(itemEls.indexOf(document.activeElement));
+        }
+      }
+    };
+    const onViewportChange = () => closeCasePopover();
+
+    window.addEventListener("pointerdown", onOutsidePointer, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
+
+    casePopoverCleanup = () => {
+      window.removeEventListener("pointerdown", onOutsidePointer, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }
+
+  function toggleCasePopover(anchorKind, anchorEl) {
+    if (state.sessionState !== "idle" || state.starting) return;
+    if (casePopoverAnchor === anchorKind) {
+      closeCasePopover();
+    } else {
+      closeCasePopover();
+      openCasePopover(anchorKind, anchorEl);
+    }
   }
 
   const HEADLINES = {
@@ -548,13 +986,22 @@
     const paused = state.sessionState === "paused";
     const active = state.sessionState === "running" || paused;
 
+    if (active || state.starting) {
+      if (casePopoverAnchor) closeCasePopover();
+    }
+
     if (topBtnEl) {
       topBtnEl.classList.toggle("lc-dbg-active", active);
       topBtnEl.classList.toggle("lc-dbg-paused", paused);
+      topBtnEl.classList.toggle("lc-dbg-starting", state.starting);
       const label = topBtnEl.querySelector(".lc-dbg-btn-label");
       if (label) {
         label.textContent = paused ? L.debugBtnPaused : active ? L.debugBtnRunning : L.debugBtn;
       }
+      const mainBtn = topBtnEl.querySelector(".lc-dbg-split-main");
+      const dropBtn = topBtnEl.querySelector(".lc-dbg-split-drop");
+      if (mainBtn) mainBtn.disabled = state.starting;
+      if (dropBtn) dropBtn.disabled = active || state.starting;
     }
 
     if (tabBtnEl) {
@@ -582,9 +1029,15 @@
     }
 
     if (dom) {
+      if (dom.controls.startGroup) {
+        dom.controls.startGroup.style.display = active ? "none" : "inline-flex";
+        dom.controls.startGroup.classList.toggle("disabled", state.starting);
+      }
       if (dom.controls.btnStart) {
-        dom.controls.btnStart.style.display = active ? "none" : "inline-flex";
         dom.controls.btnStart.disabled = state.starting;
+      }
+      if (dom.controls.btnStartDrop) {
+        dom.controls.btnStartDrop.disabled = active || state.starting;
       }
       if (dom.controls.activeControls) {
         dom.controls.activeControls.style.display = active ? "inline-flex" : "none";
@@ -596,11 +1049,19 @@
       dom.headline.title = state.runtimeLabel || "";
     }
     if (panelHostEl) panelHostEl.dataset.runtime = state.runtimeLabel || "";
+    updateCaseUi();
   }
 
   function bindStepButtons(c) {
     if (c.btnStart) {
       c.btnStart.addEventListener("click", () => startNativeDebug());
+    }
+    if (c.btnStartDrop) {
+      c.btnStartDrop.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleCasePopover("bottom", c.startGroup || c.btnStartDrop);
+      });
     }
     c.btnContinue.addEventListener("click", () => sendStepCommand("continue"));
     c.btnStepOver.addEventListener("click", () => sendStepCommand("stepOver"));
@@ -705,14 +1166,51 @@
       const isRich = VV.isRichDVal(val);
       const changed = Boolean(prev && Object.prototype.hasOwnProperty.call(prev, name) && !VV.dvalEqual(prev[name], val));
       const row = document.createElement("div");
-      row.className = `kv-row${isRich ? " rich" : ""}`;
+      row.className = `kv-row var-row${isRich ? " rich" : ""}`;
       const nameEl = document.createElement("span");
       nameEl.className = "var-name";
       nameEl.textContent = name;
-      row.appendChild(VV.renderNode(val, { changed, onExpand: crash ? null : requestExpand }, nameEl));
+      const node = VV.renderNode(val, { changed, onExpand: crash ? null : requestExpand }, nameEl);
+      const firstLine = node.querySelector(".dv-line");
+      if (firstLine) {
+        const watched = isWatchedExpr(name);
+        const watchBtn = document.createElement("button");
+        watchBtn.type = "button";
+        watchBtn.className = `var-watch-btn${watched ? " watched" : ""}`;
+        watchBtn.dataset.varName = name;
+        watchBtn.dataset.tip = watched ? L.watchAddedVar : L.watchAddVar;
+        watchBtn.setAttribute("aria-label", watched ? L.watchAddedVar : L.watchAddVar);
+        watchBtn.innerHTML = ICONS.eye;
+        watchBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!isWatchedExpr(name)) {
+            addWatchExpression(name);
+          }
+        });
+        firstLine.appendChild(watchBtn);
+      }
+      row.appendChild(node);
       dom.varList.appendChild(row);
     }
     state.prevLocals = locals || {};
+  }
+
+  function isWatchedExpr(expr) {
+    return state.watches.some((w) => w.expr === expr);
+  }
+
+  function syncVariableWatchButtons() {
+    if (!dom?.varList) return;
+    const btns = dom.varList.querySelectorAll(".var-watch-btn");
+    for (const btn of btns) {
+      const name = btn.dataset.varName || "";
+      const watched = isWatchedExpr(name);
+      btn.classList.toggle("watched", watched);
+      const tip = watched ? L.watchAddedVar : L.watchAddVar;
+      btn.dataset.tip = tip;
+      btn.setAttribute("aria-label", tip);
+    }
   }
 
   function renderWatches() {
@@ -766,6 +1264,7 @@
       rmBtn.addEventListener("click", () => {
         state.watches = state.watches.filter((x) => x.id !== w.id);
         renderWatches();
+        syncVariableWatchButtons();
       });
       line.appendChild(rmBtn);
       row.appendChild(line);
@@ -781,6 +1280,7 @@
   function addWatchExpression(rawExpr) {
     const expr = (rawExpr || "").trim();
     if (!expr) return;
+    if (isWatchedExpr(expr)) return;
     const item = {
       id: state.nextWatchId++,
       expr,
@@ -790,6 +1290,7 @@
     };
     state.watches.push(item);
     renderWatches();
+    syncVariableWatchButtons();
     if (state.sessionState === "paused") {
       enqueueEval({ kind: "watch", id: item.id, expr: item.expr });
     }
@@ -843,7 +1344,9 @@
         }
         renderVariables(ev.locals);
         updateControls();
-        setStatus("paused", `Paused at ${state.activeFunction || "<frame>"} : line ${ev.line}`);
+        setStatus("paused", isZh
+          ? `${state.activeFunction || "当前栈帧"} · 第 ${ev.line} 行`
+          : `Paused at ${state.activeFunction || "<frame>"} : line ${ev.line}`);
         evaluateAllWatches();
         break;
       case "evalResult": {
@@ -917,7 +1420,7 @@
           else if (retType === "ListNode" && Array.isArray(ev.returnValue)) vizEl = renderListDiagram(ev.returnValue);
           const text = resultText(ev.returnValue);
           showResult(true, text, vizEl);
-          setStatus("done", `Return = ${text}`);
+          setStatus("done", `${L.returnLabel} = ${text}`);
         }
         break;
       }
@@ -930,8 +1433,14 @@
 
   async function startNativeDebug() {
     if (state.starting) return;
+    closeCasePopover();
     ensureMounted();
     openDebugPanel();
+
+    syncCasesFromDom({ adoptActiveIndex: false });
+    const chosenCase = getSelectedCase();
+    state.runningCaseLabel = chosenCase.label || "Case 1";
+    state.runningCasePreview = formatCasePreview(chosenCase.value, state.metaData);
 
     state.starting = true;
     const runId = crypto.randomUUID();
@@ -965,6 +1474,11 @@
       }
       state.metaData = prob.metaData || {};
       state.language = prob.language;
+      mergeExamplesIntoCases(prob.exampleTestcaseList);
+      const selected = getSelectedCase();
+      const effectiveTestCase = selected.value || prob.testCase || "";
+      state.runningCaseLabel = selected.label || "Case 1";
+      state.runningCasePreview = formatCasePreview(effectiveTestCase, state.metaData);
       const spec = globalThis.LC_LANGUAGES[state.language];
       state.runtimeLabel = `${spec.backend} (${spec.id})`;
       updateControls();
@@ -973,7 +1487,7 @@
         language: state.language,
         metaData: state.metaData,
         code: prob.code || "",
-        testCase: prob.testCase || "",
+        testCase: effectiveTestCase,
         breakpoints: state.breakpoints,
       });
     } catch (err) {
@@ -1479,6 +1993,74 @@
       }
       .watch-row:hover .watch-rm, .watch-rm:focus-visible { opacity: 1; }
       .watch-rm:hover { color: var(--red); background: var(--fill-3); }
+      .var-watch-btn {
+        position: relative;
+        margin-left: auto;
+        align-self: center;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        border: none;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--label-3);
+        cursor: pointer;
+        opacity: 0;
+        padding: 0;
+        flex-shrink: 0;
+        transition: opacity 0.12s, color 0.12s, background 0.12s;
+      }
+      .var-row:hover .var-watch-btn,
+      .var-row:focus-within .var-watch-btn,
+      .var-watch-btn:focus-visible {
+        opacity: 1;
+      }
+      .var-watch-btn:hover {
+        color: var(--blue);
+        background: var(--fill-2);
+      }
+      .var-watch-btn.watched {
+        opacity: 0.65;
+        color: var(--blue);
+        cursor: default;
+      }
+      .var-watch-btn.watched:hover {
+        opacity: 0.9;
+        background: transparent;
+      }
+      .var-watch-btn:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: 1px;
+      }
+      .var-watch-btn::after {
+        content: attr(data-tip);
+        position: absolute;
+        right: calc(100% + 6px);
+        top: 50%;
+        transform: translateY(-50%) translateX(2px);
+        padding: 3px 7px;
+        border-radius: 5px;
+        background: var(--text);
+        color: var(--bg);
+        font-family: var(--sans);
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 16px;
+        white-space: nowrap;
+        pointer-events: none;
+        opacity: 0;
+        z-index: 20;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+        transition: opacity 0.12s ease 0s, transform 0.12s ease 0s;
+      }
+      .var-watch-btn:hover::after,
+      .var-watch-btn:focus-visible::after {
+        opacity: 1;
+        transform: translateY(-50%) translateX(0);
+        transition-delay: 0.35s;
+      }
       .watch-add-form { display: none; padding: 0 16px 8px; }
       .watch-add-form.open { display: flex; }
 
@@ -1578,6 +2160,19 @@
         flex-shrink: 0;
       }
       .prompt-chevron { color: var(--label-3); font-family: var(--mono); font-size: 13px; }
+      .active-case-chip {
+        display: none;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: var(--fill-3);
+        color: var(--label-3);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 18px;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
       .sec-action:focus-visible, .close-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
     `;
     root.appendChild(style);
@@ -1590,6 +2185,7 @@
         <span id="p-headline" class="headline">
           <span id="p-dot" class="status-dot ready"></span>
           <span id="p-headline-text">${L.stateIdle}</span>
+          <span id="p-active-case" class="active-case-chip"></span>
         </span>
         <span id="p-status" class="status-msg">${L.idleHint}</span>
         <button id="p-close" class="close-btn" type="button" title="Close" aria-label="Close">✕</button>
@@ -1659,6 +2255,7 @@
       statusDot: $("p-dot"),
       headline: $("p-headline"),
       headlineText: $("p-headline-text"),
+      activeCaseChip: $("p-active-case"),
       statusMsg: $("p-status"),
       varList: $("p-vars"),
       watchAddBtn: $("p-watch-add-btn"),
@@ -1719,34 +2316,106 @@
     const style = document.createElement("style");
     style.id = "lc-debug-native-host-css";
     style.textContent = `
-      /* Top toolbar button: same shell as LeetCode's Run/Submit group
+      /* Top toolbar split button: same shell as LeetCode's Run/Submit group
          (bg-fill-tertiary, 5px radius, 32px tall, 14px/500 text). */
       #lc-debug-native-btn {
         display: inline-flex;
-        align-items: center;
-        gap: 6px;
+        align-items: stretch;
         height: 32px;
-        padding: 0 12px;
-        border: none;
         border-radius: 5px;
         background: rgba(255, 255, 255, 0.08);
         color: #f5f5f5;
         font-family: inherit;
-        font-size: 14px;
-        font-weight: 500;
-        line-height: 1;
-        cursor: pointer;
         user-select: none;
         white-space: nowrap;
-        transition: background 0.12s, color 0.12s;
+        overflow: hidden;
+        transition: opacity 0.12s, color 0.12s;
       }
       #lc-debug-native-btn[data-theme="light"] {
         background: rgba(0, 0, 0, 0.04);
         color: #1a1a1a;
       }
-      #lc-debug-native-btn:hover { background: rgba(255, 255, 255, 0.14); }
-      #lc-debug-native-btn[data-theme="light"]:hover { background: rgba(0, 0, 0, 0.08); }
-      #lc-debug-native-btn:focus-visible { outline: 2px solid #007bff; outline-offset: 1px; }
+      #lc-debug-native-btn.lc-dbg-starting { opacity: 0.55; }
+      #lc-debug-native-btn .lc-dbg-split-main,
+      #lc-debug-native-btn .lc-dbg-split-drop {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: none;
+        background: transparent;
+        color: inherit;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 1;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.12s, color 0.12s;
+      }
+      #lc-debug-native-btn .lc-dbg-split-main {
+        gap: 6px;
+        padding: 0 9px 0 11px;
+      }
+      #lc-debug-native-btn.lc-dbg-active .lc-dbg-split-main {
+        padding: 0 12px;
+      }
+      #lc-debug-native-btn .lc-dbg-split-drop {
+        width: 26px;
+        padding: 0;
+      }
+      #lc-debug-native-btn .lc-dbg-split-main:hover:not(:disabled),
+      #lc-debug-native-btn .lc-dbg-split-drop:hover:not(:disabled),
+      #lc-debug-native-btn .lc-dbg-split-drop[aria-expanded="true"] {
+        background: rgba(255, 255, 255, 0.12);
+      }
+      #lc-debug-native-btn[data-theme="light"] .lc-dbg-split-main:hover:not(:disabled),
+      #lc-debug-native-btn[data-theme="light"] .lc-dbg-split-drop:hover:not(:disabled),
+      #lc-debug-native-btn[data-theme="light"] .lc-dbg-split-drop[aria-expanded="true"] {
+        background: rgba(0, 0, 0, 0.07);
+      }
+      #lc-debug-native-btn .lc-dbg-split-main:disabled,
+      #lc-debug-native-btn .lc-dbg-split-drop:disabled {
+        cursor: default;
+      }
+      #lc-debug-native-btn .lc-dbg-split-main:focus-visible,
+      #lc-debug-native-btn .lc-dbg-split-drop:focus-visible {
+        outline: 2px solid #007bff;
+        outline-offset: -2px;
+      }
+      #lc-debug-native-btn .lc-dbg-split-sep {
+        width: 1px;
+        height: 16px;
+        align-self: center;
+        background: rgba(255, 255, 255, 0.14);
+        flex-shrink: 0;
+      }
+      #lc-debug-native-btn[data-theme="light"] .lc-dbg-split-sep {
+        background: rgba(0, 0, 0, 0.1);
+      }
+      #lc-debug-native-btn .lc-dbg-case-tag {
+        font-size: 12px;
+        font-weight: 500;
+        color: rgba(245, 245, 245, 0.72);
+        padding: 2px 5px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.08);
+      }
+      #lc-debug-native-btn[data-theme="light"] .lc-dbg-case-tag {
+        color: rgba(26, 26, 26, 0.68);
+        background: rgba(0, 0, 0, 0.06);
+      }
+      #lc-debug-native-btn .lc-dbg-chev {
+        opacity: 0.78;
+        transition: transform 0.15s ease;
+      }
+      #lc-debug-native-btn .lc-dbg-split-drop[aria-expanded="true"] .lc-dbg-chev {
+        transform: rotate(180deg);
+      }
+      #lc-debug-native-btn.lc-dbg-active .lc-dbg-split-sep,
+      #lc-debug-native-btn.lc-dbg-active .lc-dbg-split-drop,
+      #lc-debug-native-btn.lc-dbg-active .lc-dbg-case-tag {
+        display: none;
+      }
       #lc-debug-native-btn .lc-dbg-btn-icon { color: #ffa116; flex-shrink: 0; }
       #lc-debug-native-btn.lc-dbg-active .lc-dbg-btn-icon { color: #28c244; }
       #lc-debug-native-btn[data-theme="light"].lc-dbg-active .lc-dbg-btn-icon { color: #01b328; }
@@ -1756,6 +2425,111 @@
       #lc-debug-native-btn.lc-dbg-paused .lc-dbg-btn-icon { color: #ffa116; }
       #lc-debug-native-btn[data-theme="light"].lc-dbg-paused,
       #lc-debug-native-btn[data-theme="light"].lc-dbg-paused .lc-dbg-btn-icon { color: #e68a00; }
+
+      /* Shared Testcase Popover (fixed on body so Shadow DOM overflow:hidden never clips it) */
+      #lc-debug-case-popover {
+        display: none;
+        position: fixed;
+        z-index: 2147483000;
+        min-width: 224px;
+        max-width: 280px;
+        max-height: 260px;
+        overflow-y: auto;
+        padding: 4px;
+        border-radius: 8px;
+        background: #2c2c2c;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+        color: #f5f5f5;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+        box-sizing: border-box;
+      }
+      #lc-debug-case-popover[data-theme="light"] {
+        background: #ffffff;
+        border-color: rgba(0, 0, 0, 0.08);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+        color: #262626;
+      }
+      #lc-debug-case-popover .lc-dbg-case-opt {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        width: 100%;
+        padding: 7px 9px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+        font-family: inherit;
+        transition: background 0.1s;
+      }
+      #lc-debug-case-popover .lc-dbg-case-opt:hover,
+      #lc-debug-case-popover .lc-dbg-case-opt:focus-visible {
+        background: rgba(255, 255, 255, 0.08);
+        outline: none;
+      }
+      #lc-debug-case-popover[data-theme="light"] .lc-dbg-case-opt:hover,
+      #lc-debug-case-popover[data-theme="light"] .lc-dbg-case-opt:focus-visible {
+        background: rgba(0, 10, 32, 0.05);
+      }
+      #lc-debug-case-popover .lc-dbg-case-opt.selected {
+        background: rgba(40, 194, 68, 0.12);
+      }
+      #lc-debug-case-popover[data-theme="light"] .lc-dbg-case-opt.selected {
+        background: rgba(1, 179, 40, 0.08);
+      }
+      #lc-debug-case-popover .lc-dbg-case-opt-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+      #lc-debug-case-popover .lc-dbg-case-opt-check {
+        width: 14px;
+        height: 14px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: #28c244;
+        flex-shrink: 0;
+      }
+      #lc-debug-case-popover[data-theme="light"] .lc-dbg-case-opt-check {
+        color: #01b328;
+      }
+      #lc-debug-case-popover .lc-dbg-case-opt-label {
+        font-size: 13px;
+        font-weight: 500;
+        line-height: 18px;
+      }
+      #lc-debug-case-popover .lc-dbg-case-opt-badge {
+        margin-left: auto;
+        font-size: 11px;
+        font-weight: 500;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(255, 161, 22, 0.16);
+        color: #ffa116;
+        flex-shrink: 0;
+      }
+      #lc-debug-case-popover[data-theme="light"] .lc-dbg-case-opt-badge {
+        background: rgba(230, 138, 0, 0.12);
+        color: #c06c00;
+      }
+      #lc-debug-case-popover .lc-dbg-case-opt-preview {
+        padding-left: 20px;
+        font-family: Menlo, Monaco, Consolas, "Courier New", monospace;
+        font-size: 11.5px;
+        line-height: 16px;
+        color: rgba(219, 221, 226, 0.6);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #lc-debug-case-popover[data-theme="light"] .lc-dbg-case-opt-preview {
+        color: rgba(60, 60, 67, 0.6);
+      }
 
       /* Bottom tab: mirrors .flexlayout__tab_button (4px 8px, 14px, 5px radius,
          coloured FA-style icon, selected = label-1 + 500 weight). */
@@ -1902,15 +2676,22 @@
   }
 
   function createTopButton() {
-    const btn = document.createElement("button");
-    btn.id = "lc-debug-native-btn";
-    btn.type = "button";
-    btn.title = isZh ? "猫步 · 本地单步调试" : "Mousetap — Local step-by-step debugger";
-    btn.innerHTML = `
-      ${debugIconSvg(16, "lc-dbg-btn-icon")}
-      <span class="lc-dbg-btn-label">${L.debugBtn}</span>
+    const group = document.createElement("div");
+    group.id = "lc-debug-native-btn";
+    group.innerHTML = `
+      <button type="button" class="lc-dbg-split-main" title="${isZh ? "猫步 · 本地单步调试" : "Mousetap — Local step-by-step debugger"}">
+        ${debugIconSvg(16, "lc-dbg-btn-icon")}
+        <span class="lc-dbg-btn-label">${L.debugBtn}</span>
+        <span class="lc-dbg-case-tag">Case 1</span>
+      </button>
+      <span class="lc-dbg-split-sep" aria-hidden="true"></span>
+      <button type="button" class="lc-dbg-split-drop" aria-haspopup="listbox" aria-expanded="false" title="${L.caseSelectTip}" aria-label="${L.caseSelectTip}">
+        ${ICONS.chevronDown}
+      </button>
     `;
-    btn.addEventListener("click", (e) => {
+    const mainBtn = group.querySelector(".lc-dbg-split-main");
+    const dropBtn = group.querySelector(".lc-dbg-split-drop");
+    mainBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
       if (state.sessionState === "idle") {
@@ -1919,7 +2700,12 @@
         openDebugPanel();
       }
     });
-    return btn;
+    dropBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleCasePopover("top", group);
+    });
+    return group;
   }
 
   function bindTabButtonEvents(tab) {
@@ -2094,14 +2880,75 @@
 
     host.style.display = state.panelOpen ? "flex" : "none";
     syncTabbarOpenState();
+    ensureCasesLoaded();
     updateControls();
   }
+
+  // Sync changes when user interacts with LeetCode's native Testcase panel
+  let nativeCaseSyncTimer = null;
+  function scheduleNativeCaseSync(adoptActiveIndex) {
+    clearTimeout(nativeCaseSyncTimer);
+    nativeCaseSyncTimer = setTimeout(() => {
+      nativeCaseSyncTimer = null;
+      if (state.sessionState === "idle") {
+        syncCasesFromDom({ adoptActiveIndex });
+      }
+    }, 80);
+  }
+  function isNativeRunOrSubmitTarget(target) {
+    if (!target || !target.closest) return false;
+    if (target.closest('[data-e2e-locator="console-run-button"], [data-e2e-locator="console-submit-button"]')) {
+      return true;
+    }
+    const topBtn = target.closest("#ide-top-btns button");
+    if (topBtn && !topBtn.closest("#lc-debug-native-btn")) {
+      const label = [
+        topBtn.textContent || "",
+        topBtn.getAttribute("aria-label") || "",
+        topBtn.getAttribute("title") || "",
+      ].join(" ");
+      if (/\b(?:run|submit)\b|运行|提交/i.test(label)) return true;
+    }
+    return false;
+  }
+
+  document.addEventListener(
+    "click",
+    (e) => {
+      const target = e.target;
+      if (!target || !target.closest) return;
+      if (target.closest("#lc-debug-native-btn, #lc-debug-case-popover, #lc-debug-panel-host")) return;
+      if (state.panelOpen && isNativeRunOrSubmitTarget(target)) {
+        closeDebugPanel();
+        return;
+      }
+      const text = (target.textContent || "").trim();
+      if (/^(?:Case|测试样例)\s*\d+$/i.test(text) || target.closest('[data-e2e-locator="console-testcase-tab"]')) {
+        scheduleNativeCaseSync(true);
+      }
+    },
+    true
+  );
+  document.addEventListener(
+    "input",
+    (e) => {
+      const target = e.target;
+      if (!target || !target.closest) return;
+      if (target.closest('[data-e2e-locator="console-testcase-input"], textarea[data-cy="testcase-input"]')) {
+        scheduleNativeCaseSync(false);
+      }
+    },
+    true
+  );
 
   // ==========================================================================
   // Keyboard Shortcuts, Resize & SPA Route Watcher
   // ==========================================================================
 
   window.addEventListener("keydown", (e) => {
+    if (state.panelOpen && (e.ctrlKey || e.metaKey) && (e.key === "'" || e.key === "Enter")) {
+      closeDebugPanel();
+    }
     if (state.sessionState !== "paused") return;
     if (e.key === "F8") {
       e.preventDefault();
@@ -2129,8 +2976,15 @@
       if (state.sessionState !== "idle") clearSessionRuntimeUI();
       port?.disconnect();
       port = null;
+      closeCasePopover();
       resetMonacoBridge();
       state.metaData = null;
+      state.cases = [];
+      state.exampleValues = [];
+      state.selectedCaseIndex = 0;
+      state.runningCaseLabel = "";
+      state.runningCasePreview = "";
+      state.caseLoadSlug = "";
       closeDebugPanel();
       tabbarEvents?.abort();
       observedTabbar = null;
@@ -2138,9 +2992,10 @@
       tabBtnEl?.remove();
       panelHostEl?.remove();
       floatingBarEl?.remove();
+      casePopoverEl?.remove();
       document.getElementById("lc-debug-tab-divider")?.remove();
       document.getElementById("lc-debug-native-host-css")?.remove();
-      topBtnEl = tabBtnEl = panelHostEl = dom = null;
+      topBtnEl = tabBtnEl = panelHostEl = casePopoverEl = dom = null;
     }
     state.slug = slug;
     if (slug) {
