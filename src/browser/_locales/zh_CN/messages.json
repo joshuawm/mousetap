@@ -1,12 +1,12 @@
 {
   "extName": {
-    "message": "猫步 Mousetap - 力扣本地调试与可视化"
+    "message": "猫步 Mousetap - 力扣/LeetCode 本地调试与可视化"
   },
   "extShortName": {
     "message": "猫步"
   },
   "extDescription": {
-    "message": "力扣网页内本地单步调试器（Monaco 断点、变量观察与树/链表可视化）。"
+    "message": "在力扣网页内直接打断点单步调试：查看变量、监视表达式与树/链表可视化，支持 Python/C++/Java/JS/TS/Go/C，100% 本地运行。"
   },
   "actionTitle": {
     "message": "打开猫步"

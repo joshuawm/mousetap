@@ -6,7 +6,7 @@
     "message": "Mousetap"
   },
   "extDescription": {
-    "message": "In-page local step-by-step debugger for LeetCode (Monaco breakpoints, variables, and data structure visualization)."
+    "message": "Local step-debugger for LeetCode: real breakpoints, variables & tree/list visualizer for Python, C++, Java, JS/TS, Go & C."
   },
   "actionTitle": {
     "message": "Open Mousetap"

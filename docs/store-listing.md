@@ -9,54 +9,85 @@ Ready-to-paste copy, permission justifications, privacy answers, and reviewer no
 ### English (`en`)
 - **Name**: `Mousetap - Local Debugger & Visualizer for LeetCode` (pulled from `manifest.json` / `_locales/en/messages.json`)
 - **Short Summary (≤ 132 chars)**:
-  `Step-by-step local debugger inside LeetCode. Set breakpoints, step, inspect variables & watch expressions — 100% in your browser.`
+  `Local step-debugger for LeetCode: real breakpoints, variables & tree/list visualizer for Python, C++, Java, JS/TS, Go & C.`
 - **Category**: `Developer Tools`
 - **Detailed Description**:
   ```text
-  Mousetap adds a native, 100% local step-by-step debugger directly inside leetcode.com and leetcode.cn — no remote compiler server and no copy-pasting into a local IDE.
+  Debug your LeetCode solutions directly inside the browser with real breakpoints, step controls, and live data structure diagrams — 100% locally, with zero remote servers.
 
   HOW IT WORKS
   1. Open any problem on leetcode.com or leetcode.cn.
-  2. Click the editor gutter (left of the line numbers) to set breakpoints.
-  3. Click "Debug" in the top toolbar (or open the bottom "Debug" tab and click "Start debugging").
-  4. Step through your solution with Continue (F8), Step Over (F10), Step Into (F11), and Step Out (Shift+F11).
+  2. Click the editor gutter (left of the line numbers) to set red breakpoints.
+  3. Click "Debug" in the top toolbar and step through your code with Continue (F8), Step Over (F10), Step Into (F11), and Step Out (Shift+F11).
 
-  KEY FEATURES
-  - Multi-Language Support: Debug solutions across 7 major programming languages directly inside your browser (see the project page on GitHub for the full language list and extended builds).
-  - Native In-Page Experience: Seamlessly integrates with LeetCode's Monaco editor, light/dark themes, and bottom tab panel.
-  - Inspect Everything: View local variables, TreeNode/ListNode diagrams, call frames, watch expressions, stdout, return values, and crash snapshots.
-  - 100% Local & Private: Your code runs entirely inside local WebAssembly runtimes bundled in the extension. Zero telemetry, zero external servers, and no `debugger` permission required.
+  SUPPORTED LANGUAGES (7 BUILT-IN)
+  Python, C++, Java, JavaScript, TypeScript, Go, and C — all running locally inside your browser.
+
+  WHAT YOU CAN INSPECT
+  - Live Data Structure Visualizer: Automatically renders TreeNode as interactive binary tree diagrams, ListNode as linked lists (with cycle detection), and 2D arrays as grids.
+  - Real IDE Controls: Breakpoints, call stack frames, live local variables with changed-value highlights, watch expressions, stdout, and ad-hoc expression evaluation while paused.
+  - Crash Snapshots: When your code throws or crashes, Mousetap highlights the exact failing line and freezes local variables so you can see why without print-debugging.
+  - Native Experience: Matches LeetCode's light and dark themes and bottom tab layout.
+
+  100% LOCAL & PRIVATE
+  Mousetap bundles local WebAssembly runtimes and compilers (~133 MB) directly inside the extension so your code executes entirely in your browser and never leaves your machine. Zero telemetry, zero external servers, and no `debugger` permission required.
+
+  FAQ
+  Q: Why is the extension ~133 MB?
+  A: Because it bundles complete WebAssembly runtimes and compilers for Python, C++, Java, Go, C, JavaScript, and TypeScript directly inside the extension. That is how your code runs 100% locally without sending anything to a remote server.
+
+  Q: How is this different from LeetCode's built-in Run button?
+  A: LeetCode's Run button only shows final output/stdout after execution finishes. Mousetap lets you pause on any line with real breakpoints, step line-by-line (F8/F10/F11), inspect every variable and call frame live, and visualize trees and linked lists as they change.
+
+  Q: Which languages are supported?
+  A: Python, C++, Java, JavaScript, TypeScript, Go, and C are built into the Chrome Web Store / Edge Add-ons package out of the box.
 
   OPEN SOURCE
-  Mousetap is open source (Apache-2.0): https://github.com/joshuawm/mousetap
+  Source code (Apache-2.0): https://github.com/joshuawm/mousetap
   Bug reports & feature requests: https://github.com/joshuawm/mousetap/issues
 
   Note: Mousetap is an independent open-source project and is not affiliated with or endorsed by LeetCode.
   ```
 
 ### Simplified Chinese (`zh_CN`)
-- **Name**: `猫步 Mousetap - 力扣本地调试与可视化` (pulled from `manifest.json` / `_locales/zh_CN/messages.json`)
+- **Name**: `猫步 Mousetap - 力扣/LeetCode 本地调试与可视化` (pulled from `manifest.json` / `_locales/zh_CN/messages.json`)
 - **Short Summary**:
-  `在力扣网页内直接打断点单步调试：查看变量、监视表达式与崩溃快照，支持 7 门主流语言，100% 浏览器本地运行。`
+  `在力扣网页内直接打断点单步调试：查看变量、监视表达式与树/链表可视化，支持 Python/C++/Java/JS/TS/Go/C，100% 本地运行。`
 - **Detailed Description**:
   ```text
-  猫步（Mousetap）直接在 leetcode.cn 与 leetcode.com 题目页面中提供 100% 本地单步调试能力，无需切换到本地 IDE，也不依赖任何远程编译服务器。
+  猫步（Mousetap）直接在力扣（leetcode.cn）与 LeetCode（leetcode.com）题目页面内提供真正的本地单步调试与数据结构可视化，无需来回复制到本地 IDE，也不依赖任何远程编译服务器。
 
-  使用方式
-  1. 打开任意力扣题目页面；
-  2. 点击代码编辑器行号左侧设置断点；
-  3. 点击顶部「调试」按钮，或在底部「调试」面板中点击「开始调试」；
-  4. 使用快捷键 F8（继续）、F10（单步跳过）、F11（单步进入）、Shift+F11（单步跳出）逐行排查代码。
+  三步开始调试
+  1. 打开任意力扣（leetcode.cn / leetcode.com）题目页面；
+  2. 点击代码编辑器行号左侧设置红色断点；
+  3. 点击顶部「调试」按钮，使用 F8（继续）、F10（单步跳过）、F11（单步进入）、Shift+F11（单步跳出）逐行排查代码。
 
-  核心特性
-  - 多语言本地支持：内置 7 门主流编程语言的本地调试运行时（完整语言清单与扩展版本见 GitHub 项目主页）。
-  - 原生页面融合：贴合力扣明暗主题与底部面板布局，支持断点列表、变量检查、树/链表图形可视化、Watch 监视表达式、输出控制台与崩溃现场快照。
-  - 100% 本地与隐私优先：所有代码均在扩展内置的本地 WebAssembly 运行时中执行，无遥测、不上传代码、不申请 debugger 权限。
+  内置支持 7 门主流语言
+  Python、C++、Java、JavaScript、TypeScript、Go、C —— 全部开箱即用，100% 在浏览器本地运行。
+
+  核心调试与可视化能力
+  - 数据结构图形可视化：自动将 TreeNode 渲染为二叉树图形、ListNode 渲染为链表结构图（支持环检测）、二维数组渲染为网格视图。
+  - IDE 级单步排查：支持真实断点、调用栈、局部变量变化高亮、Watch 监视表达式、标准输出与暂停时即时求值。
+  - 崩溃现场快照：代码抛出异常或崩溃时，自动高亮出错行并冻结当前所有局部变量，告别反复 print 猜错。
+  - 原生页面融合：自动适配力扣明暗主题与底部面板布局。
+
+  100% 本地运行与隐私保护
+  扩展内置完整的本地 WebAssembly 运行时与编译器（约 133 MB），你的代码完全在浏览器本地执行，永不上传任何外部服务器。无遥测、无账号绑定、不申请 debugger 权限。
+
+  常见问题（FAQ）
+  Q：为什么插件体积约 133 MB？
+  A：因为插件内置了 Python、C++、Java、Go、C、JS/TS 的完整本地 WebAssembly 调试运行时与编译器，确保你的代码 100% 在本地运行、无需远程服务器。
+
+  Q：和力扣自带的「运行」有什么区别？
+  A：力扣自带的「运行」只能在执行结束后看到最终结果和打印输出；猫步支持真实断点暂停、F8/F10/F11 逐行单步、实时查看调用栈与局部变量，并实时可视化二叉树和链表结构。
+
+  Q：支持哪些编程语言？
+  A：商店版开箱内置 Python、C++、Java、JavaScript、TypeScript、Go、C 共 7 门主流刷题语言。
 
   开源地址：https://github.com/joshuawm/mousetap
   问题反馈：https://github.com/joshuawm/mousetap/issues
 
-  注：猫步为独立开源项目，与力扣（LeetCode）官方无隶属关系。
+  注：猫步（Mousetap）为独立开源项目，与力扣（LeetCode）官方无隶属或背书关系。
   ```
 
 ---
