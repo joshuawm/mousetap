@@ -479,11 +479,14 @@
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "LC_DEBUG_BREAKPOINTS_CHANGED") {
+      const previous = state.breakpoints;
       state.breakpoints = Array.isArray(msg.breakpoints) ? msg.breakpoints : [];
       state.bpSnippets = msg.snippets && typeof msg.snippets === "object" ? msg.snippets : {};
       updateControls();
       renderBreakpoints();
-      if (state.sessionState === "paused" || state.sessionState === "running") {
+      const changed = previous.length !== state.breakpoints.length ||
+        previous.some((line, index) => line !== state.breakpoints[index]);
+      if (changed && (state.sessionState === "paused" || state.sessionState === "running")) {
         sendPortCmd("setBreakpoints", { breakpoints: state.breakpoints });
       }
     } else if (msg.type === "LC_DEBUG_MONACO_ATTACHED") {
@@ -591,7 +594,8 @@
     const snap = contentApi?.getDomTestCaseSnapshot?.();
     if (!snap) return;
 
-    const { tabs, activeIndex, domValue } = snap;
+    const { tabs, domValue } = snap;
+    const activeIndex = tabs.length === 0 && domValue ? 0 : snap.activeIndex;
     if (tabs.length > 0) {
       for (let i = 0; i < tabs.length; i++) {
         if (!state.cases[i]) {
@@ -619,8 +623,6 @@
       } else if (state.cases[activeIndex].value !== domValue) {
         state.cases[activeIndex].value = domValue;
       }
-    } else if (domValue && state.cases.length === 0) {
-      state.cases = [{ label: "Case 1", value: domValue, custom: false }];
     }
 
     recomputeCustomFlags();
@@ -1322,6 +1324,12 @@
 
   function handleAdapterEvent(ev) {
     if (!ev || typeof ev !== "object") return;
+    if (typeof ev.stdout === "string") {
+      const mode = globalThis.LC_LANGUAGES[state.language]?.capabilities.stdoutSnapshot;
+      const snapshot = mode === "always" || (mode === "exit" && ev.event === "exited");
+      state.stdout = snapshot ? ev.stdout : state.stdout + ev.stdout;
+      if (dom) dom.consoleOutput.textContent = state.stdout;
+    }
     switch (ev.event) {
       case "reused":
       case "ready":
@@ -1338,10 +1346,6 @@
         resetEvalQueue();
         clearPendingExpands("Stepped");
         setMonacoActiveLine(ev.line ?? null);
-        if (ev.stdout) {
-          state.stdout += ev.stdout;
-          if (dom) dom.consoleOutput.textContent = state.stdout;
-        }
         renderVariables(ev.locals);
         updateControls();
         setStatus("paused", isZh
@@ -1396,10 +1400,6 @@
           clearVariables(L.varsIdle);
         }
         clearWatchValues();
-        if (ev.stdout) {
-          state.stdout += ev.stdout;
-          if (dom) dom.consoleOutput.textContent = state.stdout;
-        }
         updateControls();
         if (ev.error) {
           showResult(false, String(ev.error));

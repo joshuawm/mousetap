@@ -981,10 +981,8 @@ class GdbMiSession:
                     break
             except Exception:
                 pass
-        # The kill command's own "(gdb)" prompt was consumed by cmd(); this
-        # only picks up trailing async records (=thread-exited, ...). cmd()
-        # skips any that arrive later, so a short window is enough. Waiting
-        # for a second prompt here cost a fixed 5 s on every restart/stop.
+        if skip_interrupt:
+            return
         try:
             self._drain_until_prompt(tolerant=True, deadline=time.monotonic() + KILL_DRAIN_WINDOW)
         except Exception:
@@ -1395,9 +1393,7 @@ class CppDebugDaemon:
         source = gen["source"]
         line_offset = gen["line_offset"]
         user_line_count = gen["user_line_count"]
-        cache_key = hashlib.sha256(
-            ("c\0" + json.dumps(meta, sort_keys=True) + "\0" + code).encode("utf-8")
-        ).hexdigest()[:16]
+        cache_key = hashlib.sha256(("c\0" + source).encode("utf-8")).hexdigest()[:16]
         if cache_key in self.bin_cache:
             bin_path, src_name, lo, ulc = self.bin_cache[cache_key]
             if os.path.isfile(bin_path):
@@ -1740,10 +1736,9 @@ class CppDebugDaemon:
         """Wait (paused) for the next user command.  None → abort requested."""
         self._paused = True
         while not self._abort_requested():
-            try:
-                action = self._resume_queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
+            action = self._resume_queue.get()
+            if self._abort_requested():
+                break
             if action[0] in ("continue", "stepOver", "stepInto", "stepOut"):
                 self._paused = False
             return action
@@ -1936,6 +1931,9 @@ class CppDebugDaemon:
             )
             return
 
+        if self._queued_breakpoints is not None:
+            breakpoints = self._queued_breakpoints
+            self._queued_breakpoints = None
         self._apply_breakpoints(breakpoints, src_name, line_offset, user_line_count)
 
         self._mark_running()
@@ -2448,6 +2446,7 @@ class CppDebugDaemon:
 
     def _request_abort(self) -> None:
         self._abort_event.set()
+        self._resume_queue.put(("abort", {}))
         # Kill an in-flight compile (worker is blocked in p1.communicate()).
         with self._compile_proc_lock:
             proc = self._compile_proc
@@ -2458,7 +2457,6 @@ class CppDebugDaemon:
                 pass
         # In sync-MI mode the worker may be blocked inside a GDB command while
         # the inferior runs; SIGINT makes GDB stop it so the abort is noticed.
-        # (A paused worker polls _abort_requested every 0.2 s.)
         if not self.gdb.mi_async and self._inferior_running:
             try:
                 os.kill(self.gdb.proc.pid, signal.SIGINT)

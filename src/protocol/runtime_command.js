@@ -29,6 +29,7 @@ export function runtimeCommand(command) {
   const { language, code, metaData, testCase, breakpoints } = command;
   const plan = buildCallPlan(metaData, testCase);
   const payload = { cmd: "start", code, metaData, testCase, breakpoints };
+  if (command.prepareOnly) payload.prepareOnly = true;
   if (language === "cpp" || language === "c") payload.language = language;
   if (["python", "cpp", "java"].includes(language)) return { ...payload, plan };
   if (plan.kind === "design") {

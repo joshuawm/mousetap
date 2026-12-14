@@ -533,6 +533,7 @@ public class LcScalaDaemon {
                 }
                 String cmd = String.valueOf(cmsg.get("cmd"));
                 switch (cmd) {
+                    case "setBreakpoints": break;
                     case "continue": mode = "run"; targetDepth = -1; return;
                     case "stepInto": mode = "stepInto"; targetDepth = depth; return;
                     case "stepOver": mode = "stepOver"; targetDepth = depth; return;
@@ -1063,7 +1064,7 @@ public class LcScalaDaemon {
         ready.put("event", "ready");
         emit(ready);
 
-        int seq = 0;
+        GuestSupport.Compilation compilation = new GuestSupport.Compilation("lc_sc_");
         String line;
         while (!daemonQuitting && (line = IN.readLine()) != null) {
             line = line.trim();
@@ -1088,13 +1089,7 @@ public class LcScalaDaemon {
                 continue;
             }
 
-            seq++;
-            Path workDir = Path.of("/tmp/lc_sc_" + seq);
-            Files.createDirectories(workDir);
-            Path scalaFile = workDir.resolve("Solution.scala");
-            Path outDir = workDir.resolve("classes");
-            Files.createDirectories(outDir);
-
+            Path outDir = compilation.output();
             String userCode = String.valueOf(msg.get("code"));
             String testCase = String.valueOf(msg.get("testCase"));
             Map<String, Object> meta = (Map<String, Object>) msg.get("metaData");
@@ -1105,15 +1100,22 @@ public class LcScalaDaemon {
                 }
             }
 
-            Files.writeString(scalaFile, instrumentScala(userCode), StandardCharsets.UTF_8);
-            String compError = compileScalaFile(scalaFile, outDir);
-            if (compError != null) {
-                Map<String, Object> ex = new LinkedHashMap<>();
-                ex.put("event", "exited");
-                ex.put("returnValue", null);
-                ex.put("stdout", "");
-                ex.put("error", compError);
-                emit(ex);
+            if (!compilation.matches(userCode)) {
+                Path scalaFile = compilation.begin("Solution.scala", instrumentScala(userCode));
+                String compError = compileScalaFile(scalaFile, outDir);
+                if (compError != null) {
+                    Map<String, Object> ex = new LinkedHashMap<>();
+                    ex.put("event", "exited");
+                    ex.put("returnValue", null);
+                    ex.put("stdout", "");
+                    ex.put("error", compError);
+                    emit(ex);
+                    continue;
+                }
+                compilation.complete(userCode);
+            }
+            if (Boolean.TRUE.equals(msg.get("prepareOnly"))) {
+                emit(Map.of("event", "prepared"));
                 continue;
             }
 
@@ -1155,7 +1157,7 @@ public class LcScalaDaemon {
             }
 
             if (aborted) {
-                pages.clear();
+                lastKv = null;
                 emit(Map.of("event", "cancelled"));
                 continue;
             }

@@ -33,6 +33,36 @@ CASES = {
     "racket": "(define (answer x)\n  (define y (+ x 1))\n  y)",
 }
 
+LIFECYCLE_CASES = {
+    "python": """class Solution:
+    def answer(self, x):
+        if hasattr(TreeNode, 'visited'):
+            raise AssertionError('TreeNode reused')
+        TreeNode.visited = True
+        print('ONCE')
+        y = x + 1
+        return y""",
+    "ruby": """def answer(x)
+  raise 'global reused' if $visited
+  $visited = true
+  puts 'ONCE'
+  y = x + 1
+  return y
+end""",
+    "cpp": CASES["cpp"].replace("  int y", '  std::cout << "ONCE" << std::endl;\n  int y'),
+    "go": CASES["go"].replace(" y :=", ' println("ONCE")\n y :='),
+    "java": """class Solution {
+ private static boolean visited;
+ public int answer(int x) {
+  if (visited) throw new AssertionError();
+  visited = true;
+  System.out.println("ONCE");
+  int y = x + 1;
+  return y;
+ }
+}""",
+}
+
 
 def respond(route, *, kind="integer", sample="41"):
     if route.request.url.endswith("/graphql"):
@@ -90,9 +120,21 @@ def check_lifecycle(page, panel, toolbar, report, line, reusable):
             toolbar.locator("#f-stop").click()
             panel.locator("#p-dot.ready").wait_for(state="attached", timeout=3000)
             assert not toolbar.is_visible()
+            page.locator(".cm-content").evaluate("field => field.textContent = '50'")
         if action == "finish":
+            next_line = page.locator(f'.mock-line[data-line="{line + 1}"] .mock-glyph')
+            next_line.click()
+            panel.locator("#p-bps .bp-row").nth(1).wait_for(state="attached")
             toolbar.locator("#f-continue").click()
-            check_result(panel, "42")
+            wait_line(panel, line + 1)
+            next_line.click()
+            panel.locator("#p-bps .bp-row").nth(1).wait_for(state="detached")
+            toolbar.locator("#f-continue").click()
+            check_result(panel, "51")
+            if report["language"] in LIFECYCLE_CASES:
+                output = panel.locator("#p-console").text_content()
+                assert output.strip() == "ONCE", repr(output)
+            page.locator(".cm-content").evaluate("field => field.textContent = '41'")
             page.evaluate("window.debugCode = window.debugCode.replace('+ 1', '+ 2').replace('(+ x 1)', '(+ x 2)')")
         page.evaluate("window.runtimeTrace = []")
         button = toolbar.locator("#f-restart") if action == "restart" else page.locator(DEBUG_BUTTON)
@@ -110,7 +152,7 @@ def check_lifecycle(page, panel, toolbar, report, line, reusable):
 
 
 def audit(page, language, report, deep=False, pause_seconds=0, lifecycle=False, reusable=False):
-    code = CASES[language]
+    code = LIFECYCLE_CASES.get(language, CASES[language]) if lifecycle else CASES[language]
     line = next(index for index, text in enumerate(code.splitlines(), 1) if "+" in text)
     panel, toolbar, start = start_case(page, language, code, line)
     for attempt in range(4 if language == "dart" else 2):

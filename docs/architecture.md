@@ -16,6 +16,18 @@ After a normal `exited` or a confirmed stop, the next start reuses the adapter
 and emits `reused`. This preserves the VM, daemon and any compiler caches.
 The new run has its own pause counter and inspection requests.
 
+Python and Ruby fork a worker per run from the preloaded guest daemon.
+Java, Kotlin and Scala keep one compilation and open a new class loader
+per execution. Java includes the generated Node shape in the cache key.
+The C harness embeds arguments in the generated source, so its binary key
+includes that source. C++ function arguments are read from a per-run file.
+
+For `prepareBeforeRun` guests the manager first sends `start` with
+`prepareOnly`. The daemon compiles on a cache miss and replies `prepared`
+without invoking user code. The manager sends the executable `start` only
+if the run is still current. A stop during this phase allows up to 60 seconds
+for preparation to finish. A queued restart can then reuse the result.
+
 All reusable backends accept `stop` at a breakpoint. Python, Java, Go and
 the GDB guests also accept it during execution (`stopWhileRunning`). Other
 backends can finish or reach a breakpoint while a stop is pending. Once
@@ -23,7 +35,7 @@ backends can finish or reach a breakpoint while a stop is pending. Once
 until the backend sends `cancelled` after cleanup. A guest's own `quit`
 command can shut down its daemon and is never used for this handshake.
 
-An error or two seconds without confirmation discards the runtime. A queued
+An error or two seconds without confirmation during execution discards the runtime. A queued
 restart then creates a fresh adapter. Stop during initialization, switching
 runtime groups, and closing the session also release the adapter. CDP targets
 are disposable. Test both profiles with `python3 audit_languages.py --lifecycle`
@@ -37,6 +49,12 @@ pause number. Step and Continue invalidate inspection until the next pause.
 Eval replies follow request order; Expand echoes `reqId`. Stale run callbacks
 and stale pause replies are dropped. Events carry `type: EVENT` and `event`.
 The guest wire format remains newline-delimited JSON, not the Chrome envelope.
+Breakpoint edits replace pending start data during initialization, compilation
+and queued restarts. Guests with `breakpointsOnResume` consume the latest list
+on the next step or continue. Others receive `setBreakpoints` directly.
+The UI appends stdout deltas. `stdoutSnapshot` marks cumulative output on
+every event for GDB and Go, and on exit for Python and Java.
+
 `src/protocol/problem_spec.js` normalizes function and design calls.
 `capabilities.callPlan` means both kinds can run, not that every backend uses
 the same wire encoding. CDP, Python, Java and C++ use the full plan. For the

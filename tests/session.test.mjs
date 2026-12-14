@@ -33,6 +33,77 @@ test("stop during preparation never sends start", async () => {
   assert.equal(events[0].event.event, "cancelled");
 });
 
+test("breakpoint edits replace the initial snapshot during boot and a queued restart", async () => {
+  const { manager, instances } = fixture();
+  const boot = manager.handle(start, python);
+  const edit = { ...start, cmd: "setBreakpoints", payload: { breakpoints: [5] } };
+  await manager.handle(edit);
+  await boot;
+  const [adapter] = instances;
+  assert.deepEqual(adapter.commands[0].breakpoints, [5]);
+  adapter.onEvent({ event: "stopped" });
+  await manager.handle({ ...start, runId: "next" }, python);
+  await manager.handle({ ...edit, runId: "next", payload: { breakpoints: [] } });
+  await manager.handle(edit);
+  adapter.onEvent({ event: "cancelled" });
+  assert.deepEqual(adapter.commands.map(command => command.cmd), ["start", "stop", "start"]);
+  assert.deepEqual(adapter.commands.at(-1).breakpoints, []);
+  await manager.close();
+});
+
+test("resume-only guests coalesce breakpoint changes without disturbing inspection", async () => {
+  const { manager, instances } = fixture();
+  const php = profiles.full.find(spec => spec.id === "php");
+  await manager.handle(start, php);
+  const [adapter] = instances;
+  adapter.onEvent({ event: "stopped" });
+  const paused = { ...start, pauseId: 1 };
+  for (const breakpoints of [[8], []]) {
+    await manager.handle({ ...paused, cmd: "setBreakpoints", payload: { breakpoints } });
+  }
+  await manager.handle({ ...paused, cmd: "eval", payload: { expr: "$value" } });
+  await manager.handle({ ...paused, cmd: "continue", payload: {} });
+  assert.deepEqual(adapter.commands.slice(1), [{ cmd: "eval", expr: "$value" }, { cmd: "continue", breakpoints: [] }]);
+  await manager.close();
+});
+
+test("JVM restart during compilation skips stale execution and keeps the compiler", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { manager, instances } = fixture();
+  const kotlin = profiles.full.find(spec => spec.id === "kotlin");
+  const first = { ...start, payload: { language: "kotlin", code: "first" } };
+  await manager.handle(first, kotlin);
+  const [adapter] = instances;
+  const next = { ...first, runId: "next", payload: { ...first.payload, code: "second" } };
+  await manager.handle(next, kotlin);
+  context.mock.timers.tick(15_000);
+  assert.equal(adapter.disposed, false);
+  adapter.onEvent({ event: "prepared" });
+  await manager.handle({ ...next, cmd: "setBreakpoints", payload: { breakpoints: [7] } });
+  adapter.onEvent({ event: "prepared" });
+  assert.deepEqual(adapter.commands, [
+    { ...first.payload, cmd: "start", prepareOnly: true },
+    { ...next.payload, cmd: "start", prepareOnly: true },
+    { ...next.payload, cmd: "start", breakpoints: [7] },
+  ]);
+  assert.equal(instances.length, 1);
+  await manager.close();
+});
+
+test("stopping a JVM compile never executes the cancelled code, even on compile failure", async () => {
+  for (const event of [{ event: "prepared" }, { event: "exited", error: "compile failed" }]) {
+    const { manager, instances, events } = fixture();
+    const java = profiles.store.find(spec => spec.id === "java");
+    await manager.handle(start, java);
+    await manager.handle({ ...start, cmd: "stop" });
+    instances[0].onEvent(event);
+    assert.deepEqual(events.map(message => message.event.event), ["cancelled"]);
+    assert.equal(instances[0].commands.length, 1);
+    assert.equal(instances[0].disposed, false);
+    await manager.close();
+  }
+});
+
 test("restart waits for stop acknowledgement and rejects stale commands and replies", async () => {
   const { manager, instances, events } = fixture();
   await manager.handle(start, python);

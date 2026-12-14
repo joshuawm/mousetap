@@ -370,6 +370,7 @@ public class LcKotlinDaemon {
                 }
                 String cmd = String.valueOf(cmsg.get("cmd"));
                 switch (cmd) {
+                    case "setBreakpoints": break;
                     case "continue": mode = "run"; targetDepth = -1; return;
                     case "stepInto": mode = "stepInto"; targetDepth = depth; return;
                     case "stepOver": mode = "stepOver"; targetDepth = depth; return;
@@ -619,7 +620,7 @@ public class LcKotlinDaemon {
         ready.put("event", "ready");
         emit(ready);
 
-        int seq = 0;
+        GuestSupport.Compilation compilation = new GuestSupport.Compilation("lc_kt_");
         String line;
         while (!daemonQuitting && (line = IN.readLine()) != null) {
             line = line.trim();
@@ -635,13 +636,7 @@ public class LcKotlinDaemon {
                 continue;
             }
 
-            seq++;
-            Path workDir = Path.of("/tmp/lc_kt_" + seq);
-            Files.createDirectories(workDir);
-            Path ktFile = workDir.resolve("Solution.kt");
-            Path outDir = workDir.resolve("classes");
-            Files.createDirectories(outDir);
-
+            Path outDir = compilation.output();
             String userCode = String.valueOf(msg.get("code"));
             String testCase = String.valueOf(msg.get("testCase"));
             Map<String, Object> meta = (Map<String, Object>) msg.get("metaData");
@@ -651,28 +646,28 @@ public class LcKotlinDaemon {
                     breakpoints.add(((Number) b).intValue());
             }
 
-            Files.writeString(ktFile, instrumentKotlin(userCode), StandardCharsets.UTF_8);
-
-            ByteArrayOutputStream compErr = new ByteArrayOutputStream();
-            String[] kargs = new String[] {
-                ktFile.toString(),
-                "-cp", compileClasspath,
-                "-d", outDir.toString(),
-                "-no-stdlib",
-                "-no-reflect",
-                "-jvm-target", "21",
-                "-Xno-call-assertions",
-                "-Xno-param-assertions",
-                "-Xno-receiver-assertions"
-            };
-            Object exitCode = compilerExec.invoke(compilerInst, new PrintStream(compErr, true, StandardCharsets.UTF_8), (Object) kargs);
-            if (!"OK".equals(String.valueOf(exitCode))) {
-                Map<String, Object> ex = new LinkedHashMap<>();
-                ex.put("event", "exited");
-                ex.put("returnValue", null);
-                ex.put("stdout", "");
-                ex.put("error", compErr.toString(StandardCharsets.UTF_8).trim());
-                emit(ex);
+            if (!compilation.matches(userCode)) {
+                Path ktFile = compilation.begin("Solution.kt", instrumentKotlin(userCode));
+                ByteArrayOutputStream compErr = new ByteArrayOutputStream();
+                String[] kargs = {
+                    ktFile.toString(), "-cp", compileClasspath, "-d", outDir.toString(),
+                    "-no-stdlib", "-no-reflect", "-jvm-target", "21",
+                    "-Xno-call-assertions", "-Xno-param-assertions", "-Xno-receiver-assertions"
+                };
+                Object exitCode = compilerExec.invoke(compilerInst, new PrintStream(compErr, true, StandardCharsets.UTF_8), (Object) kargs);
+                if (!"OK".equals(String.valueOf(exitCode))) {
+                    Map<String, Object> ex = new LinkedHashMap<>();
+                    ex.put("event", "exited");
+                    ex.put("returnValue", null);
+                    ex.put("stdout", "");
+                    ex.put("error", compErr.toString(StandardCharsets.UTF_8).trim());
+                    emit(ex);
+                    continue;
+                }
+                compilation.complete(userCode);
+            }
+            if (Boolean.TRUE.equals(msg.get("prepareOnly"))) {
+                emit(Map.of("event", "prepared"));
                 continue;
             }
 
@@ -728,6 +723,7 @@ public class LcKotlinDaemon {
             }
 
             if (aborted) {
+                lastKv = null;
                 pages.clear();
                 emit(Map.of("event", "cancelled"));
                 continue;

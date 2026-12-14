@@ -1,8 +1,41 @@
 import java.lang.reflect.*;
+import java.nio.file.*;
 import java.util.*;
 import java.util.function.*;
 
 final class GuestSupport {
+    static final class Compilation {
+        private final Path directory;
+        private String source;
+
+        Compilation(String prefix) throws java.io.IOException {
+            directory = Files.createTempDirectory(prefix);
+        }
+
+        Path output() {
+            return directory.resolve("classes");
+        }
+
+        boolean matches(String code) {
+            return code.equals(source);
+        }
+
+        Path begin(String filename, String instrumented) throws java.io.IOException {
+            source = null;
+            if (Files.exists(output())) {
+                try (var paths = Files.walk(output())) {
+                    for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+                }
+            }
+            Files.createDirectories(output());
+            return Files.writeString(directory.resolve(filename), instrumented);
+        }
+
+        void complete(String code) {
+            source = code;
+        }
+    }
+
     interface Decoder {
         Object decode(String type, String raw) throws Exception;
     }

@@ -13,6 +13,7 @@ import io
 import json
 import linecache
 import math
+import os
 import sys
 import time
 import traceback
@@ -827,8 +828,30 @@ class LeetCodeDebugger(bdb.Bdb):
         self.emit(ev)
 
 
+def run_isolated(dbg: LeetCodeDebugger, request: Dict[str, Any]) -> None:
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(reader)
+        try:
+            dbg.run_session(request)
+            with os.fdopen(writer, "w") as channel:
+                json.dump([dbg.daemon_quitting, dbg.pending_start], channel)
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+
+    os.close(writer)
+    with os.fdopen(reader) as channel:
+        result = channel.read()
+    _, status = os.waitpid(pid, 0)
+    if status or not result:
+        dbg.emit({"event": "exited", "error": "Python worker exited unexpectedly."})
+        return
+    dbg.daemon_quitting, dbg.pending_start = json.loads(result)
+
+
 def main() -> None:
-    import queue
     import select
 
     proto_out = sys.stdout
@@ -880,9 +903,7 @@ def main() -> None:
         if dbg.pending_start is not None:
             msg = dbg.pending_start
             dbg.pending_start = None
-            dbg.abort_flag = False
-            dbg.abort_reason = None
-            dbg.run_session(msg)
+            run_isolated(dbg, msg)
             continue
         # Idle between sessions: blocking-ish wait with a small timeout so the
         # host can deliver stdin; select covers the wait.

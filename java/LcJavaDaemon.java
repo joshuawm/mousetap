@@ -226,6 +226,9 @@ public class LcJavaDaemon {
     private final JavaCompiler compiler;
     private final StandardJavaFileManager stdFileManager;
     private final Map<String, List<JavaFileObject>> jrtListCache = new HashMap<>();
+    private String cachedSource;
+    private String cachedNodeShape;
+    private Map<String, byte[]> cachedClasses;
 
     private ByteArrayOutputStream stdoutCapture;
     private int stdoutSent = 0; // bytes already delivered in stopped/eval events
@@ -493,7 +496,7 @@ public class LcJavaDaemon {
 
     @SuppressWarnings("unchecked")
     private void runSession(Map<String, Object> req) {
-                Object metaObj = req.get("metaData");
+        Object metaObj = req.get("metaData");
         Map<String, Object> meta;
         if (metaObj instanceof String) {
             meta = (Map<String, Object>) Json.parse((String) metaObj);
@@ -524,6 +527,21 @@ public class LcJavaDaemon {
             normalized = normalized + "\n";
         }
 
+        Map<String, Object> plan = req.get("plan") instanceof Map
+            ? (Map<String, Object>) req.get("plan")
+            : null;
+        String nodeShape = plan == null ? null : asString(plan.get("nodeShape"));
+        Map<String, byte[]> compiledClasses = compileSolution(normalized, nodeShape);
+        if (compiledClasses == null) return;
+        if (Boolean.TRUE.equals(req.get("prepareOnly"))) {
+            emit(Map.of("event", "prepared"));
+            return;
+        }
+        executeSolution(meta, plan, userLineCount, breakpoints, testCase, compiledClasses);
+    }
+
+    private Map<String, byte[]> compileSolution(String normalized, String nodeShape) {
+        if (normalized.equals(cachedSource) && Objects.equals(nodeShape, cachedNodeShape)) return cachedClasses;
         String fullSource = HEADER + normalized;
 
         // 1. Instrument user source via jdk.compiler AST parser
@@ -534,21 +552,18 @@ public class LcJavaDaemon {
             instrumented = instrumentSource(fullSource, diagBuf);
             if (instrumented == null) {
                 emitExited(null, "", "CompileError: " + diagBuf.toString().trim());
-                return;
+                return null;
             }
         } catch (Exception e) {
             emitExited(null, "", "InstrumentError: " + e.getMessage());
-            return;
+            return null;
         }
         long t1 = System.nanoTime();
 
-        Map<String, Object> plan = req.get("plan") instanceof Map
-            ? (Map<String, Object>) req.get("plan")
-            : null;
-        if (plan != null) {
+        if (nodeShape != null) {
             // LeetCode's Java `Node` (users only see it in a comment). Appended
             // after the instrumented user code so user line numbers are unchanged.
-            String nodeSrc = PlanRunner.nodeSource(asString(plan.get("nodeShape")));
+            String nodeSrc = PlanRunner.nodeSource(nodeShape);
             if (nodeSrc != null && !PlanRunner.declaresNode(normalized)) {
                 instrumented = instrumented + "\n" + nodeSrc + "\n";
             }
@@ -559,7 +574,7 @@ public class LcJavaDaemon {
         Map<String, byte[]> compiledClasses = compileInMemory("Solution", instrumented, diagBuf);
         if (compiledClasses == null) {
             emitExited(null, "", "CompileError:\n" + diagBuf.toString().trim());
-            return;
+            return null;
         }
         long t2 = System.nanoTime();
         if (timingEnabled) {
@@ -567,6 +582,15 @@ public class LcJavaDaemon {
             protoErr.flush();
         }
 
+        cachedSource = normalized;
+        cachedNodeShape = nodeShape;
+        cachedClasses = compiledClasses;
+        return compiledClasses;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void executeSolution(Map<String, Object> meta, Map<String, Object> plan, int userLineCount,
+                                 List<?> breakpoints, String testCase, Map<String, byte[]> compiledClasses) {
         // 3. Load Solution class in fresh child ClassLoader
         InMemoryClassLoader loader = new InMemoryClassLoader(compiledClasses, LcJavaDaemon.class.getClassLoader());
         Class<?> solutionClass;
@@ -575,8 +599,7 @@ public class LcJavaDaemon {
         } catch (ClassNotFoundException e) {
             solutionClass = null;
         }
-        if (solutionClass == null && !(req.get("plan") instanceof Map
-                && "design".equals(((Map<?, ?>) req.get("plan")).get("kind")))) {
+        if (solutionClass == null && !(plan != null && "design".equals(plan.get("kind")))) {
             emitExited(null, "", "ClassNotFoundException: Solution");
             return;
         }

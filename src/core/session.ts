@@ -4,7 +4,7 @@ type DebugEvent = { event: string; reqId?: number; message?: string };
 type Emit = (event: DebugEvent) => void;
 type Message = {
   sessionId: string; runId: string; pauseId: number; requestId: number;
-  cmd: string; payload: { language: string; reqId?: number };
+  cmd: string; payload: { language: string; reqId?: number; breakpoints?: number[] };
 };
 type Adapter = {
   init(): Promise<void>;
@@ -21,7 +21,8 @@ type Run = {
   spec: LanguageDefinition;
   start: Message;
   pauseId: number;
-  state: "preparing" | "running" | "paused" | "idle";
+  state: "preparing" | "compiling" | "running" | "paused" | "idle";
+  pendingBreakpoints?: number[];
   adapter?: Adapter;
   stopping?: Stop;
   timer?: ReturnType<typeof setTimeout>;
@@ -31,6 +32,11 @@ type Run = {
 
 const IDLE_TIMEOUT = 5 * 60_000;
 const STOP_TIMEOUT = 2_000;
+const COMPILE_STOP_TIMEOUT = 60_000;
+
+function withBreakpoints(message: Message, breakpoints: number[]): Message {
+  return { ...message, payload: { ...message.payload, breakpoints } };
+}
 
 export class SessionManager {
   private runs = new Map<string, Run>();
@@ -86,13 +92,21 @@ export class SessionManager {
       this.finishStop(run, false);
       return;
     }
-    run.timer = setTimeout(() => this.finishStop(run, false), STOP_TIMEOUT);
-    if (run.state === "paused" || run.spec.capabilities.stopWhileRunning) this.sendStop(run);
+    const compiling = run.state === "compiling";
+    run.timer = setTimeout(() => this.finishStop(run, false), compiling ? COMPILE_STOP_TIMEOUT : STOP_TIMEOUT);
+    if (!compiling && (run.state === "paused" || run.spec.capabilities.stopWhileRunning)) this.sendStop(run);
   }
 
   private receive(run: Run, event: DebugEvent) {
     const { sessionId } = run.start;
     if (this.runs.get(sessionId) !== run) return;
+    if (event.event === "prepared" && run.state === "compiling") {
+      if (run.stopping) return this.finishStop(run, true);
+      run.state = "running";
+      void run.adapter!.send({ ...run.start.payload, cmd: "start" }).catch(error =>
+        this.receive(run, { event: "error", message: String(error) }));
+      return;
+    }
     if (run.stopping) {
       if (event.event === "error") this.finishStop(run, false);
       else if (event.event === "stopped") this.sendStop(run);
@@ -174,18 +188,38 @@ export class SessionManager {
         if (warm) this.reply(message, { event: "reused" });
         else await adapter.init();
         if (this.runs.get(sessionId) !== active) return await adapter.dispose();
-        active.state = "running";
-        await adapter.send({ ...payload, cmd });
+        if (spec.capabilities.prepareBeforeRun) {
+          active.state = "compiling";
+          await adapter.send({ ...active.start.payload, cmd, prepareOnly: true });
+        } else {
+          active.state = "running";
+          await adapter.send({ ...active.start.payload, cmd });
+        }
         return;
       }
-      if (!run?.adapter || run.stopping || run.state === "idle" || run.state === "preparing") return;
-      if (cmd !== "setBreakpoints") {
-        if (run.state !== "paused" || message.pauseId !== run.pauseId) return;
-        if (cmd === "eval") run.evaluations.push(message);
-        else if (cmd === "expand") run.expansions.set(payload.reqId!, message);
-        else run.state = "running";
+      if (!run || run.state === "idle") return;
+      if (cmd === "setBreakpoints") {
+        const lines = payload.breakpoints ?? [];
+        const next = run.stopping?.next;
+        if (next) next.message = withBreakpoints(next.message, lines);
+        else if (run.stopping) return;
+        else if (run.state === "preparing" || run.state === "compiling") run.start = withBreakpoints(run.start, lines);
+        else if (run.spec.capabilities.breakpointsOnResume) run.pendingBreakpoints = lines;
+        else await run.adapter!.send({ ...payload, cmd });
+        return;
       }
-      await run.adapter.send({ ...payload, cmd });
+      if (!run.adapter || run.stopping || run.state !== "paused" || message.pauseId !== run.pauseId) return;
+      const command = { ...payload, cmd };
+      if (cmd === "eval") run.evaluations.push(message);
+      else if (cmd === "expand") run.expansions.set(payload.reqId!, message);
+      else {
+        run.state = "running";
+        if (run.pendingBreakpoints) {
+          command.breakpoints = run.pendingBreakpoints;
+          run.pendingBreakpoints = undefined;
+        }
+      }
+      await run.adapter.send(command);
     } catch (error) {
       if (this.runs.get(sessionId) !== run) return;
       if (run?.stopping) return this.finishStop(run, false);

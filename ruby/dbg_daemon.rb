@@ -376,6 +376,8 @@ def handle_start(msg)
           cmsg["breakpoints"].each { |bp| bps[bp.to_i] = true }
         end
         case cmsg["cmd"]
+        when "setBreakpoints"
+          next
         when "continue"
           mode = :run
           target_depth = -1
@@ -490,7 +492,14 @@ while (line = PROTO_IN.gets)
   when "quit"
     break
   when "start"
-    break if handle_start(msg)
+    pid = Process.fork do
+      exit!(handle_start(msg) ? 2 : 0)
+    end
+    _, status = Process.wait2(pid)
+    break if status.exitstatus == 2
+    unless status.success?
+      emit({ "event" => "exited", "error" => "Ruby worker exited unexpectedly." })
+    end
   else
     emit({ "event" => "error", "message" => "Unknown command: #{msg['cmd']}" })
   end
