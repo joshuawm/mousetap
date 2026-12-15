@@ -93,6 +93,42 @@ def check_prompt(context, manager):
         expect(manager.locator("[data-language=go] .install")).to_be_visible()
 
 
+def check_extension_refresh(context):
+    extension_id = context.service_workers[0].evaluate("chrome.runtime.id")
+    page = context.new_page()
+    page.route("https://leetcode.cn/problems/**",
+               lambda route: route.fulfill(content_type="text/html", body=MOCK_LEETCODE_HTML))
+    page.route("https://leetcode.cn/graphql",
+               lambda route: route.fulfill(content_type="application/json", body=MOCK_GRAPHQL_RESPONSE))
+    page.goto("https://leetcode.cn/problems/invert-binary-tree/")
+    tab = page.locator("#lc-debug-tab-btn")
+    expect(tab).to_be_visible()
+    page.evaluate("window.debugCode = 'unsaved draft'")
+    settings = context.new_page()
+    settings.goto("chrome://extensions/")
+    toggle = settings.locator(f'extensions-item[id="{extension_id}"] #enableToggle')
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    settings.close()
+    page.bring_to_front()
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(tab.locator(".lc-refresh-icon")).to_be_visible()
+    expect(page.locator("#lc-debug-panel-host")).to_be_hidden()
+    page.screenshot(path=SHOT_DIR / "refresh-tab.png")
+    page.locator("#lc-debug-native-btn .lc-dbg-split-main").click()
+    expect(page.locator("#p-status")).to_contain_text("下次调试前请刷新本页")
+    expect(page.locator("#p-status .lc-refresh-icon")).to_be_visible()
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    assert page.evaluate("window.debugCode") == "unsaved draft"
+    page.screenshot(path=SHOT_DIR / "refresh-panel.png")
+    page.reload()
+    expect(tab).to_be_visible()
+    expect(tab.locator(".lc-refresh-icon")).to_be_hidden()
+    page.close()
+
+
 def run_test():
     extension = ROOT_DIR / "dist/full"
     with sync_playwright() as playwright, tempfile.TemporaryDirectory() as profile:
@@ -109,6 +145,8 @@ def run_test():
             print("PASS: language manager and storage", flush=True)
             check_prompt(context, manager)
             print(f"PASS: in-page install prompt. Screenshots: {SHOT_DIR}")
+            check_extension_refresh(context)
+            print("PASS: stale debug tab and refresh notice")
         finally:
             context.close()
 

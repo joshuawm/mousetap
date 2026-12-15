@@ -29,6 +29,7 @@
     reused: isZh ? "已复用运行环境，正在执行..." : "Running with the existing runtime…",
     stopped: isZh ? "已停止" : "Stopped.",
     disconnected: isZh ? "调试连接已断开，请重新启动调试" : "Debugger disconnected. Restart debugging.",
+    refresh: isZh ? "扩展已更新，下次调试前请刷新本页。" : "Extension updated. Refresh this page before debugging again.",
     watchEmpty: isZh ? "点击 + 添加监视表达式" : "Click + to add watch expressions",
     watchPlaceholder: isZh ? "输入表达式按 Enter 添加..." : "Expression to watch (Enter)...",
     evalPlaceholder: isZh ? "输入表达式求值 (Enter)..." : "Evaluate expression (Enter)...",
@@ -319,6 +320,23 @@
   let port = null;
   let heartbeat = null;
   let installPrompt = null;
+  let refreshRequired = false;
+  const refreshIcon = `<svg class="lc-refresh-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16">
+    <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.45"/>
+    <path d="M8 4.6v4" stroke="currentColor" stroke-linecap="round" stroke-width="1.55"/>
+    <circle cx="8" cy="11.2" r=".9" fill="currentColor"/>
+  </svg>`;
+
+  function checkExtension() {
+    if (!refreshRequired) {
+      try {
+        if (chrome.runtime?.id) return true;
+      } catch {}
+      refreshRequired = true;
+      clearSessionRuntimeUI("refresh", L.refresh);
+    }
+    return false;
+  }
 
   function stopHeartbeat() {
     clearInterval(heartbeat);
@@ -387,7 +405,7 @@
     });
     port.onDisconnect.addListener(() => {
       port = null;
-      if (state.sessionState !== "idle") {
+      if (checkExtension() && state.sessionState !== "idle") {
         clearSessionRuntimeUI("error", L.disconnected);
       }
     });
@@ -397,7 +415,9 @@
   function sendPortCmd(cmd, payload = {}) {
     const p = ensurePort();
     if (cmd === "start" && heartbeat === null) {
-      heartbeat = setInterval(() => p.postMessage({ cmd: "heartbeat" }), 20000);
+      heartbeat = setInterval(() => {
+        if (checkExtension()) p.postMessage({ cmd: "heartbeat" });
+      }, 20000);
     }
     if (cmd === "stop") stopHeartbeat();
     p.postMessage({ cmd, payload, runId: state.runId, pauseId: state.pauseId, requestId: ++state.requestId });
@@ -886,6 +906,7 @@
   };
 
   function setStatus(cls, text) {
+    if (refreshRequired) return;
     state.statusClass = cls;
     state.statusText = text;
     if (dom) {
@@ -1003,6 +1024,11 @@
     }
 
     if (tabBtnEl) {
+      if (refreshRequired && !tabBtnEl.classList.contains("lc-refresh")) {
+        tabBtnEl.classList.add("lc-refresh");
+        tabBtnEl.title = L.refresh;
+        tabBtnEl.setAttribute("aria-label", `${L.tabTitle}. ${L.refresh}`);
+      }
       tabBtnEl.classList.toggle("lc-dbg-tab-running", active);
       const badge = tabBtnEl.querySelector(".lc-dbg-tab-dot");
       if (badge) {
@@ -1032,7 +1058,7 @@
         dom.controls.startGroup.classList.toggle("disabled", state.starting);
       }
       if (dom.controls.btnStart) {
-        dom.controls.btnStart.disabled = state.starting;
+        dom.controls.btnStart.disabled = state.starting || refreshRequired;
       }
       if (dom.controls.btnStartDrop) {
         dom.controls.btnStartDrop.disabled = active || state.starting;
@@ -1045,6 +1071,14 @@
       // Runtime name (e.g. "unkernel (cpp)") stays available as a tooltip
       // on the status headline instead of a header chip.
       dom.headline.title = state.runtimeLabel || "";
+      if (refreshRequired && !dom.statusMsg.classList.contains("refresh")) {
+        dom.headline.style.display = "none";
+        dom.statusMsg.classList.add("refresh");
+        dom.statusMsg.setAttribute("role", "status");
+        dom.statusMsg.title = L.refresh;
+        dom.statusMsg.textContent = L.refresh;
+        dom.statusMsg.insertAdjacentHTML("afterbegin", refreshIcon);
+      }
     }
     if (panelHostEl) panelHostEl.dataset.runtime = state.runtimeLabel || "";
     updateCaseUi();
@@ -1432,6 +1466,7 @@
     closeCasePopover();
     ensureMounted();
     openDebugPanel();
+    if (!checkExtension()) return;
 
     syncCasesFromDom({ adoptActiveIndex: false });
     const chosenCase = getSelectedCase();
@@ -1464,7 +1499,7 @@
         throw new Error("LeetCode page extractor not ready.");
       }
       const prob = await contentApi.getProblemState();
-      if (state.runId !== runId) return;
+      if (!checkExtension() || state.runId !== runId) return;
       if (!prob?.ok) {
         throw new Error(prob?.error || "Failed to read LeetCode problem state.");
       }
@@ -1501,7 +1536,7 @@
         breakpoints: state.breakpoints,
       });
     } catch (err) {
-      if (state.runId === runId) clearSessionRuntimeUI("error", err?.message || String(err));
+      if (checkExtension() && state.runId === runId) clearSessionRuntimeUI("error", err?.message || String(err));
     } finally {
       if (state.runId === runId) state.starting = false;
       updateControls();
@@ -1803,6 +1838,18 @@
         font-size: 13px;
         min-width: 0;
       }
+      .status-msg.refresh {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: 1;
+        color: #e8bd67;
+        white-space: normal;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .status-msg.refresh .lc-refresh-icon { flex: none; }
+      :host(.light) .status-msg.refresh { color: #895b08; }
       /* IDEA-style step toolbar inside the panel header */
       .toolbar { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: -4px; }
       ${STEP_BUTTON_CSS}
@@ -2578,6 +2625,10 @@
       #lc-debug-tab-btn.lc-dbg-tab-active { color: #f5f5f5; font-weight: 500; }
       #lc-debug-tab-btn[data-theme="light"].lc-dbg-tab-active { color: #1a1a1a; }
       #lc-debug-tab-btn .lc-dbg-tab-icon { color: #ffa116; flex-shrink: 0; }
+      #lc-debug-tab-btn .lc-refresh-icon { display: none; color: #e8bd67; }
+      #lc-debug-tab-btn[data-theme="light"] .lc-refresh-icon { color: #895b08; }
+      #lc-debug-tab-btn.lc-refresh:not(.lc-dbg-tab-active) .lc-dbg-tab-icon { display: none; }
+      #lc-debug-tab-btn.lc-refresh:not(.lc-dbg-tab-active) .lc-refresh-icon { display: block; }
       #lc-debug-tab-btn .lc-dbg-tab-dot {
         display: none;
         width: 6px;
@@ -2755,6 +2806,7 @@
     tab.setAttribute("role", "tab");
     tab.innerHTML = `
       ${debugIconSvg(14, "lc-dbg-tab-icon")}
+      ${refreshIcon}
       <span>${L.tabTitle}</span>
       <span class="lc-dbg-tab-dot"></span>
     `;
@@ -2797,6 +2849,7 @@
   }
 
   function openDebugPanel() {
+    checkExtension();
     state.panelOpen = true;
     ensureMounted();
     if (panelHostEl) {
@@ -3030,6 +3083,11 @@
   });
 
   const observer = new MutationObserver(scheduleMount);
+  window.addEventListener("focus", checkExtension);
+  window.addEventListener("pageshow", checkExtension);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkExtension();
+  });
   window.navigation.addEventListener("currententrychange", checkRouteChange);
   checkRouteChange();
   ensureMounted();
