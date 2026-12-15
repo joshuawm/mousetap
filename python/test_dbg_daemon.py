@@ -9,6 +9,7 @@ ready/stopped/evalResult/exited events across many scenarios.
 
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -120,42 +121,48 @@ COMPREHENSION_CODE = '''class Solution:
 '''
 
 
+def int_dval(value):
+    return {"k": "int", "v": str(value)}
+
+
+def list_dval(items):
+    return {"k": "seq", "t": "list", "len": len(items), "items": items}
+
+
 class DaemonFixture(unittest.TestCase):
     """One resident daemon per test method."""
 
-    def setUp(self):
+    def setUp(self, env=None):
         self.proc = subprocess.Popen(
             [sys.executable, "-u", DAEMON],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            bufsize=0,
             cwd=HERE,
+            env=env,
         )
         ready = self.recv()
         self.assertEqual(ready.get("event"), "ready", f"expected ready: {ready}")
 
     def tearDown(self):
         try:
-            self.send({"cmd": "quit"})
-            self.proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            self.proc.wait(timeout=10)
+            _, err = self.proc.communicate(b'{"cmd":"quit"}\n', timeout=10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
-        err = self.proc.stderr.read()
-        self.assertEqual(err, "", f"daemon stderr not empty: {err}")
+            self.proc.communicate()
+            self.fail("daemon did not quit within 10 seconds")
+        self.assertEqual(err, b"", f"daemon stderr not empty: {err}")
         self.assertEqual(self.proc.returncode, 0, f"daemon rc={self.proc.returncode}")
 
     # -- helpers -------------------------------------------------------
-    def send(self, obj):
-        self.proc.stdin.write(json.dumps(obj) + "\n")
-        self.proc.stdin.flush()
+    def send(self, *commands):
+        data = "".join(json.dumps(command) + "\n" for command in commands).encode()
+        self.assertEqual(self.proc.stdin.write(data), len(data))
 
     def recv(self, timeout=15):
-        # readline on a pipe with text mode blocks; rely on daemon liveness.
+        if not select.select([self.proc.stdout], [], [], timeout)[0]:
+            self.fail(f"no daemon event within {timeout} seconds")
         line = self.proc.stdout.readline()
         if not line:
             raise AssertionError("daemon closed stdout unexpectedly")
@@ -190,20 +197,20 @@ class TestBasicRuns(DaemonFixture):
         self.assertEqual(s1["event"], "stopped")
         self.assertEqual(s1["line"], 6)
         self.assertEqual(s1["function"], "twoSum")
-        self.assertEqual(s1["locals"]["i"], 0)
-        self.assertEqual(s1["locals"]["x"], 2)
+        self.assertEqual(s1["locals"]["i"], int_dval(0))
+        self.assertEqual(s1["locals"]["x"], int_dval(2))
         self.assertEqual(s1["stdout"], "checking 0:2\n")
 
         self.send({"cmd": "eval", "expr": "target - x"})
         ev = self.recv()
         self.assertEqual(ev["event"], "evalResult")
-        self.assertEqual(ev["result"], 7)
+        self.assertEqual(ev["result"], int_dval(7))
 
         self.send({"cmd": "continue"})
         s2 = self.recv()
         self.assertEqual(s2["event"], "stopped")
         self.assertEqual(s2["line"], 6)
-        self.assertEqual(s2["locals"]["i"], 1)
+        self.assertEqual(s2["locals"]["i"], int_dval(1))
         self.assertEqual(s2["stdout"], "checking 1:7\n")
 
         self.send({"cmd": "continue"})
@@ -217,8 +224,8 @@ class TestBasicRuns(DaemonFixture):
         self.start(INVERT_TREE_CODE, INVERT_TREE_META, "[4,2,7,1,3,6,9]", breakpoints=[7])
         s1 = self.recv()
         self.assertEqual(s1["line"], 7)
-        self.assertEqual(s1["locals"]["root"]["$type"], "TreeNode")
-        self.assertEqual(s1["locals"]["root"]["val"], 1)  # deepest leaf first (post-order)
+        self.assertEqual(s1["locals"]["root"]["k"], "tree")
+        self.assertEqual(s1["locals"]["root"]["val"], int_dval(1))
 
         self.send({"cmd": "stepOver"})
         s2 = self.recv()
@@ -236,15 +243,17 @@ class TestBasicRuns(DaemonFixture):
         self.start(REVERSE_LIST_CODE, REVERSE_LIST_META, "[1,2,3,4]", breakpoints=[6])
         s1 = self.recv()
         self.assertEqual(s1["line"], 6)
-        self.assertEqual(s1["locals"]["head"]["$type"], "ListNode")
-        self.assertEqual(s1["locals"]["head"]["val"], 1)
+        self.assertEqual(s1["locals"]["head"]["k"], "list")
+        self.assertEqual(s1["locals"]["head"]["val"], int_dval(1))
         ev = self.run_to_exit()
         self.assertEqual(ev["returnValue"], [4, 3, 2, 1])
 
     def test_matrix_list_list_int(self):
         self.start(MATRIX_CODE, MATRIX_META, "[[1,2,3],[4,5,6],[7,8,9]]", breakpoints=[3])
         s1 = self.recv()
-        self.assertEqual(s1["locals"]["matrix"], [[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+        rows = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+        expected = list_dval([list_dval([int_dval(value) for value in row]) for row in rows])
+        self.assertEqual(s1["locals"]["matrix"], expected)
         ev = self.run_to_exit()
         self.assertEqual(ev["returnValue"], [1, 2, 3, 6, 9, 8, 7, 4, 5])
 
@@ -311,7 +320,7 @@ class TestStepping(DaemonFixture):
         self.assertEqual(s2["event"], "stopped")
         self.assertEqual(s2["function"], "helper")
         self.assertEqual(s2["line"], 3)
-        self.assertEqual(s2["locals"]["x"], 3)
+        self.assertEqual(s2["locals"]["x"], int_dval(3))
 
     def test_step_into_over_stdlib(self):
         """stepInto over random.shuffle must come back to the next user line."""
@@ -346,11 +355,11 @@ class Solution:
         self.start(RECURSION_CODE, RECURSION_META, "3", breakpoints=[5])
         s1 = self.recv()
         self.assertEqual(s1["line"], 5)
-        self.assertEqual(s1["locals"]["n"], 3)
+        self.assertEqual(s1["locals"]["n"], int_dval(3))
         self.send({"cmd": "continue"})
         s2 = self.recv()
         self.assertEqual(s2["line"], 5)
-        self.assertEqual(s2["locals"]["n"], 2)
+        self.assertEqual(s2["locals"]["n"], int_dval(2))
 
         # Clear breakpoints, then stepOut from fib(2): the caller fib(3) is
         # mid-expression on its return line; the next line event is after fib(3)
@@ -365,7 +374,7 @@ class Solution:
     def test_step_out_from_top_frame_ends_run(self):
         self.start(RECURSION_CODE, RECURSION_META, "3", breakpoints=[5])
         s1 = self.recv()
-        self.assertEqual(s1["locals"]["n"], 3)
+        self.assertEqual(s1["locals"]["n"], int_dval(3))
         self.send({"cmd": "setBreakpoints", "breakpoints": []})
         self.send({"cmd": "stepOut"})
         ev = self.recv()
@@ -388,15 +397,15 @@ class Solution:
         self.send({"cmd": "stepOver"})
         s2 = self.recv()
         self.assertEqual(s2["line"], 4, "single-line loop must re-stop on the loop line")
-        self.assertEqual(s2["locals"]["total"], 0)
+        self.assertEqual(s2["locals"]["total"], int_dval(0))
         self.send({"cmd": "stepOver"})
         s3 = self.recv()
         self.assertEqual(s3["line"], 4)
-        self.assertEqual(s3["locals"]["total"], 1)
+        self.assertEqual(s3["locals"]["total"], int_dval(1))
         self.send({"cmd": "stepOver"})
         s4 = self.recv()
         self.assertEqual(s4["line"], 4)
-        self.assertEqual(s4["locals"]["total"], 3)
+        self.assertEqual(s4["locals"]["total"], int_dval(3))
         self.send({"cmd": "stepOver"})
         s5 = self.recv()
         self.assertEqual(s5["line"], 5)
@@ -574,27 +583,45 @@ class TestAbort(DaemonFixture):
         env = dict(os.environ, LC_TIME_LIMIT="1", LC_STEP_LIMIT="0")
         # Restart the daemon with LC_TIME_LIMIT=1.
         self.tearDown()
-        self.setUpWithEnv(env)
+        self.setUp(env)
         self.start(code, meta, "")
         ev = self.recv(timeout=30)
         self.assertEqual(ev["event"], "exited")
         self.assertEqual(ev["error"], "Time limit exceeded")
 
-    def setUpWithEnv(self, env):
-        self.proc = subprocess.Popen(
-            [sys.executable, "-u", DAEMON],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=HERE,
-            env=env,
-        )
-        ready = self.recv()
-        self.assertEqual(ready.get("event"), "ready", f"expected ready: {ready}")
-
 
 class TestBreakpointPlacement(DaemonFixture):
+    def test_queued_inspection_and_resume_survive_multiple_polls(self):
+        command = {
+            "cmd": "start",
+            "metaData": {"name": "answer", "params": [], "return": {"type": "integer"}},
+            "code": """class Solution:
+    def answer(self):
+        total = 0
+        for index in range(1500):
+            total += 1
+        return total
+""",
+        }
+        self.send(command, {"cmd": "setBreakpoints", "breakpoints": [6]},
+                  {"cmd": "eval", "expr": "total"}, {"cmd": "continue"})
+        self.assertEqual(self.recv()["line"], 6)
+        self.assertEqual(self.recv(timeout=3)["result"], int_dval(1500))
+        self.assertEqual(self.recv(timeout=3)["returnValue"], 1500)
+
+    def test_queued_continue_does_not_block_stop_or_leak_into_next_run(self):
+        command = {
+            "cmd": "start", "code": TWO_SUM_CODE, "metaData": TWO_SUM_META,
+            "testCase": "[2,7]\n9", "breakpoints": [6],
+        }
+        self.send(command, {"cmd": "continue"}, {"cmd": "stop"}, command)
+        self.assertEqual(self.recv()["event"], "cancelled")
+        self.assertEqual(self.recv()["line"], 6)
+        self.send({"cmd": "eval", "expr": "x"})
+        self.assertEqual(self.recv()["result"], int_dval(2))
+        self.send({"cmd": "stop"})
+        self.assertEqual(self.recv()["event"], "cancelled")
+
     def test_edit_breakpoints_while_running(self):
         with tempfile.TemporaryDirectory() as directory:
             marker = os.path.join(directory, "running")
@@ -793,11 +820,11 @@ class TestCallPlan(DaemonFixture):
         s1 = self.recv()
         self.assertEqual(s1["event"], "stopped")
         self.assertEqual((s1["line"], s1["function"]), (7, "push"))
-        self.assertEqual(s1["locals"]["value"], 5)
+        self.assertEqual(s1["locals"]["value"], int_dval(5))
         self.send({"cmd": "continue"})
         s2 = self.recv()
         self.assertEqual(s2["event"], "stopped")
-        self.assertEqual(s2["locals"]["value"], 2)
+        self.assertEqual(s2["locals"]["value"], int_dval(2))
         self.send({"cmd": "continue"})
         ev = self.recv()
         self.assertEqual(ev["event"], "exited")
@@ -807,7 +834,7 @@ class TestCallPlan(DaemonFixture):
         # Stepping past the last line of push() lands in the next user call.
         self.start_plan(MIN_STACK_CODE, MIN_STACK_META, MIN_STACK_TC, breakpoints=[8])
         s1 = self.recv()
-        self.assertEqual((s1["line"], s1["locals"]["value"]), (8, 5))
+        self.assertEqual((s1["line"], s1["locals"]["value"]), (8, int_dval(5)))
         seen = []
         for _ in range(10):
             self.send({"cmd": "stepOver"})
@@ -815,7 +842,7 @@ class TestCallPlan(DaemonFixture):
             if ev["event"] != "stopped":
                 break
             seen.append((ev["function"], ev["line"]))
-            if ev["function"] == "push" and ev["locals"].get("value") == 2:
+            if ev["function"] == "push" and ev["locals"].get("value") == int_dval(2):
                 break
         self.assertIn(("push", 7), seen, f"never reached the second push: {seen}")
         ev = self.run_to_exit()

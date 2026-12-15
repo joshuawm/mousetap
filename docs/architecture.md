@@ -21,6 +21,8 @@ Only the active process reads protocol input. The worker inherits any bytes
 read ahead by the parent, then returns its unread bytes through a pipe.
 The parent replaces its copy before reading the next command. Python polls
 for breakpoint edits on the first traced line and periodically during execution.
+The worker queues inspection and step or continue commands until a pause.
+Stop and restart bypass this queue. Unused pause commands expire with the worker.
 
 Java, Kotlin and Scala keep one compilation and open a new class loader
 per execution. Java includes the generated Node shape in the cache key.
@@ -33,6 +35,9 @@ Each run passes input values to a fresh worker in the loader's isolate group.
 Workers share compiled code and have independent static fields. Each worker
 uses its own port for output, results, errors and exit notifications. Stop
 kills the worker and waits for its exit before acknowledging cancellation.
+After receiving a result, the daemon waits up to five seconds for the worker
+to finish so it can collect delayed output. If timers keep the worker alive,
+the daemon kills it and confirms exit before reporting the saved result and output.
 An exception during a debug command ends that run. If the daemon cannot
 confirm worker exit within five seconds of killing it, it reports a runtime
 error so the manager discards the VM. Snapshot warmup discards its loader
@@ -51,6 +56,8 @@ backends can finish or reach a breakpoint while a stop is pending. Once
 until the backend sends `cancelled` after cleanup. A guest's own `quit`
 command can shut down its daemon and is never used for this handshake.
 Repeated stop requests share the same handshake and each receive a reply.
+When a new start switches runtime groups, the manager discards any queued
+restart and acknowledges pending stops before starting the new runtime.
 
 An error or two seconds without confirmation during execution discards the runtime. A queued
 restart then creates a fresh adapter. Stop during initialization, switching

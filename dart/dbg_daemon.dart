@@ -531,7 +531,7 @@ Future<Map<String, dynamic>?> handleStart(Map<String, dynamic> msg, DebugRun run
   }
 
   final errors = <String>[];
-  dynamic retVal;
+  Map? result;
   run.events.listen((event) {
     if (event == null) {
       if (!run.exited.isCompleted) run.exited.complete();
@@ -540,7 +540,7 @@ Future<Map<String, dynamic>?> handleStart(Map<String, dynamic> msg, DebugRun run
       errors.add(event.first.toString());
       queue.close();
     } else if (event is Map) {
-      retVal = event['result'];
+      result = event;
       queue.close();
     } else {
       outBuf.writeln(event);
@@ -731,12 +731,16 @@ Future<Map<String, dynamic>?> handleStart(Map<String, dynamic> msg, DebugRun run
   }
 
   if (run.cancelled) return null;
-  await run.exited.future.timeout(const Duration(seconds: 5));
+  try {
+    await run.exited.future.timeout(const Duration(seconds: 5));
+  } on TimeoutException {
+    if (result == null) rethrow;
+  }
 
   final err = errors.join('\n').trim();
   final exitEv = <String, dynamic>{
     'event': 'exited',
-    'returnValue': retVal,
+    'returnValue': result?['result'],
     'stdout': drainStdout(),
     'error': err.isNotEmpty ? err : null,
   };

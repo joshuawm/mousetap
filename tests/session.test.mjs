@@ -255,6 +255,26 @@ test("cancelling a queued restart or disconnecting never resurrects a run", asyn
   assert.equal(instances[0].commands.length, 4);
 });
 
+test("switching runtime groups acknowledges pending stops without starting the queued run", async context => {
+  const { manager, instances, events } = fixture();
+  context.after(() => manager.close());
+  const ruby = profiles.full.find(spec => spec.id === "ruby");
+  await manager.handle(start, python);
+  const [previous] = instances;
+  await manager.handle({ ...start, cmd: "stop", requestId: 2 });
+  await manager.handle({ ...start, cmd: "quit", requestId: 3 });
+  await manager.handle({ ...start, runId: "queued", requestId: 4 }, python);
+  await manager.handle({ ...start, runId: "ruby", requestId: 5, payload: { language: "ruby" } }, ruby);
+  previous.onEvent({ event: "cancelled" });
+  instances[1].onEvent({ event: "exited" });
+  assert.equal(previous.disposed, true);
+  assert.equal(instances.length, 2);
+  assert.deepEqual(previous.commands.map(command => command.cmd), ["start", "stop"]);
+  assert.deepEqual(events.map(reply => [reply.runId, reply.requestId, reply.event.event]), [
+    ["first", 2, "cancelled"], ["first", 3, "cancelled"], ["ruby", 5, "exited"],
+  ]);
+});
+
 test("language changes and disposable CDP targets release the old adapter", async () => {
   const { manager, instances } = fixture();
   const javascript = profiles.full.find(spec => spec.id === "javascript");

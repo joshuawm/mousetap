@@ -173,8 +173,11 @@ export class SessionManager {
           return;
         }
         const warm = run?.state === "idle" && run.spec.group === spec.group ? run.adapter : undefined;
-        clearTimeout(run?.timer);
-        if (!warm) void this.release(sessionId);
+        if (warm) clearTimeout(run?.timer);
+        else if (run?.stopping) {
+          run.stopping.next = undefined;
+          this.finishStop(run, false);
+        } else if (run) void this.release(sessionId);
         const active: Run = {
           start: message, spec, state: "preparing", pauseId: 0, evaluations: [], expansions: new Map(),
         };

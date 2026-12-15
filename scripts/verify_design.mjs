@@ -254,6 +254,23 @@ async function verifyForkInput(language, send, expect) {
   if (language === "python") {
     await send(command, { cmd: "setBreakpoints", breakpoints: [] });
     assert.deepEqual((await expect("exited")).returnValue, [null, null, 11]);
+    const loop = {
+      cmd: "start", language, breakpoints: [6], testCase: "1500",
+      metaData: { name: "answer", params: [{ type: "integer" }], return: { type: "integer" } },
+      code: `class Solution:
+    def answer(self, count):
+        total = 0
+        for index in range(count):
+            total += 1
+        return total`,
+    };
+    await send(loop, { cmd: "continue" });
+    assert.equal((await expect("stopped")).line, 6);
+    assert.equal((await expect("exited")).returnValue, 1500);
+  } else {
+    await send({ cmd: "stop" }, { ...command, breakpoints: [] });
+    await expect("cancelled");
+    assert.deepEqual((await expect("exited")).returnValue, [null, null, 11]);
   }
 }
 
@@ -315,6 +332,27 @@ async function verifyDartAbort(send, expect) {
   const result = await expect("exited");
   assert.equal(result.returnValue, 42);
   assert.equal(result.stdout.trim(), "41");
+
+  const timer = {
+    ...probe,
+    code: `import 'dart:async';
+class Solution {
+  int answer(int seed) {
+    print(seed);
+    if (seed == 0) Timer.periodic(Duration(seconds: 1), (_) {});
+    if (seed == 1) Timer(Duration(milliseconds: 100), () => print('later'));
+    return seed + 42;
+  }
+}`,
+  };
+  await send(timer);
+  const lingering = await expect("exited");
+  assert.equal(lingering.returnValue, 42);
+  assert.equal(lingering.stdout.trim(), "0");
+  await send({ ...timer, testCase: "1" });
+  const delayed = await expect("exited");
+  assert.equal(delayed.returnValue, 43);
+  assert.equal(delayed.stdout.trim(), "1\nlater");
 }
 
 async function verifyRustBorrows(send, expect) {

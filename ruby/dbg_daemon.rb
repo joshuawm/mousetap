@@ -505,6 +505,8 @@ while (line = read_protocol_line)
   case msg["cmd"]
   when "quit"
     break
+  when "stop"
+    emit({ "event" => "cancelled" })
   when "start"
     reader, writer = IO.pipe
     pid = Process.fork do

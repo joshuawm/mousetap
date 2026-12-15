@@ -295,6 +295,7 @@ class LeetCodeDebugger(bdb.Bdb):
         self.tree_cls: Any = None
         self.list_cls: Any = None
         self.input_buffer = bytearray()
+        self._pause_commands = collections.deque()
         self.daemon_quitting = False
         self.pending_start: Optional[Dict[str, Any]] = None
         self._stepping = False  # stepOver / stepInto active
@@ -349,9 +350,8 @@ class LeetCodeDebugger(bdb.Bdb):
                         self.pending_start = msg
                     self.daemon_quitting = cmd == "quit"
                     return
-                elif self._steps == 1 and self.breaks:
-                    self.input_buffer[:0] = raw + b"\n"
-                    return
+                elif cmd in ("continue", "stepOver", "stepInto", "stepOut", "eval", "expand"):
+                    self._pause_commands.append(raw)
         except Exception:
             pass
 
@@ -542,7 +542,7 @@ class LeetCodeDebugger(bdb.Bdb):
 
         while True:
             try:
-                line = self.read_line()
+                line = self._pause_commands.popleft() if self._pause_commands else self.read_line()
             except Exception:
                 line = ""
             if not line:
