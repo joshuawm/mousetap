@@ -95,9 +95,30 @@ article { margin: 0 17px; }
 article + article { border-top: 1px solid var(--rule); }
 .row { min-height: 55px; gap: 16px; padding: 10px 0; }
 .identity { min-width: 0; gap: 12px; font-size: 15px; font-weight: 580; }
-.logos { display: flex; align-items: center; flex: none; }
-.logos img { width: 25px; height: 25px; object-fit: contain; border-radius: 3px; }
-.logos img + img { margin-left: 3px; }
+.logos {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  width: 2em;
+  gap: .18em;
+}
+.logos img {
+  flex: none;
+  width: var(--icon-size, 1em);
+  height: var(--icon-size, 1em);
+  object-fit: contain;
+  border-radius: 3px;
+}
+:is([data-language="python"], [data-language="kotlin"], [data-language="java"],
+    [data-language="go"], [data-language="php"], [data-language="erlang"]) .logos {
+  --icon-size: 1.14em;
+}
+:is([data-language="swift"], [data-language="ruby"], [data-language="racket"]) .logos {
+  --icon-size: .92em;
+}
+[data-language="javascript"] .logos { --icon-size: .86em; }
 .meta, .actions, .progress, .space, #total, #storage-status {
   color: var(--secondary);
   font-size: 13px;
@@ -112,7 +133,7 @@ article + article { border-top: 1px solid var(--rule); }
 .remove { border-color: transparent; font-weight: 500; }
 .remove:hover:enabled, .failure, #alert { color: var(--danger); }
 .engine {
-  margin: -1px 0 15px 65px;
+  margin: -1px 0 15px 56px;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 6px 12px;
@@ -153,7 +174,7 @@ progress { display: block; width: 100%; height: 7px; margin-top: 3px; accent-col
   article { margin-inline: 11px; }
   .row { gap: 7px; flex-wrap: wrap; }
   .identity { font-size: 14px; gap: 7px; }
-  .logos img { width: 21px; height: 21px; }
+  .logos { font-size: 19px; }
   .meta { font-size: 12px; }
   .actions { margin-left: auto; }
   .meta + .actions { margin-left: 0; }

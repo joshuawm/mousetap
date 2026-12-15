@@ -83,7 +83,9 @@ function renderRow(language, ids) {
   const identity = element("div", "identity");
   const logos = element("div", "logos");
   logos.setAttribute("aria-hidden", "true");
-  for (const item of ids) {
+  const iconIds = id === "cpp" ? [id] : ids;
+  if (id === "cpp") identity.title = text("sharedCPack");
+  for (const item of iconIds) {
     const icon = new Image();
     const name = item === "cpp" ? "cplusplus" : item;
     icon.src = `languages/${name}/${name}-original.svg`;

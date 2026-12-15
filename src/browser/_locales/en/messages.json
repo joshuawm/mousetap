@@ -23,6 +23,7 @@
   "available": { "message": "Available" },
   "loading": { "message": "Loading languages…" },
   "builtIn": { "message": "Built in" },
+  "sharedCPack": { "message": "C and C++ share this language pack." },
   "engine": { "message": "Debug engine" },
   "chromeEngine": { "message": "Chrome V8 (default)" },
   "chromeHint": { "message": "Uses Chrome’s native engine. Chrome shows a banner while debugging." },

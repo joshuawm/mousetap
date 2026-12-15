@@ -23,6 +23,7 @@
   "available": { "message": "可安装" },
   "loading": { "message": "正在读取语言列表…" },
   "builtIn": { "message": "内置" },
+  "sharedCPack": { "message": "C 和 C++ 共用这个语言包。" },
   "engine": { "message": "调试引擎" },
   "chromeEngine": { "message": "Chrome V8（默认）" },
   "chromeHint": { "message": "使用 Chrome 原生引擎，调试时浏览器会显示调试提示条。" },
