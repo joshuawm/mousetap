@@ -3,7 +3,7 @@ import {
 } from "./adapters/opfs_asset_store.js";
 import { packageLanguages } from "./asset_store.js";
 
-const { names, text, size, showProgress, installError } = globalThis.MousetapLanguages;
+const { names, text, size, showProgress, installError, languageIdentity } = globalThis.MousetapLanguages;
 const definitions = Object.values(globalThis.LC_LANGUAGES);
 const byId = id => document.getElementById(id);
 const list = byId("list");
@@ -80,20 +80,7 @@ function renderRow(language, ids) {
   const article = element("article");
   article.dataset.language = id;
   const row = element("div", "row");
-  const identity = element("div", "identity");
-  const logos = element("div", "logos");
-  logos.setAttribute("aria-hidden", "true");
-  const iconIds = id === "cpp" ? [id] : ids;
-  if (id === "cpp") identity.title = text("sharedCPack");
-  for (const item of iconIds) {
-    const icon = new Image();
-    const name = item === "cpp" ? "cplusplus" : item;
-    icon.src = `languages/${name}/${name}-original.svg`;
-    icon.alt = names[item];
-    logos.append(icon);
-  }
-  identity.append(logos, element("span", "", title));
-  row.append(identity);
+  row.append(languageIdentity(ids));
   article.append(row);
   if (status === "built-in") {
     row.append(element("span", "meta ready", `✓ ${text("builtIn")}`));

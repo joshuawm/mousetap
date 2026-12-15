@@ -29,5 +29,25 @@
     if (/quota/i.test(message)) return text("spaceError");
     return text("downloadError");
   }
-  globalThis.MousetapLanguages = { names, text, size, showProgress, installError };
+  function languageIdentity(ids) {
+    const identity = document.createElement("div");
+    identity.className = "identity";
+    const logos = document.createElement("div");
+    logos.className = "logos";
+    logos.setAttribute("aria-hidden", "true");
+    const sharedC = ids.includes("cpp") && ids.includes("c");
+    if (sharedC) identity.title = text("sharedCPack");
+    for (const id of sharedC ? ["cpp"] : ids) {
+      const icon = new Image();
+      const name = id === "cpp" ? "cplusplus" : id;
+      icon.src = `languages/${name}/${name}-original.svg`;
+      icon.alt = names[id];
+      logos.append(icon);
+    }
+    const label = document.createElement("span");
+    label.textContent = ids.map(id => names[id]).join(" / ");
+    identity.append(logos, label);
+    return identity;
+  }
+  globalThis.MousetapLanguages = { names, text, size, showProgress, installError, languageIdentity };
 })();

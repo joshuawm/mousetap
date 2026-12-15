@@ -1,6 +1,6 @@
 # Chrome Web Store & Microsoft Edge Add-ons Submission Kit
 
-Ready-to-paste copy, permission justifications, privacy answers, and reviewer notes for submitting **Mousetap (Store profile, v0.2.4)**.
+Ready-to-paste copy, permission justifications, privacy answers, and reviewer notes for submitting **Mousetap (Store profile, v0.2.5)**.
 
 ---
 
@@ -135,7 +135,7 @@ function twoSum(nums, target) {
 - [ ] **Store Icon**: `src/browser/icons/icon128.png` (128×128 PNG, already present)
 - [ ] **Screenshots** — Use the five `1280×800` PNGs in [English](store-assets/en/) or [Simplified Chinese](store-assets/zh/) for the corresponding locale. Upload in filename order.
 - [ ] **Small promo tile** — [440×280 PNG](store-assets/promo-440x280.png) for both languages.
-- [ ] **Store package** — Run `npm run build` and `npm run verify:release`. Confirm the names and summaries in both `_locales` folders inside `dist/mousetap-store-0.2.4.zip` match the copy above before uploading to Chrome or Edge.
+- [ ] **Store package** — Run `npm run build` and `npm run verify:release`. Confirm the names and summaries in both `_locales` folders inside `dist/mousetap-store-0.2.5.zip` match the copy above before uploading to Chrome or Edge.
 
 | Order | Screenshot | Capture |
 | --- | --- | --- |

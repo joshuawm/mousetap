@@ -1,0 +1,41 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mousetap</title>
+  <link rel="icon" href="icons/icon48.png">
+  <link rel="stylesheet" href="manager.css">
+  <link rel="stylesheet" href="languages.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon128.png" width="36" height="36" alt="">
+      <strong data-text="managerBrand"></strong>
+      <span id="edition"></span>
+    </header>
+    <h1 id="title" data-text="storeTitle"></h1>
+    <p id="subtitle"></p>
+    <ul id="languages" class="group" aria-labelledby="title"></ul>
+    <p class="engine-note" data-text="storeEngineNote"></p>
+    <section class="guide">
+      <div>
+        <h2 data-text="tryDebug"></h2>
+        <p><span data-text="setBreakpoint"></span> <span class="debug"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path fill="currentColor" d="M2 1 11 6 2 11Z"/></svg><span data-text="debugAction"></span></span> <span data-text="stepCode"></span></p>
+      </div>
+      <a id="try" target="_blank" rel="noopener noreferrer">
+        <span data-text="openExample"></span>
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" stroke-linecap="round" stroke-width="1.6" fill="none"><path d="M4 12 12 4M5 4h7v7"/></svg>
+      </a>
+    </section>
+    <footer>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55" fill="none"><rect x="2" y="3" width="16" height="11" rx="2"/><path d="M10 14v3m-4 0h8M7 8l2 2 4-4"/></svg>
+      <span data-text="localOnly"></span>
+    </footer>
+  </main>
+  <script src="registry.js"></script>
+  <script src="language_ui.js"></script>
+  <script type="module" src="languages.js"></script>
+</body>
+</html>

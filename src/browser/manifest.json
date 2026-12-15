@@ -3,7 +3,7 @@
   "default_locale": "en",
   "name": "__MSG_extName__",
   "short_name": "__MSG_extShortName__",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "__MSG_extDescription__",
   "permissions": [
     "offscreen",

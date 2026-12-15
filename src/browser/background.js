@@ -141,10 +141,8 @@ async function route(client, message) {
 }
 
 chrome.action.onClicked.addListener(tab => {
-  if (globalThis.LC_PROFILE === "full") {
-    void openManagerTab();
-    return;
-  }
+  if (globalThis.LC_PROFILE === "full") return openManagerTab();
+  if (globalThis.LC_PROFILE === "store") return chrome.runtime.openOptionsPage();
   if (tab.id != null) chrome.tabs.sendMessage(tab.id, { type: "OPEN_DEBUG" }).catch(() => {});
 });
 

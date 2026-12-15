@@ -91,6 +91,7 @@ docs/          # 架构说明、运行时升级文档与商店上架素材
 直接前往 [GitHub Releases](https://github.com/joshuawm/mousetap/releases) 下载对应安装包：
 
 - **`mousetap-store-<version>.zip`**（约 140 MB，推荐）：内置 7 门主流语言，不申请 `debugger` 权限。
+  在任意页面点击扩展图标，都可以查看内置语言并打开「两数之和」。在力扣题目页，点击编辑器中的「调试」即可开始调试。
 - **`mousetap-full-<version>.zip`**（约 30 MB）：内置 JavaScript、TypeScript 和 Python，其他 15 门语言可在题目页按需安装。点击扩展图标可管理语言包，或为 JS/TS 选择 Chrome V8 或 QuickJS。语言包从 GitHub Releases 下载，通过扩展内置的 SHA-256 校验后保存在浏览器本地。C 和 C++ 共用一个语言包。
 
 解压后打开 `chrome://extensions`（或 `edge://extensions`），开启**开发者模式**，点击**加载已解压的扩展程序**并选择包含 `manifest.json` 的目录即可。

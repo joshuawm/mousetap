@@ -33,9 +33,17 @@ for (const notice of ["LICENSE", "THIRD-PARTY.md"]) {
   cpSync(path.join(root, notice), path.join(output, notice));
 }
 if (profile === "store") {
+  cpSync(path.join(sourceRoot, "store"), output, { recursive: true });
+  const languageAssets = new Set(languages.map(spec => spec.group === "cpp" ? "cplusplus" : spec.group));
+  const sharedFiles = ["manager.css", "language_ui.js", "languages/LICENSE"];
+  for (const name of languageAssets) sharedFiles.push(`languages/${name}`);
+  for (const file of sharedFiles) {
+    cpSync(path.join(sourceRoot, "manager", file), path.join(output, file), { recursive: true });
+  }
   // Store profile uses QuickJS-ng WASM for JS/TS (zero debugger permission, zero unsafe-eval sandbox).
   const manifestPath = path.join(output, "manifest.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.options_page = "languages.html";
   manifest.permissions = (manifest.permissions || []).filter(p => p !== "debugger");
   delete manifest.sandbox;
   if (manifest.content_security_policy) delete manifest.content_security_policy.sandbox;
