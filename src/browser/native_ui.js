@@ -63,6 +63,7 @@
     btnStop: isZh ? "停止" : "Stop",
     caseSelectTip: isZh ? "选择测试用例" : "Select test case",
     caseCustomBadge: isZh ? "自定义" : "Custom",
+    caseMissingInput: isZh ? "请先在力扣「测试用例」中打开这条用例并确认输入。" : "Open this case in LeetCode’s Testcase panel and check its input first.",
     caseEmpty: isZh ? "暂无测试用例" : "No test cases",
     watchAddVar: isZh ? "添加到监视" : "Add to Watch",
     watchAddedVar: isZh ? "已在监视中" : "In Watch",
@@ -332,6 +333,7 @@
   let casePopoverEl = null;
   let casePopoverAnchor = null; // "top" | "bottom" | null
   let casePopoverCleanup = null;
+  let refreshCasePopover = null;
   let observedTabbar = null;
   let tabbarEvents = null;
   let floatCustomPos = null; // { left, top } once user drags the floating bar
@@ -595,35 +597,20 @@
     const snap = contentApi?.getDomTestCaseSnapshot?.();
     if (!snap) return;
 
-    const { tabs, domValue } = snap;
+    const { tabs, domValue, savedCases } = snap;
     const activeIndex = tabs.length === 0 && domValue ? 0 : snap.activeIndex;
-    if (tabs.length > 0) {
-      for (let i = 0; i < tabs.length; i++) {
-        if (!state.cases[i]) {
-          state.cases[i] = {
-            label: tabs[i].label || `Case ${i + 1}`,
-            value: state.exampleValues[i] || "",
-            custom: state.exampleValues.length > 0 ? i >= state.exampleValues.length : false,
-          };
-        } else if (tabs[i].label) {
-          state.cases[i].label = tabs[i].label;
-        }
-      }
-      if (state.cases.length > tabs.length) {
-        state.cases.length = tabs.length;
-      }
+    const caseCount = Math.max(tabs.length, savedCases.length, state.exampleValues.length, activeIndex + 1);
+    for (let index = 0; index < caseCount; index++) {
+      const current = state.cases[index];
+      const saved = savedCases[index] ?? current?.value ?? state.exampleValues[index] ?? "";
+      state.cases[index] = {
+        label: tabs[index]?.label || current?.label || `Case ${index + 1}`,
+        value: index === activeIndex && domValue ? domValue : saved,
+        custom: current?.custom ?? false,
+      };
     }
-
-    if (domValue && activeIndex >= 0) {
-      if (!state.cases[activeIndex]) {
-        state.cases[activeIndex] = {
-          label: `Case ${activeIndex + 1}`,
-          value: domValue,
-          custom: state.exampleValues.length > 0 ? activeIndex >= state.exampleValues.length : false,
-        };
-      } else if (state.cases[activeIndex].value !== domValue) {
-        state.cases[activeIndex].value = domValue;
-      }
+    if (tabs.length && state.cases.length > caseCount) {
+      state.cases.length = caseCount;
     }
 
     recomputeCustomFlags();
@@ -657,12 +644,13 @@
       }
       syncCasesFromDom({ adoptActiveIndex: true });
 
-      if (state.exampleValues.length === 0 && contentApi?.fetchProblemCases) {
+      if (!quick?.exampleTestcaseList?.length && contentApi?.fetchProblemCases) {
         const fetched = await contentApi.fetchProblemCases(slug);
         if (fetched && state.slug === slug) {
           if (!state.metaData && fetched.metaData) state.metaData = fetched.metaData;
           mergeExamplesIntoCases(fetched.examples);
           syncCasesFromDom({ adoptActiveIndex: false });
+          refreshCasePopover?.();
         }
       }
     } else {
@@ -718,6 +706,7 @@
   }
 
   function closeCasePopover() {
+    refreshCasePopover = null;
     if (casePopoverCleanup) {
       casePopoverCleanup();
       casePopoverCleanup = null;
@@ -730,7 +719,7 @@
     updateCaseUi();
   }
 
-  function openCasePopover(anchorKind, anchorEl) {
+  function openCasePopover(anchorKind, anchorEl, focusIndex = state.selectedCaseIndex) {
     if (state.sessionState !== "idle" || state.starting) return;
     if (!anchorEl) return;
 
@@ -747,7 +736,7 @@
     casePopoverEl.innerHTML = "";
 
     const cases = state.cases.length > 0 ? state.cases : [{ label: "Case 1", value: "", custom: false }];
-    let focusedIdx = Math.max(0, Math.min(state.selectedCaseIndex, cases.length - 1));
+    let focusedIdx = Math.max(0, Math.min(focusIndex, cases.length - 1));
     const itemEls = [];
 
     const selectCase = (idx) => {
@@ -806,6 +795,10 @@
     });
 
     casePopoverAnchor = anchorKind;
+    refreshCasePopover = () => {
+      closeCasePopover();
+      if (anchorEl.isConnected) openCasePopover(anchorKind, anchorEl, focusedIdx);
+    };
     casePopoverEl.style.display = "block";
     casePopoverEl.style.visibility = "hidden";
 
@@ -1479,6 +1472,9 @@
       state.language = prob.language;
       mergeExamplesIntoCases(prob.exampleTestcaseList);
       const selected = getSelectedCase();
+      if (!selected.value.trim() && (selected.custom || state.selectedCaseIndex > 0)) {
+        throw new Error(`${selected.label}: ${L.caseMissingInput}`);
+      }
       const effectiveTestCase = selected.value || prob.testCase || "";
       state.runningCaseLabel = selected.label || "Case 1";
       state.runningCasePreview = formatCasePreview(effectiveTestCase, state.metaData);
@@ -2937,7 +2933,7 @@
         return;
       }
       const text = (target.textContent || "").trim();
-      if (/^(?:Case|测试样例)\s*\d+$/i.test(text) || target.closest('[data-e2e-locator="console-testcase-tab"]')) {
+      if (/^(?:Case|测试样例)\s*\d+$/i.test(text) || target.closest('[data-e2e-locator="console-testcase-tab"], [data-e2e-locator="console-testcase-tag"]')) {
         scheduleNativeCaseSync(true);
       }
     },

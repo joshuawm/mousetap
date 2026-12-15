@@ -328,6 +328,74 @@ MOCK_GRAPHQL_RESPONSE = json.dumps({
 })
 
 
+def check_initial_cases(context):
+    response = json.loads(MOCK_GRAPHQL_RESPONSE)
+    question = response["data"]["question"]
+    initial = {key: value for key, value in question.items() if key != "exampleTestcaseList"}
+    question["exampleTestcaseList"] = [question["sampleTestCase"], "[2,1,3]", "[]"]
+    for preload in ("sample", "separate", "json", "multiline", "restored"):
+        questions = [initial.copy()]
+        expected_preview = "[2,1,3]"
+        if preload == "separate":
+            questions.append({"titleSlug": question["titleSlug"], "exampleTestcaseList": question["exampleTestcaseList"]})
+        elif preload in ("json", "restored"):
+            questions[0]["jsonExampleTestcases"] = json.dumps(question["exampleTestcaseList"])
+        elif preload == "multiline":
+            questions[0].update({
+                "metaData": json.dumps({"params": [{"name": "nums"}, {"name": "target"}]}),
+                "sampleTestCase": "[2,7,11,15]\n9",
+                "exampleTestcases": "[2,7,11,15]\n9\n[3,2,4]\n6\n[3,3]\n6",
+            })
+            expected_preview = "nums=[3,2,4], target=6"
+        queries = [{"state": {"data": {"question": item}}} for item in questions]
+        data = json.dumps({"props": {"pageProps": {"dehydratedState": {"queries": queries}}}})
+        html = MOCK_LEETCODE_HTML.replace("</head>", f'<script id="__NEXT_DATA__" type="application/json">{data}</script></head>')
+        if preload in ("json", "multiline"):
+            html = html.replace('data-e2e-locator="console-testcase-input"', 'hidden')
+        elif preload == "restored":
+            tags = "".join(f'<button data-e2e-locator="console-testcase-tag">Case {number}</button>' for number in range(1, 5))
+            html = html.replace('<div id="native-result-placeholder"', tags + '<div id="native-result-placeholder"')
+        else:
+            html = html.replace('<div id="native-result-placeholder"', '<button role="tab">Case 1</button><div id="native-result-placeholder"')
+        pending = []
+        page = context.new_page()
+        try:
+            page.route("https://leetcode.cn/graphql", lambda route: pending.append(route))
+            page.route("https://leetcode.cn/problems/**", lambda route: route.fulfill(content_type="text/html", body=html))
+            page.goto("https://leetcode.cn/problems/invert-binary-tree/", wait_until="domcontentloaded")
+            if preload == "restored":
+                page.evaluate("""() => sessionStorage.setItem('QD_TESTCASE_CACHE_invert-binary-tree',
+                    JSON.stringify([['[0]'], ['[2,1,3]'], ['[]'], ['[9,5,12]']]))""")
+                page.reload(wait_until="domcontentloaded")
+            dropdown = page.locator("#lc-debug-native-btn .lc-dbg-split-drop")
+            dropdown.click(timeout=5000)
+            options = page.locator("#lc-debug-case-popover [role=option]")
+            if preload == "restored":
+                expect(options).to_have_count(4)
+                expect(options.first).to_contain_text(question["sampleTestCase"])
+                expect(options.last).to_contain_text("root=[9,5,12]")
+                options.last.click()
+                page.locator("#lc-debug-native-btn .lc-dbg-split-main").click()
+                expect(page.locator("#p-result")).to_contain_text("[9,12,5]", timeout=15000)
+                continue
+            if preload == "sample":
+                expect(options).to_have_count(1)
+                assert len(pending) == 1
+                pending.pop().fulfill(json=response)
+            expect(options).to_have_count(3)
+            expect(options.nth(1)).to_contain_text(expected_preview)
+            expect(options.locator(".lc-dbg-case-opt-badge")).to_have_count(0)
+            options.nth(1).click()
+            expect(page.locator(".lc-dbg-case-tag")).to_have_text("Case 2")
+            dropdown.click()
+            expect(options).to_have_count(3)
+            expect(options.nth(1)).to_have_attribute("aria-selected", "true")
+            assert not pending
+        finally:
+            page.close()
+    print("[PASS] Complete case picker before opening LeetCode's test case panel.")
+
+
 def run_test():
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
@@ -341,6 +409,7 @@ def run_test():
             viewport={"width": 1366, "height": 840},
         )
         try:
+            check_initial_cases(ctx)
             page = ctx.new_page()
             panel = page.locator("#lc-debug-panel-host")
             result = panel.locator("#p-result")

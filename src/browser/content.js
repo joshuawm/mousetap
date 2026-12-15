@@ -161,10 +161,25 @@
     );
   }
 
+  function readSavedTestCases() {
+    const slug = getProblemSlug();
+    if (!slug) return [];
+    try {
+      const cases = JSON.parse(sessionStorage.getItem(`QD_TESTCASE_CACHE_${slug}`));
+      if (!Array.isArray(cases)) return [];
+      return cases.map(fields => {
+        if (!Array.isArray(fields) || !fields.every(value => typeof value === "string")) return null;
+        return fields.join("\n");
+      });
+    } catch {
+      return [];
+    }
+  }
+
   function getDomTestCaseSnapshot() {
     const domValue = extractTestCaseFromDom();
     const candidates = document.querySelectorAll(
-      '[data-e2e-locator="console-testcase-tab"], button, [role="tab"], div.cursor-pointer'
+      '[data-e2e-locator="console-testcase-tab"], [data-e2e-locator="console-testcase-tag"], button, [role="tab"], div.cursor-pointer'
     );
     const tabs = [];
     const seen = new Set();
@@ -189,7 +204,7 @@
     }
     let activeIndex = tabs.findIndex((t) => t.active);
     if (activeIndex < 0 && tabs.length > 0) activeIndex = 0;
-    return { tabs, activeIndex, domValue };
+    return { tabs, activeIndex, domValue, savedCases: readSavedTestCases() };
   }
 
   async function fetchProblemGraphQL(titleSlug) {
@@ -239,6 +254,33 @@
     return normalized;
   }
 
+  function readExampleCases(question) {
+    const direct = question.exampleTestcaseList;
+    if (Array.isArray(direct) && direct.length) return direct;
+
+    let cases = question.jsonExampleTestcases;
+    if (typeof cases === "string") {
+      try {
+        cases = JSON.parse(cases);
+      } catch {
+        cases = null;
+      }
+    }
+    if (Array.isArray(cases) && cases.length && cases.every(value => typeof value === "string")) {
+      return cases;
+    }
+
+    if (!question.sampleTestCase || typeof question.exampleTestcases !== "string") return [];
+    const sample = question.sampleTestCase.trim().split(/\r?\n/);
+    const lines = question.exampleTestcases.trim().split(/\r?\n/);
+    if (lines.length % sample.length || !sample.every((line, index) => line === lines[index])) return [];
+    const examples = [];
+    for (let index = 0; index < lines.length; index += sample.length) {
+      examples.push(lines.slice(index, index + sample.length).join("\n"));
+    }
+    return examples;
+  }
+
   function normalizeQuestion(q, titleSlug) {
     let metaData = null;
     if (typeof q.metaData === "string" && q.metaData.trim()) {
@@ -255,7 +297,7 @@
       titleSlug: q.titleSlug || titleSlug,
       metaData,
       sampleTestCase: q.sampleTestCase || "",
-      exampleTestcaseList: Array.isArray(q.exampleTestcaseList) ? q.exampleTestcaseList : [],
+      exampleTestcaseList: readExampleCases(q),
       codeSnippets: Array.isArray(q.codeSnippets) ? q.codeSnippets : [],
     };
   }
@@ -265,12 +307,16 @@
     if (!data) return null;
     try {
       const queries = JSON.parse(data).props.pageProps.dehydratedState.queries;
+      let metadata;
+      let examples = [];
       for (const query of queries) {
         const question = query.state?.data?.question;
-        if (question?.titleSlug !== slug || !question.metaData) continue;
+        if (question?.titleSlug !== slug) continue;
         const normalized = normalizeQuestion(question, slug);
-        if (normalized.metaData) return normalized;
+        if (normalized.metaData && !metadata) metadata = normalized;
+        if (normalized.exampleTestcaseList.length > examples.length) examples = normalized.exampleTestcaseList;
       }
+      if (metadata) return { ...metadata, exampleTestcaseList: examples };
     } catch {
       return null;
     }
@@ -289,14 +335,13 @@
     const targetSlug = slug || getProblemSlug();
     if (!targetSlug) return null;
     let q = getCachedOrPageQuestion(targetSlug);
-    if (!q) {
+    if (!q?.exampleTestcaseList?.length) {
       try {
         q = await fetchProblemGraphQL(targetSlug);
       } catch {
-        q = null;
+        if (!q) return null;
       }
     }
-    if (!q) return null;
     const examples =
       q.exampleTestcaseList && q.exampleTestcaseList.length > 0
         ? q.exampleTestcaseList
