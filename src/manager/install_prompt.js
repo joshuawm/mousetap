@@ -1,5 +1,5 @@
 (() => {
-  const { names, text, size, showProgress, installError } = globalThis.MousetapLanguages;
+  const { names, text, size, showProgress, installError, watchInstalls } = globalThis.MousetapLanguages;
 
   globalThis.ensureLanguageInstalled = async (language, signal) => {
     const info = await chrome.runtime.sendMessage({ type: "LANGUAGE_STATUS", language }).catch(() => null);
@@ -58,22 +58,19 @@
       manage.textContent = text("manageAll");
       cancel.textContent = text("cancel");
       let port;
-      let heartbeat;
-      function disconnect() {
-        clearInterval(heartbeat);
-        port?.disconnect();
-        port = null;
-      }
+      let active = false;
+      install.disabled = true;
       function finish(ready) {
         signal.removeEventListener("abort", dismiss);
-        disconnect();
+        port?.disconnect();
         dialog.close();
         host.remove();
         resolve(ready);
       }
       const dismiss = () => finish(false);
       function failed(message) {
-        disconnect();
+        active = false;
+        cancel.textContent = text("cancel");
         find("#progress").hidden = true;
         find("#error").textContent = installError(message);
         find("details").hidden = !message;
@@ -82,38 +79,48 @@
         install.textContent = text("retry");
         install.focus();
       }
-      install.onclick = event => {
-        if (!event.isTrusted || port) return;
+      function show(progress) {
+        active = true;
         install.hidden = true;
-        cancel.focus();
+        cancel.textContent = text("cancelDownload");
         find("#error").textContent = "";
         find("details").hidden = true;
         find("#progress").hidden = false;
-        const show = progress => showProgress(find("progress"), find("#label"), progress);
+        showProgress(find("progress"), find("#label"), progress);
+      }
+      install.onclick = event => {
+        if (!event.isTrusted || active || !port) return;
         show();
-        try {
-          port = chrome.runtime.connect({ name: "lc-language-install" });
-          port.onDisconnect.addListener(() => failed(chrome.runtime.lastError?.message || ""));
-          port.onMessage.addListener(message => {
-            if (message.done) finish(true);
-            else if (message.error) failed(message.error);
-            else show(message.progress);
-          });
-          port.postMessage({ language });
-          heartbeat = setInterval(() => port.postMessage({ heartbeat: true }), 20000);
-        } catch (error) {
-          failed(error.message);
-        }
+        cancel.focus();
+        port.postMessage({ action: "start", language });
       };
       manage.onclick = () => {
         void chrome.runtime.sendMessage({ type: "OPEN_LANGUAGE_MANAGER" });
         dismiss();
       };
-      cancel.onclick = dismiss;
+      cancel.onclick = () => {
+        if (active) port?.postMessage({ action: "cancel", language });
+        dismiss();
+      };
       dialog.oncancel = dismiss;
       signal.addEventListener("abort", dismiss, { once: true });
       document.body.append(host);
       dialog.showModal();
+      watchInstalls(message => {
+        if (globalThis.LC_LANGUAGES[message.language]?.group !== globalThis.LC_LANGUAGES[language].group) return;
+        if (message.done) finish(true);
+        else if (message.cancelled) dismiss();
+        else if (message.error) failed(message.error);
+        else show(message.progress);
+      }, () => {
+        install.disabled = true;
+        failed(text("loadError"));
+      }).then(connection => {
+        if (!host.isConnected) return connection.disconnect();
+        port = connection;
+        install.disabled = false;
+        install.focus();
+      }, error => failed(error.message));
     });
   };
 })();

@@ -45,4 +45,5 @@ function connect() {
   });
 }
 
+if (globalThis.LC_PROFILE === "full") await import("./install_host.js");
 connect();

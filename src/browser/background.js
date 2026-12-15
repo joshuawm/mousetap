@@ -3,7 +3,7 @@
 import { CdpJsAdapter } from "./adapters/cdp_adapter.js";
 import "./registry.js";
 import { SessionManager } from "./session.js";
-import { DEFAULT_JS_BACKEND, getLanguageState, getSettings, installLanguage } from "./adapters/opfs_asset_store.js";
+import { DEFAULT_JS_BACKEND, getLanguageState, getSettings, recordInstallation } from "./adapters/opfs_asset_store.js";
 
 // ============================================================================
 // Offscreen Document lifecycle
@@ -146,7 +146,19 @@ chrome.action.onClicked.addListener(tab => {
   if (tab.id != null) chrome.tabs.sendMessage(tab.id, { type: "OPEN_DEBUG" }).catch(() => {});
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (globalThis.LC_PROFILE === "full" && message?.type === "LANGUAGE_INSTALL_READY") {
+    ensureOffscreenPort().then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
+  if (globalThis.LC_PROFILE === "full" && message?.type === "LANGUAGE_INSTALLED" &&
+      sender.url === chrome.runtime.getURL("offscreen.html")) {
+    recordInstallation(message.language).then(
+      () => sendResponse({ ok: true }),
+      error => sendResponse({ error: error.message }),
+    );
+    return true;
+  }
   if (globalThis.LC_PROFILE === "full" && message?.type === "LANGUAGE_STATUS") {
     getLanguageState(message.language).then(
       info => sendResponse(info && { status: info.status, missingBytes: info.missingBytes }),
@@ -166,30 +178,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 chrome.runtime.onConnect.addListener(port => {
-  if (globalThis.LC_PROFILE === "full" && port.name === "lc-language-install") {
-    const controller = new AbortController();
-    port.onDisconnect.addListener(() => controller.abort());
-    const start = async ({ language }) => {
-      port.onMessage.removeListener(start);
-      let lastProgress = 0;
-      try {
-        await installLanguage(language, {
-          signal: controller.signal,
-          onProgress(progress) {
-            if (progress.phase === "verifying" || Date.now() - lastProgress >= 150) {
-              lastProgress = Date.now();
-              port.postMessage({ progress });
-            }
-          },
-        });
-        if (!controller.signal.aborted) port.postMessage({ done: true });
-      } catch (error) {
-        if (!controller.signal.aborted) port.postMessage({ error: error.message });
-      }
-    };
-    port.onMessage.addListener(start);
-    return;
-  }
   if (port.name === "lc-debug-offscreen") {
     offscreenPort = port;
     resolveOffscreenWaiters(port);

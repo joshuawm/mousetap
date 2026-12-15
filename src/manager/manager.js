@@ -1,9 +1,9 @@
 import {
-  getManagerState, installLanguage, removeLanguage, runGarbageCollection, saveSettings,
+  getManagerState, removeLanguage, runGarbageCollection, saveSettings,
 } from "./adapters/opfs_asset_store.js";
 import { packageLanguages } from "./asset_store.js";
 
-const { names, text, size, showProgress, installError, languageIdentity } = globalThis.MousetapLanguages;
+const { names, text, size, showProgress, installError, languageIdentity, watchInstalls } = globalThis.MousetapLanguages;
 const definitions = Object.values(globalThis.LC_LANGUAGES);
 const byId = id => document.getElementById(id);
 const list = byId("list");
@@ -16,6 +16,7 @@ const statusGroup = {
   "built-in": "installed", ready: "installed", "update-required": "updates", "not-installed": "available",
 };
 let state;
+let installPort;
 let filter = "allLanguages";
 let generation = 0;
 
@@ -100,7 +101,7 @@ function renderRow(language, ids) {
     task.paint = () => showProgress(bar, label, task.progress);
     task.paint();
     row.append(container);
-    actions.append(action("cancel", "", title, () => task.controller.abort()));
+    actions.append(action("cancel", "", title, () => installPort.postMessage({ action: "cancel", language: id })));
   } else {
     if (status === "ready") {
       row.append(element("span", "meta ready", `✓ ${text("installed")}`));
@@ -109,7 +110,7 @@ function renderRow(language, ids) {
       const amount = size(missingBytes);
       row.append(element("span", update ? "meta required" : "meta", update ? text("updateSize", amount) : amount));
       const key = error ? "retry" : update ? "update" : "install";
-      actions.append(action(key, "install", title, () => install(id, title)));
+      actions.append(action(key, "install", title, () => installPort.postMessage({ action: "start", language: id })));
       if (error) {
         const failure = element("div", "failure", installError(error));
         failure.setAttribute("role", "alert");
@@ -178,29 +179,22 @@ function render() {
   }
 }
 
-async function install(id, title) {
-  const task = { controller: new AbortController() };
-  downloads.set(id, task);
-  failures.delete(id);
-  render();
-  let lastPaint = 0;
-  try {
-    await installLanguage(id, {
-      signal: task.controller.signal,
-      onProgress(progress) {
-        task.progress = progress;
-        if (progress.phase === "verifying" || performance.now() - lastPaint > 120) {
-          lastPaint = performance.now();
-          task.paint();
-        }
-      },
-    });
-    byId("notice").textContent = text("installedNotice", title);
-  } catch (error) {
-    if (error.name !== "AbortError") failures.set(id, error.message);
-  } finally {
-    downloads.delete(id);
-    await refresh();
+function updateInstall({ language, progress, done, error, cancelled }) {
+  failures.delete(language);
+  if (done || error || cancelled) {
+    downloads.delete(language);
+    if (error) failures.set(language, error);
+    if (done) byId("notice").textContent = text("installedNotice", names[language]);
+    void refresh();
+    return;
+  }
+  const task = downloads.get(language);
+  if (task) {
+    task.progress = progress;
+    task.paint?.();
+  } else {
+    downloads.set(language, { progress });
+    render();
   }
 }
 
@@ -262,4 +256,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void refresh();
 });
-void refresh();
+async function connectInstalls() {
+  try {
+    installPort = await watchInstalls(updateInstall, () => {
+      downloads.clear();
+      setTimeout(connectInstalls, 300);
+    });
+    await refresh();
+  } catch {
+    byId("alert").textContent = text("loadError");
+    list.replaceChildren();
+  }
+}
+void connectInstalls();

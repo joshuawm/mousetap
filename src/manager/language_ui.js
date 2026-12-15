@@ -49,5 +49,13 @@
     identity.append(logos, label);
     return identity;
   }
-  globalThis.MousetapLanguages = { names, text, size, showProgress, installError, languageIdentity };
+  async function watchInstalls(onUpdate, onDisconnect) {
+    const ready = await chrome.runtime.sendMessage({ type: "LANGUAGE_INSTALL_READY" });
+    if (!ready?.ok) throw new Error(text("loadError"));
+    const port = chrome.runtime.connect({ name: "lc-language-install" });
+    port.onMessage.addListener(onUpdate);
+    port.onDisconnect.addListener(onDisconnect);
+    return port;
+  }
+  globalThis.MousetapLanguages = { names, text, size, showProgress, installError, languageIdentity, watchInstalls };
 })();

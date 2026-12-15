@@ -320,8 +320,13 @@ async function installPackage(langId, onProgress, signal) {
     completedBytes += entry.size || bytes.byteLength;
   }
 
-  const settings = await getSettings();
   signal?.throwIfAborted();
+  const result = await chrome.runtime.sendMessage({ type: "LANGUAGE_INSTALLED", language: langId });
+  if (!result?.ok) throw new Error(result?.error || "Could not save language installation.");
+}
+
+export async function recordInstallation(langId) {
+  const settings = await getSettings();
   const ids = packageLanguages(Object.values(globalThis.LC_LANGUAGES), langId);
   const nextInstalled = [...settings.installedLanguages, ...ids];
   await saveSettings({ installedLanguages: nextInstalled });
