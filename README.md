@@ -24,8 +24,8 @@
 - **Rich Data Structure Visualization** — Automatically renders `TreeNode` as interactive SVG trees, `ListNode` as linked-list diagrams (with cycle detection), and 2D arrays as grids, alongside changed-value highlighting and paginated expansion for large collections.
 - **Watch, Console & Crash Snapshots** — Pin watch expressions that re-evaluate on every pause, view `stdout`, return/error banners, and evaluate ad-hoc expressions while paused. When code throws or crashes, Mousetap highlights the failing line and preserves local variables in a crash snapshot.
 - **100% Local Execution** — Reads the live Monaco buffer and problem metadata (GraphQL with embedded-metadata fallback) and executes entirely inside the browser via four local backends:
-  - **QuickJS-ng WASM Worker (Store JS/TS)** — In-browser QuickJS-ng WASM debugger (`qjs_dbg.wasm`) running in a Web Worker with zero `debugger` permission or `unsafe-eval` sandbox.
-  - **CDP Sandbox (Full/Dev JS/TS)** — Disposable V8 target via Chrome DevTools Protocol for JavaScript & TypeScript.
+  - **QuickJS-ng WASM Worker (Store and Full default for JS/TS)** — Runs in a Web Worker without attaching Chrome’s debugger.
+  - **CDP Sandbox (optional in Full, default in Dev)** — Disposable V8 target via Chrome DevTools Protocol for JavaScript & TypeScript.
   - **Go WASM Worker** — In-browser Go debugger (`go_dbg.wasm`) running in a Web Worker.
   - **`unkernel` Linux Guests** — Snapshot-accelerated Wasm Linux runtimes in an Offscreen document, with host WASI compilers (`llvm`, `rustc`, `swift-frontend`) for compiled languages.
 
@@ -35,8 +35,8 @@ Mousetap builds in two release profiles — **Store** (7 core languages) and **F
 
 | Language | Profile | Backend | Host WASI Modules | CallPlan | Expand | Warm Reuse |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
-| JavaScript (`js`) | Store, Full | QuickJS-ng WASM (Store) / CDP (Full) | — | ✓ | ✓ | Store ✓ / Full — |
-| TypeScript (`ts`) | Store, Full | QuickJS-ng WASM (Store) / CDP (Full) | — | ✓ | ✓ | Store ✓ / Full — |
+| JavaScript (`js`) | Store, Full | QuickJS-ng WASM / optional V8 (Full) | — | ✓ | ✓ | QuickJS ✓ / V8 — |
+| TypeScript (`ts`) | Store, Full | QuickJS-ng WASM / optional V8 (Full) | — | ✓ | ✓ | QuickJS ✓ / V8 — |
 | Go (`golang`) | Store, Full | Go WASM Worker | — | ✓ | ✓ | ✓ |
 | Python (`python3`) | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
 | Java | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |

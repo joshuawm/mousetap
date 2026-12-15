@@ -3,7 +3,7 @@
 import { CdpJsAdapter } from "./adapters/cdp_adapter.js";
 import "./registry.js";
 import { SessionManager } from "./session.js";
-import { getLanguageState, installLanguage } from "./adapters/opfs_asset_store.js";
+import { DEFAULT_JS_BACKEND, getLanguageState, getSettings, installLanguage } from "./adapters/opfs_asset_store.js";
 
 // ============================================================================
 // Offscreen Document lifecycle
@@ -88,12 +88,11 @@ function release(client) {
 }
 
 async function getJsBackendPreference() {
-  if (globalThis.LC_PROFILE !== "full" || !chrome.storage?.local) return "cdp";
+  if (globalThis.LC_PROFILE !== "full") return "cdp";
   try {
-    const data = await chrome.storage.local.get({ jsBackend: "cdp" });
-    return data.jsBackend === "qjs" ? "qjs" : "cdp";
+    return (await getSettings()).jsBackend;
   } catch {
-    return "cdp";
+    return DEFAULT_JS_BACKEND;
   }
 }
 

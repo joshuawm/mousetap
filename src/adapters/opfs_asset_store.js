@@ -11,6 +11,7 @@ import {
 const STORE_DIR = "mousetap-store";
 const STORAGE_KEY_INSTALLED = "installedLanguages";
 const STORAGE_KEY_JS_BACKEND = "jsBackend";
+export const DEFAULT_JS_BACKEND = "qjs";
 
 let manifestPromise = null;
 
@@ -156,17 +157,17 @@ export async function readAssetJson(fileName) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
+function normalizeJsBackend(value) {
+  return value === "cdp" ? "cdp" : DEFAULT_JS_BACKEND;
+}
+
 export async function getSettings() {
-  if (typeof chrome === "undefined" || !chrome.storage?.local) {
-    return { installedLanguages: [], jsBackend: "cdp" };
-  }
-  const data = await chrome.storage.local.get({
-    [STORAGE_KEY_INSTALLED]: [],
-    [STORAGE_KEY_JS_BACKEND]: "cdp",
-  });
+  const data = typeof chrome !== "undefined" && chrome.storage?.local
+    ? await chrome.storage.local.get([STORAGE_KEY_INSTALLED, STORAGE_KEY_JS_BACKEND])
+    : {};
   return {
     installedLanguages: Array.isArray(data[STORAGE_KEY_INSTALLED]) ? data[STORAGE_KEY_INSTALLED] : [],
-    jsBackend: data[STORAGE_KEY_JS_BACKEND] === "qjs" ? "qjs" : "cdp",
+    jsBackend: normalizeJsBackend(data[STORAGE_KEY_JS_BACKEND]),
   };
 }
 
@@ -174,7 +175,7 @@ export async function saveSettings(patch) {
   if (typeof chrome === "undefined" || !chrome.storage?.local) return;
   const next = {};
   if (patch.installedLanguages !== undefined) next[STORAGE_KEY_INSTALLED] = [...new Set(patch.installedLanguages)];
-  if (patch.jsBackend !== undefined) next[STORAGE_KEY_JS_BACKEND] = patch.jsBackend === "qjs" ? "qjs" : "cdp";
+  if (patch.jsBackend !== undefined) next[STORAGE_KEY_JS_BACKEND] = normalizeJsBackend(patch.jsBackend);
   await chrome.storage.local.set(next);
 }
 

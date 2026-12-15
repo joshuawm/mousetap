@@ -25,7 +25,7 @@
   "builtIn": { "message": "Built in" },
   "sharedCPack": { "message": "C and C++ share this language pack." },
   "engine": { "message": "Debug engine" },
-  "chromeEngine": { "message": "Chrome V8 (default)" },
+  "quickEngine": { "message": "QuickJS (default)" },
   "chromeHint": { "message": "Uses Chrome’s native engine. Chrome shows a banner while debugging." },
   "quickHint": { "message": "Runs independently without Chrome’s debugging banner. Some JavaScript behavior may differ from V8." },
   "saved": { "message": "Engine saved for your next debugging session." },

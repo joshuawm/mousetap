@@ -24,8 +24,8 @@
 - **数据结构可视化** — 自动将 `TreeNode` 渲染为交互式 SVG 二叉树、`ListNode` 渲染为链表结构图（支持环检测）、二维数组渲染为网格表格；同时支持变量变化高亮与大集合分页展开。
 - **监视表达式、控制台与崩溃快照** — 支持添加固定 **监视（Watch）** 表达式并在每次暂停时自动求值；**输出** 面板展示标准输出、返回值/错误横幅并支持即时求值；发生运行时异常或崩溃时自动高亮崩溃行并冻结局部变量快照。
 - **100% 本地运行** — 读取当前 Monaco 编辑器内容与题目元数据（优先 GraphQL，支持页面内嵌元数据回退），完全在浏览器本地通过四种后端执行：
-  - **QuickJS-ng WASM Worker（Store 版 JS/TS）** — 在 Web Worker 中运行 QuickJS-ng WASM 调试器（`qjs_dbg.wasm`），无需 `debugger` 权限或 `unsafe-eval` 沙箱。
-  - **CDP 沙箱（Full/Dev 版 JS/TS）** — 通过 Chrome DevTools Protocol 附加至独立可销毁的 V8 沙箱目标，运行 JavaScript 与 TypeScript。
+  - **QuickJS-ng WASM Worker（Store 和 Full 版 JS/TS 默认引擎）** — 在 Web Worker 中运行，无需附加 Chrome 调试器。
+  - **CDP 沙箱（Full 版可选，Dev 版默认）** — 通过 Chrome DevTools Protocol 附加至独立可销毁的 V8 沙箱目标，运行 JavaScript 与 TypeScript。
   - **Go WASM Worker** — 在 Web Worker 中运行浏览器端 Go 调试器（`go_dbg.wasm`）。
   - **`unkernel` Linux 客户机** — 在 Offscreen 文档中运行基于快照加速的 Wasm Linux 运行时，并通过宿主 WASI 编译器（`llvm`、`rustc`、`swift-frontend`）支持编译型语言。
 
@@ -35,8 +35,8 @@
 
 | 语言 | 构建配置 | 调试后端 | Host WASI 模块 | CallPlan | 分页展开 | 热复用 |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
-| JavaScript (`js`) | Store, Full | QuickJS-ng WASM（Store）/ CDP（Full） | — | ✓ | ✓ | Store ✓ / Full — |
-| TypeScript (`ts`) | Store, Full | QuickJS-ng WASM（Store）/ CDP（Full） | — | ✓ | ✓ | Store ✓ / Full — |
+| JavaScript (`js`) | Store, Full | QuickJS-ng WASM / V8（Full 可选） | — | ✓ | ✓ | QuickJS ✓ / V8 — |
+| TypeScript (`ts`) | Store, Full | QuickJS-ng WASM / V8（Full 可选） | — | ✓ | ✓ | QuickJS ✓ / V8 — |
 | Go (`golang`) | Store, Full | Go WASM Worker | — | ✓ | ✓ | ✓ |
 | Python (`python3`) | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
 | Java | Store, Full | `unkernel` | — | ✓ | ✓ | ✓ |
