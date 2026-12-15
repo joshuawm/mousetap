@@ -86,9 +86,14 @@ def check_snapshot(page, line):
     assert highlighted == [line], f"Expected crash on line {line}, got {highlighted}"
 
 
+def expect_return(page, value, timeout=15000):
+    label = "返回值" if page.url.startswith("https://leetcode.cn/") else "Return"
+    expect(page.locator("#p-status")).to_have_text(f"{label} = {value}", timeout=timeout)
+
+
 def check_recovery(page, timeout=15000):
     expect(page.locator("#p-result")).to_be_visible(timeout=timeout)
-    expect(page.locator("#p-status")).to_have_text("Return = [1,2]")
+    expect_return(page, "[1,2]")
     expect(page.locator(".crash-snapshot-banner, .lc-dbg-crash-line, .lc-dbg-crash-glyph")).to_have_count(0)
     expect(page.locator("#p-vars .kv-row")).to_have_count(0)
 
@@ -110,7 +115,8 @@ def run_site(page, site, shots):
     assert page.evaluate(f"() => {MODEL}.getValue()") == SOLUTION, "Site replaced editor contents"
     debug.click()
     status = page.locator("#p-status")
-    expect(status).to_have_text("Paused at twoSum : line 4", timeout=20000)
+    chinese = site.endswith(".cn")
+    expect(status).to_have_text("twoSum · 第 4 行" if chinese else "Paused at twoSum : line 4", timeout=20000)
     print(site, "Case 2", page.locator(INPUTS).all_text_contents(), "locals", page.locator("#p-vars").inner_text())
     page.locator("#p-watch-add-btn").click()
     watch = page.locator("#p-watch-input")
@@ -118,12 +124,12 @@ def run_site(page, site, shots):
     watch.press("Enter")
     expect(page.locator("#p-watches")).to_contain_text("target=6")
     page.locator("#f-over").click()
-    expect(status).to_have_text("Paused at twoSum : line 5")
+    expect(status).to_have_text("twoSum · 第 5 行" if chinese else "Paused at twoSum : line 5")
     page.screenshot(path=shots / f"{site}-paused.png")
     line.click()
     expect(page.locator(".lc-dbg-bp-glyph")).to_have_count(0)
     page.locator("#f-continue").click()
-    expect(status).to_have_text("Return = [1,2]")
+    expect_return(page, "[1,2]")
     print(site, "PASS: JavaScript breakpoint, watch, step over, continue, Case 2 -> [1,2]")
     set_solution(page, "JavaScript", """function twoSum(nums, target) {
     const marker = target + 31;
@@ -148,7 +154,7 @@ def run_site(page, site, shots):
 }""")
     expect(page.locator(LANGUAGE)).to_have_text("TypeScript")
     debug.click()
-    expect(status).to_have_text("Return = [0,1]", timeout=15000)
+    expect_return(page, "[0,1]")
     page.screenshot(path=shots / f"{site}-typescript.png")
     print(site, "PASS: TypeScript MinPriorityQueue, duplicate values, Case 3 -> [0,1]")
 

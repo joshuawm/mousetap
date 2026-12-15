@@ -54,10 +54,18 @@ if (import.meta.main) {
       writeFileSync(input(file), bytes);
     }
   } else if (action === "verify") {
-    const images = files.filter(file => profile === "full" && file.endsWith(".erofs"));
-    const lock = verify(files.filter(file => !images.includes(file)), file => path.join(root, "dist", profile, vendor(file)));
-    const { verifyImages } = await import("./packages.mjs");
-    await verifyImages(images, path.join(root, "dist", profile, "vendor/unkernel"), lock);
+    if (profile === "full") {
+      const runtimeManifestPath = path.join(root, "dist", profile, "runtime-manifest.json");
+      const runtimeManifest = JSON.parse(readFileSync(runtimeManifestPath, "utf8"));
+      const lock = verify(runtimeManifest.bundledAssets, file => path.join(root, "dist", profile, vendor(file)));
+      for (const file of files) {
+        if (runtimeManifest.assets[file]?.sha256 !== lock.assets[file]) {
+          throw new Error(`Runtime manifest checksum mismatch: ${file}`);
+        }
+      }
+    } else {
+      verify(files, file => path.join(root, "dist", profile, vendor(file)));
+    }
   } else {
     throw new Error("Expected lock, fetch or verify");
   }

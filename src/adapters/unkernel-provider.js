@@ -18,6 +18,12 @@
  *   { event: "status", message }   // optional UI progress event (e.g. unkernel boot)
  */
 import { openDisk } from "./package-disk.js";
+import {
+  assertLanguageReady,
+  loadRuntimeManifest,
+  readAssetBytes,
+  readAssetJson,
+} from "./opfs_asset_store.js";
 
 export class DebugAdapter {
   constructor(onEvent) {
@@ -74,6 +80,11 @@ function loadWasiManifest(url) {
   if (!p) {
     p = (async () => {
       try {
+        const manifest = await loadRuntimeManifest();
+        if (manifest) {
+          const json = await readAssetJson("wasi-manifest.json");
+          if (json) return json;
+        }
         const resp = await fetch(url);
         if (!resp.ok) return null;
         return await resp.json();
@@ -103,13 +114,32 @@ function loadCompiledWasiModule(sdk, url, expectedSha256 = null) {
     return p;
   }
   p = (async () => {
-    const resp = await fetch(url);
-    if (!resp.ok) {
-      throw new Error(`Failed to fetch host WASI compiler '${url}' (HTTP ${resp.status}).`);
-    }
     const isCompressed = url.endsWith(".dr") || url.endsWith(".gz");
     if (isCompressed && typeof DecompressionStream !== "function") {
       throw new Error(`DecompressionStream is unavailable in this browser; cannot decompress '${url}'.`);
+    }
+    const manifest = await loadRuntimeManifest();
+    if (manifest) {
+      const fileName = url.split("/").pop();
+      const drBytes = await readAssetBytes(fileName);
+      if (expectedSha256) {
+        const actual = await sha256Hex(drBytes);
+        if (actual && actual !== expectedSha256) {
+          throw new Error(
+            `Host WASI compiler '${fileName}' SHA-256 mismatch (expected ${expectedSha256.slice(0, 12)}..., got ${actual.slice(0, 12)}...).`
+          );
+        }
+      }
+      if (isCompressed) {
+        const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
+        const stream = new Blob([drBytes]).stream().pipeThrough(new DecompressionStream(fmt));
+        return await sdk.prepareWasiModule(new Response(stream, { headers: { "Content-Type": "application/wasm" } }));
+      }
+      return await sdk.prepareWasiModule(drBytes);
+    }
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch host WASI compiler '${url}' (HTTP ${resp.status}).`);
     }
     if (expectedSha256) {
       const drBytes = new Uint8Array(await resp.arrayBuffer());
@@ -181,6 +211,11 @@ async function loadCompiledKernel(kernelUrl) {
   let p = compiledKernelCache.get(kernelUrl);
   if (!p) {
     p = (async () => {
+      const manifest = await loadRuntimeManifest();
+      if (manifest) {
+        const bytes = await readAssetBytes("unkernel.wasm");
+        return await WebAssembly.compile(bytes);
+      }
       const resp = await fetch(kernelUrl);
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status} fetching kernel WASM at '${kernelUrl}'`);
@@ -227,6 +262,7 @@ export class UnkernelProvider extends DebugAdapter {
   }
 
   async init() {
+    await assertLanguageReady(this.#language);
     const { sdkUrl, kernelUrl, wasiManifestUrl } = DEFAULT_UNKERNEL_CONFIG;
     const spec = globalThis.LC_LANGUAGES[this.#language].guest;
     const asset = name => `./vendor/unkernel/${name}`;
@@ -392,6 +428,22 @@ export class UnkernelProvider extends DebugAdapter {
     if (memoryDistroCache.has(url)) {
       return memoryDistroCache.get(url);
     }
+    const manifest = await loadRuntimeManifest();
+    if (manifest) {
+      const fileName = url.split("/").pop();
+      this.emit({ event: "status", message: `Loading ${this.#language} distro image...` });
+      const bytes = await readAssetBytes(fileName);
+      if (sdk?.DistroDisk && typeof sdk.DistroDisk.open === "function") {
+        const memDev = createMemoryBlockDevice(bytes, fileName);
+        const distroDisk = await sdk.DistroDisk.open(memDev, { name: fileName });
+        while (memoryDistroCache.size >= MEMORY_DISTRO_CACHE_MAX) {
+          memoryDistroCache.delete(memoryDistroCache.keys().next().value);
+        }
+        memoryDistroCache.set(url, distroDisk);
+        return distroDisk;
+      }
+      throw new Error("unkernel SDK DistroDisk.open is unavailable.");
+    }
     if (url.endsWith(".erofs.json")) {
       const response = await fetch(url);
       if (!response.ok) throw new Error(`Missing disk index: ${url}`);
@@ -463,6 +515,22 @@ export class UnkernelProvider extends DebugAdapter {
   async #loadSnapshot(sdk, url) {
     if (!url || typeof sdk.decodeSnapshot !== "function") return null;
     try {
+      const manifest = await loadRuntimeManifest();
+      if (manifest) {
+        const fileName = url.split("/").pop();
+        const raw = await readAssetBytes(fileName);
+        let bytes;
+        if (url.endsWith(".dr") || url.endsWith(".gz")) {
+          if (typeof DecompressionStream !== "function") return null;
+          const fmt = url.endsWith(".dr") ? "deflate-raw" : "gzip";
+          const ds = new DecompressionStream(fmt);
+          const stream = new Blob([raw]).stream().pipeThrough(ds);
+          bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+        } else {
+          bytes = raw;
+        }
+        return sdk.decodeSnapshot(bytes);
+      }
       const resp = await fetch(url);
       if (!resp.ok) return null;
       let bytes;

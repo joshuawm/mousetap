@@ -1,12 +1,12 @@
 {
   "extName": {
-    "message": "猫步 Mousetap - 力扣/LeetCode 本地调试与可视化"
+    "message": "猫步 Mousetap - 力扣 LeetCode 本地调试器"
   },
   "extShortName": {
     "message": "猫步"
   },
   "extDescription": {
-    "message": "在力扣网页内直接打断点单步调试：查看变量、监视表达式与树/链表可视化，支持 Python/C++/Java/JS/TS/Go/C，100% 本地运行。"
+    "message": "直接在力扣题目页打断点，逐行查看变量、二叉树和链表的变化。支持 Python、C++、Java 等 7 种语言，代码在浏览器本地运行。"
   },
   "actionTitle": {
     "message": "打开猫步"

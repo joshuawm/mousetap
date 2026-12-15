@@ -1,12 +1,12 @@
 {
   "extName": {
-    "message": "Mousetap - Local Debugger & Visualizer for LeetCode"
+    "message": "Mousetap – Local Debugger for LeetCode"
   },
   "extShortName": {
     "message": "Mousetap"
   },
   "extDescription": {
-    "message": "Local step-debugger for LeetCode: real breakpoints, variables & tree/list visualizer for Python, C++, Java, JS/TS, Go & C."
+    "message": "Debug LeetCode solutions in your browser. Set breakpoints, inspect variables, and visualize trees and linked lists as you step."
   },
   "actionTitle": {
     "message": "Open Mousetap"

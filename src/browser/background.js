@@ -86,18 +86,49 @@ function release(client) {
   offscreenPort?.postMessage({ sessionId: client.id, cmd: "disposeSession" });
 }
 
+async function getJsBackendPreference() {
+  if (globalThis.LC_PROFILE !== "full" || !chrome.storage?.local) return "cdp";
+  try {
+    const data = await chrome.storage.local.get({ jsBackend: "cdp" });
+    return data.jsBackend === "qjs" ? "qjs" : "cdp";
+  } catch {
+    return "cdp";
+  }
+}
+
+async function openManagerTab() {
+  const url = chrome.runtime.getURL("manager.html");
+  const existing = await chrome.tabs.query({ url });
+  if (existing.length > 0 && existing[0].id != null) {
+    await chrome.tabs.update(existing[0].id, { active: true });
+    if (existing[0].windowId != null) {
+      await chrome.windows.update(existing[0].windowId, { focused: true }).catch(() => {});
+    }
+    return;
+  }
+  await chrome.tabs.create({ url });
+}
+
 async function route(client, message) {
   const { cmd, runId, payload } = message;
+  let effectivePayload = payload;
   if (cmd === "start") {
     const spec = globalThis.LC_LANGUAGES[payload.language];
     if (!spec) throw new Error("Unsupported language");
-    const backend = spec.backend === "cdp" ? "cdp" : "offscreen";
+    let backend = spec.backend === "cdp" ? "cdp" : "offscreen";
+    if (spec.backend === "cdp" && (spec.id === "javascript" || spec.id === "typescript")) {
+      const pref = await getJsBackendPreference();
+      if (pref === "qjs") {
+        backend = "offscreen";
+        effectivePayload = { ...payload, jsBackend: "qjs" };
+      }
+    }
     if (client.backend && backend !== client.backend) release(client);
     client.backend = backend;
     client.runId = runId;
   }
   if (client.runId !== runId) return;
-  const request = { ...message, sessionId: client.id };
+  const request = { ...message, payload: effectivePayload, sessionId: client.id };
   if (client.backend === "cdp") {
     void cdp.handle(request, globalThis.LC_LANGUAGES[payload.language]);
   } else if ((cmd === "stop" || cmd === "quit") && !offscreenPort) {
@@ -110,7 +141,18 @@ async function route(client, message) {
 }
 
 chrome.action.onClicked.addListener(tab => {
+  if (globalThis.LC_PROFILE === "full") {
+    void openManagerTab();
+    return;
+  }
   if (tab.id != null) chrome.tabs.sendMessage(tab.id, { type: "OPEN_DEBUG" }).catch(() => {});
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === "RESET_OFFSCREEN_SESSIONS") {
+    offscreenPort?.postMessage({ cmd: "disposeAll" });
+    sendResponse({ ok: true });
+  }
 });
 
 chrome.runtime.onConnect.addListener(port => {

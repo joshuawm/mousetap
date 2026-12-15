@@ -1,15 +1,23 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { checkout, definitions, input, revision, root, vendor, verify } from "./assets.mjs";
 import { assetsFor } from "../src/core/registry.ts";
-import { packImages, verifyImages } from "./packages.mjs";
 
 const profile = process.argv[2] === "--profile" ? process.argv[3] : process.argv[2] ?? "store";
 const languages = definitions(profile);
-const assets = assetsFor(languages);
-const lock = verify(assets);
+const FULL_BUNDLED_LANGUAGES = ["javascript", "typescript", "python"];
+const allAssets = profile === "full"
+  ? [...new Set([...assetsFor(languages), "qjs_dbg.wasm"])].sort()
+  : assetsFor(languages);
+const bundledAssets = profile === "full"
+  ? [...new Set([
+      ...assetsFor(languages.filter(spec => FULL_BUNDLED_LANGUAGES.includes(spec.id))),
+      "qjs_dbg.wasm",
+    ])].sort()
+  : allAssets;
+const lock = verify(allAssets);
 if (revision() !== lock.unkernel) throw new Error(`Expected unkernel ${lock.unkernel} in ${checkout}`);
 if (execFileSync("git", ["status", "--porcelain", "--", "js"], { cwd: checkout }).length) {
   throw new Error("Uncommitted SDK changes in unkernel/js");
@@ -33,28 +41,68 @@ if (profile === "store") {
   if (manifest.content_security_policy) delete manifest.content_security_policy.sandbox;
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   rmSync(path.join(output, "cdp_sandbox.html"), { force: true });
+  rmSync(path.join(output, "manager.html"), { force: true });
+  rmSync(path.join(output, "manager.js"), { force: true });
+} else if (profile === "full") {
+  const manifestPath = path.join(output, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.permissions = [...new Set([...(manifest.permissions || []), "storage", "unlimitedStorage"])];
+  manifest.host_permissions = [
+    ...new Set([
+      ...(manifest.host_permissions || []),
+      "https://github.com/*",
+      "https://objects.githubusercontent.com/*",
+    ]),
+  ];
+  manifest.options_page = "manager.html";
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 }
 for (const directory of ["adapters", "protocol"]) {
   cpSync(path.join(sourceRoot, directory), path.join(output, directory), { recursive: true });
 }
 const registry = Object.fromEntries(languages.map(spec => [spec.id, spec]));
-const images = assets.filter(file => profile === "full" && file.endsWith(".erofs"));
-if (images.length) {
-  packImages(images, input, sdk);
-  await verifyImages(images, sdk, lock);
-  for (const spec of languages) {
-    if (spec.guest) spec.guest.image += ".json";
-  }
-}
-writeFileSync(path.join(output, "registry.js"), `globalThis.LC_LANGUAGES = ${JSON.stringify(registry, null, 2)};\n`);
+writeFileSync(
+  path.join(output, "registry.js"),
+  `globalThis.LC_PROFILE = ${JSON.stringify(profile)};\nglobalThis.LC_LANGUAGES = ${JSON.stringify(registry, null, 2)};\n`,
+);
 for (const name of readdirSync(path.join(sourceRoot, "core"))) {
   if (!name.endsWith(".ts") || name === "registry.ts") continue;
   const source = readFileSync(path.join(sourceRoot, "core", name), "utf8");
   writeFileSync(path.join(output, name.replace(/\.ts$/, ".js")), stripTypeScriptTypes(source));
 }
-for (const file of assets) {
-  if (images.includes(file)) continue;
+for (const file of bundledAssets) {
   cpSync(input(file), path.join(output, vendor(file)));
+}
+if (profile === "full") {
+  const { version } = JSON.parse(readFileSync(path.join(output, "manifest.json"), "utf8"));
+  const defaultBaseUrl = `https://github.com/joshuawm/mousetap/releases/download/runtime-assets-v${version}`;
+  const manifestAssets = Object.fromEntries(
+    allAssets.map(file => [
+      file,
+      {
+        sha256: lock.assets[file],
+        size: statSync(input(file)).size,
+        vendorPath: vendor(file),
+      },
+    ]),
+  );
+  writeFileSync(
+    path.join(output, "runtime-manifest.json"),
+    JSON.stringify(
+      {
+        profile,
+        version,
+        protocol: lock.protocol,
+        unkernel: lock.unkernel,
+        defaultBaseUrl,
+        bundledLanguages: FULL_BUNDLED_LANGUAGES,
+        bundledAssets,
+        assets: manifestAssets,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
 }
 for (const file of ["go_adapter.mjs", "wasm_exec.js"]) {
   cpSync(path.join(root, "go", file), path.join(output, "vendor/go", file));
@@ -69,7 +117,7 @@ for (const name of readdirSync(sdk).filter(name => name.endsWith(".js"))) {
   const source = readFileSync(target, "utf8");
   writeFileSync(target, source.replace(/(web-(?:wasi|cpu|worker)-entry)\.ts/g, "$1.js"));
 }
-verify(assets.filter(file => !images.includes(file)), file => path.join(output, vendor(file)));
+verify(bundledAssets, file => path.join(output, vendor(file)));
 if (profile !== "dev") {
   const { version } = JSON.parse(readFileSync(path.join(output, "manifest.json")));
   if (!/^\d+(?:\.\d+){0,3}$/.test(version)) throw new Error("Invalid extension version");

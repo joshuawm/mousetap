@@ -1,93 +1,76 @@
 # Chrome Web Store & Microsoft Edge Add-ons Submission Kit
 
-Ready-to-paste copy, permission justifications, privacy answers, and reviewer notes for submitting **Mousetap (Store profile, v0.2.2)**.
+Ready-to-paste copy, permission justifications, privacy answers, and reviewer notes for submitting **Mousetap (Store profile, v0.2.3)**.
 
 ---
 
 ## 1. Store Listing Copy
 
 ### English (`en`)
-- **Name**: `Mousetap - Local Debugger & Visualizer for LeetCode` (pulled from `manifest.json` / `_locales/en/messages.json`)
+- **Name**: `Mousetap – Local Debugger for LeetCode`
 - **Short Summary (≤ 132 chars)**:
-  `Local step-debugger for LeetCode: real breakpoints, variables & tree/list visualizer for Python, C++, Java, JS/TS, Go & C.`
+  `Debug LeetCode solutions in your browser. Set breakpoints, inspect variables, and visualize trees and linked lists as you step.`
 - **Category**: `Developer Tools`
 - **Detailed Description**:
   ```text
-  Debug your LeetCode solutions directly inside the browser with real breakpoints, step controls, and live data structure diagrams — 100% locally, with zero remote servers.
+  Got a Wrong Answer? Pause your solution right on the LeetCode problem page and find the first step where the values differ from what you expected. No need to copy code into an IDE.
 
-  HOW IT WORKS
-  1. Open any problem on leetcode.com or leetcode.cn.
-  2. Click the editor gutter (left of the line numbers) to set red breakpoints.
-  3. Click "Debug" in the top toolbar and step through your code with Continue (F8), Step Over (F10), Step Into (F11), and Step Out (Shift+F11).
+  Try it on Invert Binary Tree
+  1. Open problem 226 on leetcode.com or leetcode.cn and write your solution.
+  2. Click to the left of the line number where you swap the children. A red dot marks your breakpoint.
+  3. Click Debug next to Run and Submit. When execution pauses, press F10 to step over the swap and watch the branches change.
 
-  SUPPORTED LANGUAGES (7 BUILT-IN)
-  Python, C++, Java, JavaScript, TypeScript, Go, and C — all running locally inside your browser.
+  What you can inspect
+  • See binary trees and linked lists as diagrams. Switch a 2D array to grid view to check individual cells.
+  • Add an expression like target - nums[i] to Watch. Its value updates each time execution pauses.
+  • Inspect local variables, try expressions while paused and read standard output in the Debug panel.
+  • When the runtime reports an error location or captures local variables, inspect the highlighted line or snapshot.
 
-  WHAT YOU CAN INSPECT
-  - Live Data Structure Visualizer: Automatically renders TreeNode as interactive binary tree diagrams, ListNode as linked lists (with cycle detection), and 2D arrays as grids.
-  - Real IDE Controls: Breakpoints, call stack frames, live local variables with changed-value highlights, watch expressions, stdout, and ad-hoc expression evaluation while paused.
-  - Crash Snapshots: When your code throws or crashes, Mousetap highlights the exact failing line and freezes local variables so you can see why without print-debugging.
-  - Native Experience: Matches LeetCode's light and dark themes and bottom tab layout.
+  Use F8 to continue, F10 to step over, F11 to step into a function and Shift+F11 to step out. The toolbar works in both light and dark mode.
 
-  100% LOCAL & PRIVATE
-  Mousetap bundles local WebAssembly runtimes and compilers (~133 MB) directly inside the extension so your code executes entirely in your browser and never leaves your machine. Zero telemetry, zero external servers, and no `debugger` permission required.
+  Seven languages, no toolchain to install
+  Python 3, C++, Java, JavaScript, TypeScript, Go and C are built in. The package is about 140 MB because it includes the runtimes and compilers. Python, C++, Java and C need a browser with WebAssembly JSPI support.
 
-  FAQ
-  Q: Why is the extension ~133 MB?
-  A: Because it bundles complete WebAssembly runtimes and compilers for Python, C++, Java, Go, C, JavaScript, and TypeScript directly inside the extension. That is how your code runs 100% locally without sending anything to a remote server.
+  How local debugging works
+  Mousetap reads the code and test case on the problem page and requests problem details from LeetCode. It runs your solution in your browser without sending it to a remote compiler. The Store edition has no telemetry and does not request the browser's debugger permission.
 
-  Q: How is this different from LeetCode's built-in Run button?
-  A: LeetCode's Run button only shows final output/stdout after execution finishes. Mousetap lets you pause on any line with real breakpoints, step line-by-line (F8/F10/F11), inspect every variable and call frame live, and visualize trees and linked lists as they change.
-
-  Q: Which languages are supported?
-  A: Python, C++, Java, JavaScript, TypeScript, Go, and C are built into the Chrome Web Store / Edge Add-ons package out of the box.
-
-  OPEN SOURCE
-  Source code (Apache-2.0): https://github.com/joshuawm/mousetap
-  Bug reports & feature requests: https://github.com/joshuawm/mousetap/issues
-
-  Note: Mousetap is an independent open-source project and is not affiliated with or endorsed by LeetCode.
+  Mousetap is an independent open-source project, unaffiliated with LeetCode.
+  Source code (Apache-2.0) https://github.com/joshuawm/mousetap
+  Report an issue https://github.com/joshuawm/mousetap/issues
   ```
 
 ### Simplified Chinese (`zh_CN`)
-- **Name**: `猫步 Mousetap - 力扣/LeetCode 本地调试与可视化` (pulled from `manifest.json` / `_locales/zh_CN/messages.json`)
+- **Name**: `猫步 Mousetap - 力扣 LeetCode 本地调试器`
 - **Short Summary**:
-  `在力扣网页内直接打断点单步调试：查看变量、监视表达式与树/链表可视化，支持 Python/C++/Java/JS/TS/Go/C，100% 本地运行。`
+  `直接在力扣题目页打断点，逐行查看变量、二叉树和链表的变化。支持 Python、C++、Java 等 7 种语言，代码在浏览器本地运行。`
 - **Detailed Description**:
   ```text
-  猫步（Mousetap）直接在力扣（leetcode.cn）与 LeetCode（leetcode.com）题目页面内提供真正的本地单步调试与数据结构可视化，无需来回复制到本地 IDE，也不依赖任何远程编译服务器。
+  刷题遇到「解答错误」，还在一行行加 print？
 
-  三步开始调试
-  1. 打开任意力扣（leetcode.cn / leetcode.com）题目页面；
-  2. 点击代码编辑器行号左侧设置红色断点；
-  3. 点击顶部「调试」按钮，使用 F8（继续）、F10（单步跳过）、F11（单步进入）、Shift+F11（单步跳出）逐行排查代码。
+  用猫步（Mousetap）直接在力扣题目页打断点，逐行看变量从哪一步开始和预期不同。代码留在网页里，不用复制到本地 IDE。
 
-  内置支持 7 门主流语言
-  Python、C++、Java、JavaScript、TypeScript、Go、C —— 全部开箱即用，100% 在浏览器本地运行。
+  用第 226 题「翻转二叉树」试一试
+  1. 打开 leetcode.cn 或 leetcode.com，写好解法。
+  2. 找到交换左右子树的那一行，点一下行号左侧。出现红点就设好了断点。
+  3. 点击「运行」「提交」旁的「调试」。暂停后按 F10，就能看到树上的两条分支交换位置。
 
-  核心调试与可视化能力
-  - 数据结构图形可视化：自动将 TreeNode 渲染为二叉树图形、ListNode 渲染为链表结构图（支持环检测）、二维数组渲染为网格视图。
-  - IDE 级单步排查：支持真实断点、调用栈、局部变量变化高亮、Watch 监视表达式、标准输出与暂停时即时求值。
-  - 崩溃现场快照：代码抛出异常或崩溃时，自动高亮出错行并冻结当前所有局部变量，告别反复 print 猜错。
-  - 原生页面融合：自动适配力扣明暗主题与底部面板布局。
+  调试时能看到什么？
+  • 遇到递归和指针问题，直接看二叉树和链表图。排查二维数组下标时，还能切换到网格视图。
+  • 做「两数之和」时，把 target - nums[i] 加入「监视」，每次暂停都能看到当前要找的数。
+  • 在「调试」面板查看局部变量和打印输出，暂停时还能输入表达式，立即查看结果。
+  • 发生运行时错误时，猫步会根据运行环境提供的信息高亮出错行、显示捕获到的变量快照。
 
-  100% 本地运行与隐私保护
-  扩展内置完整的本地 WebAssembly 运行时与编译器（约 133 MB），你的代码完全在浏览器本地执行，永不上传任何外部服务器。无遥测、无账号绑定、不申请 debugger 权限。
+  可以用悬浮工具栏控制执行，也可以按 F8 继续、F10 单步跳过、F11 进入函数、Shift+F11 跳出函数。调试面板跟随力扣的明暗主题。
 
-  常见问题（FAQ）
-  Q：为什么插件体积约 133 MB？
-  A：因为插件内置了 Python、C++、Java、Go、C、JS/TS 的完整本地 WebAssembly 调试运行时与编译器，确保你的代码 100% 在本地运行、无需远程服务器。
+  内置 7 种语言，无需单独配置环境
+  支持 Python 3、C++、Java、JavaScript、TypeScript、Go 和 C。安装包约 140 MB，包含本地运行时和编译器。调试 Python、C++、Java 和 C 需要浏览器支持 WebAssembly JSPI。
 
-  Q：和力扣自带的「运行」有什么区别？
-  A：力扣自带的「运行」只能在执行结束后看到最终结果和打印输出；猫步支持真实断点暂停、F8/F10/F11 逐行单步、实时查看调用栈与局部变量，并实时可视化二叉树和链表结构。
+  本地调试时，代码会发到哪里？
+  猫步读取当前编辑器的代码和测试用例，向力扣请求题目信息。调试代码在浏览器本地运行，猫步不会把它上传到远程编译器。商店版无遥测，不申请浏览器的 debugger 权限。
 
-  Q：支持哪些编程语言？
-  A：商店版开箱内置 Python、C++、Java、JavaScript、TypeScript、Go、C 共 7 门主流刷题语言。
-
-  开源地址：https://github.com/joshuawm/mousetap
-  问题反馈：https://github.com/joshuawm/mousetap/issues
-
-  注：猫步（Mousetap）为独立开源项目，与力扣（LeetCode）官方无隶属或背书关系。
+  猫步是独立开源项目，与力扣（LeetCode）官方无隶属关系。
+  查看源码（Apache-2.0） https://github.com/joshuawm/mousetap
+  反馈问题 https://github.com/joshuawm/mousetap/issues
   ```
 
 ---
@@ -101,14 +84,13 @@ Ready-to-paste copy, permission justifications, privacy answers, and reviewer no
   `Injects the Debug toolbar button, bottom Debug panel, and Monaco editor gutter breakpoints on LeetCode problem pages, and reads the active problem's code, test cases, and metadata (via same-origin /graphql) so the user can debug their solution locally.`
 
 - **`offscreen` Permission Justification**:
-  `Required by Manifest V3 to host local WebAssembly runtimes (Python, Java, C, C++ via bundled unkernel WASM guests) in an offscreen document so all debugging runs 100% locally without any remote code execution.`
+  `Hosts the bundled WebAssembly runtime for Python, Java, C and C++ in an offscreen document so the extension can execute and debug solutions locally.`
 
 - **Remote Code**:
   `No, I am not using remote code.` (All JS, WASM modules, and guest disk images are bundled inside the extension package.)
 
 - **Data Usage Certification**:
-  - Check **None** for all user data collection categories.
-  - Certify all 3 Limited Use disclosures.
+  - Compare the Store build's data handling with the privacy policy and the disclosures in each dashboard before certifying.
   - **Privacy Policy URL**: `https://github.com/joshuawm/mousetap/blob/main/PRIVACY.md` (or GitHub Pages URL once enabled).
 
 ---
@@ -120,18 +102,30 @@ Mousetap is an open-source (Apache-2.0) local step-by-step debugger for LeetCode
 Source repository: https://github.com/joshuawm/mousetap
 
 About the ~140 MB package size & bundled binaries:
-- All bundled binaries under vendor/ are local language runtimes so user code executes 100% offline in the browser with zero remote code:
+- The extension requests problem details from LeetCode's same-origin /graphql endpoint. Compilation and execution use the following bundled runtimes in the browser.
   * vendor/qjs/qjs_dbg.wasm: QuickJS-ng WebAssembly debugger for JS/TS (no chrome.debugger permission, no unsafe-eval).
   * vendor/go/go_dbg.wasm: Go (Yaegi) WebAssembly debugger for Go.
   * vendor/unkernel/: unkernel WebAssembly Linux VM + trimmed Alpine/OpenJDK/Python/GDB EROFS images and LLVM WASI compiler for Python, Java, C, and C++.
-- Bundled vendor/unkernel/*.js files are standard ESM bundles built with Rolldown from the open-source unkernel SDK (minified, not obfuscated).
+- Bundled vendor/unkernel/*.js files are standard ESM bundles built with Rolldown from the open-source unkernel SDK.
 - Full third-party license inventory and GPL corresponding-source offer are included in LICENSE and THIRD-PARTY.md at the root of the extension package.
 
-How to test (no LeetCode login required):
-1. Open https://leetcode.com/problems/two-sum/description/
-2. Click the gutter next to line 4 in the code editor to set a red breakpoint.
-3. Click the "Debug" button in the top toolbar (next to Run/Submit), or open the bottom "Debug" tab and click "Start debugging".
-4. Execution pauses at line 4 with local variables and step controls visible.
+How to test without signing in
+1. Open https://leetcode.com/problems/two-sum/description/ and select JavaScript and Case 2 ([3,2,4], target 6).
+2. Replace the editor contents with this solution.
+
+function twoSum(nums, target) {
+    const seen = new Map();
+    for (let index = 0; index < nums.length; index++) {
+        const need = target - nums[index];
+        if (seen.has(need)) return [seen.get(need), index];
+        seen.set(nums[index], index);
+    }
+    return [];
+}
+
+3. Click the gutter next to line 4 (const need). Click the extension's Debug button beside Run and Submit.
+4. Inspect nums and target in the Debug panel. Press F10 to step to line 5, where need is 3.
+5. Remove the breakpoint and press F8 to continue. The result is [1,2]. No submission is needed.
 ```
 
 ---
@@ -139,6 +133,14 @@ How to test (no LeetCode login required):
 ## 4. Visual Assets Checklist (Before Clicking Submit)
 
 - [ ] **Store Icon**: `src/browser/icons/icon128.png` (128×128 PNG, already present)
-- [ ] **Screenshots**: 3–5 PNGs at `1280×800` (can be captured directly from `leetcode.com` and `leetcode.cn` using `test_live_e2e.py` — e.g. paused state with variables & watch, TreeNode/ListNode debug, crash snapshot, dark & light themes)
-- [ ] **Small Promo Tile**: `440×280` PNG (required by Chrome Web Store)
-- [ ] **Edge Add-ons**: Submit the exact same `dist/mousetap-store-0.2.2.zip` to Microsoft Edge Add-ons (accessible in mainland China without VPN for `leetcode.cn` users)
+- [ ] **Screenshots** — Use the five `1280×800` PNGs in [English](store-assets/en/) or [Simplified Chinese](store-assets/zh/) for the corresponding locale. Upload in filename order.
+- [ ] **Small promo tile** — [440×280 PNG](store-assets/promo-440x280.png) for both languages.
+- [ ] **Store package** — Run `npm run build` and `npm run verify:release`. Confirm the names and summaries in both `_locales` folders inside `dist/mousetap-store-0.2.3.zip` match the copy above before uploading to Chrome or Edge.
+
+| Order | Screenshot | Capture |
+| --- | --- | --- |
+| 01 | [Breakpoints](store-assets/en/01-breakpoints-1280x800.png) · [断点](store-assets/zh/01-breakpoints-1280x800.png) | Python 3, Invert Binary Tree, paused before swapping the children of node 4. |
+| 02 | [Data structures](store-assets/en/02-structures-1280x800.png) · [数据结构](store-assets/zh/02-structures-1280x800.png) | Before and after one step, plus linked list and grid views from Reverse Linked List and Rotate Image. |
+| 03 | [Watch](store-assets/en/03-watch-1280x800.png) · [监视](store-assets/zh/03-watch-1280x800.png) | C++, Two Sum, Case 2. The first two iterations show `target - nums[i]` changing from 3 to 4. |
+| 04 | [Crash snapshot](store-assets/en/04-snapshot-1280x800.png) · [出错快照](store-assets/zh/04-snapshot-1280x800.png) | JavaScript, Two Sum. Accessing `seen[need].index` fails while `seen` is empty. |
+| 05 | [Languages](store-assets/en/05-languages-1280x800.png) · [本地调试](store-assets/zh/05-languages-1280x800.png) | Store language list and a Java breakpoint on Two Sum. |

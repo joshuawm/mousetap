@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (C) 2026 Mousetap contributors -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mousetap – Language Runtime Manager</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --border: #e2e5ea;
+      --text: #181b20;
+      --muted: #5c6470;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --danger: #dc2626;
+      --danger-bg: rgba(220, 38, 38, 0.08);
+      --ok: #15803d;
+      --ok-bg: rgba(21, 128, 61, 0.1);
+      --warn: #b45309;
+      --warn-bg: rgba(180, 83, 9, 0.12);
+      --builtin: #475569;
+      --builtin-bg: rgba(71, 85, 105, 0.1);
+      --track: #e5e7eb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111317;
+        --card: #1a1d24;
+        --border: #2a2f3a;
+        --text: #eef1f6;
+        --muted: #9aa3b2;
+        --accent: #3b82f6;
+        --accent-hover: #60a5fa;
+        --danger: #f87171;
+        --danger-bg: rgba(248, 113, 113, 0.12);
+        --ok: #4ade80;
+        --ok-bg: rgba(74, 222, 128, 0.12);
+        --warn: #fbbf24;
+        --warn-bg: rgba(251, 191, 36, 0.14);
+        --builtin: #cbd5e1;
+        --builtin-bg: rgba(203, 213, 225, 0.12);
+        --track: #2b303b;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 28px 20px 48px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .title-row img {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 650;
+    }
+    .subtitle {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .header-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+    }
+    .settings-grid {
+      display: grid;
+      gap: 14px;
+    }
+    .setting-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .setting-label {
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .setting-hint {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .segmented {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .segmented button {
+      border: none;
+      border-radius: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 12px;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .segmented button.active {
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    button.btn {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.btn:hover:not(:disabled) {
+      border-color: var(--muted);
+    }
+    button.btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.btn.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    button.btn.danger {
+      color: var(--danger);
+      border-color: transparent;
+      background: var(--danger-bg);
+    }
+    button.btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .banner {
+      display: none;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      margin-bottom: 14px;
+      border: 1px solid var(--border);
+    }
+    .banner.error {
+      display: block;
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: var(--danger);
+    }
+    .banner.info {
+      display: block;
+      background: var(--ok-bg);
+      color: var(--ok);
+      border-color: var(--ok);
+    }
+    .lang-list {
+      display: flex;
+      flex-direction: column;
+    }
+    .lang-item {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .lang-item:last-child { border-bottom: none; }
+    .lang-main {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .lang-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .lang-name {
+      font-weight: 600;
+      font-size: 14.5px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .badge.built-in { background: var(--builtin-bg); color: var(--builtin); }
+    .badge.ready { background: var(--ok-bg); color: var(--ok); }
+    .badge.update-required { background: var(--warn-bg); color: var(--warn); }
+    .badge.not-installed { background: var(--track); color: var(--muted); }
+    .lang-meta {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .lang-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .progress-wrap {
+      margin-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .progress-bar {
+      width: 100%;
+      height: 6px;
+      background: var(--track);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.15s ease;
+    }
+    .progress-text {
+      font-size: 11.5px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="title-row">
+        <img src="icons/icon48.png" alt="Mousetap" />
+        <div>
+          <h1>Mousetap Language Manager</h1>
+          <p class="subtitle" id="version-subtitle">Full Edition · On-demand local runtimes</p>
+        </div>
+      </div>
+      <div class="header-meta">
+        <span id="storage-usage">Cache: --</span>
+        <button class="btn" id="btn-gc" type="button">Clean Unused Cache</button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner"></div>
+
+    <section class="card settings-grid">
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">JavaScript / TypeScript Engine</div>
+          <div class="setting-hint">Switch between Chrome Debugger (full V8) and QuickJS WASM (no debug banner).</div>
+        </div>
+        <div class="segmented" role="group" aria-label="JS/TS Engine">
+          <button type="button" id="js-cdp">Chrome Debugger (CDP)</button>
+          <button type="button" id="js-qjs">QuickJS WASM</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="lang-list" id="lang-list">Loading...</div>
+    </section>
+  </div>
+
+  <script src="registry.js"></script>
+  <script type="module" src="manager.js"></script>
+</body>
+</html>

@@ -31,7 +31,7 @@ INVERT_TREE_JS = """function invertTree(root) {
 }"""
 
 MOCK_LEETCODE_HTML = f"""<!DOCTYPE html>
-<html lang="zh-CN" class="dark">
+<html class="dark">
 <head>
   <meta charset="UTF-8" />
   <title>226. 翻转二叉树 - 力扣（LeetCode）</title>
@@ -411,7 +411,7 @@ def run_test():
 
             # Wait for bottom Shadow DOM Debug Panel to open & pause at line 5!
             expect(panel).to_be_visible()
-            expect(panel.locator("#p-status")).to_have_text("Paused at invertTree : line 5", timeout=15000)
+            expect(panel.locator("#p-status")).to_have_text("invertTree · 第 5 行", timeout=15000)
             print("[PASS] Native Debug started automatically (no Sync) and paused at line 5!")
 
             # Verify active-line highlight in Monaco
@@ -464,7 +464,7 @@ def run_test():
                 """() => {
                     const sr = document.getElementById('lc-debug-panel-host').shadowRoot;
                     const status = sr.getElementById('p-status')?.textContent || '';
-                    return status.includes('Paused') && status.includes('line 6');
+                    return status === 'invertTree · 第 6 行';
                 }""",
                 timeout=10000,
             )
