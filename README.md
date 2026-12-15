@@ -56,7 +56,9 @@ Mousetap builds in two release profiles — **Store** (7 core languages) and **F
 
 > **Browser notes:** The **Store** profile does **not** request the `debugger` permission or an `unsafe-eval` sandbox (JS/TS run in a QuickJS-ng WASM Web Worker). In the **Full** and **Dev** profiles, the `debugger` permission attaches only to a disposable V8 sandbox target for JS/TS. Other runtimes run in an Offscreen document; `unkernel` Linux guests require a JSPI-capable Chromium browser.
 
-Warm reuse keeps the runtime for up to five idle minutes in the same tab and problem after completion or a confirmed stop. Restart also reuses it. Java, Kotlin and Scala reuse the last compilation for unchanged source and create a fresh class loader for each run. Stopping during compilation skips execution and lets the compiler finish for up to 60 seconds. During execution, an unconfirmed stop discards the runtime after two seconds. Changing the code or a C test case can require recompilation.
+Warm reuse keeps the runtime for up to five idle minutes in the same tab and problem after completion or a confirmed stop. Restart also reuses it. Java, Kotlin and Scala reuse the last compilation for unchanged source and create a fresh class loader for each run. Dart runs each test in a fresh isolate and reuses the last compilation when only input values or breakpoints change. Editing the code or changing a design problem's method sequence triggers recompilation.
+
+Stopping during compilation skips execution and lets the compiler finish for up to 60 seconds. During execution, an unconfirmed stop discards the runtime after two seconds. Changing a C test case can require recompilation.
 
 ### Store Profile Cold-Start & Memory (Fresh Chromium Profile)
 

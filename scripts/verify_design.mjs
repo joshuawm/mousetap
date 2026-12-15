@@ -241,13 +241,50 @@ async function verifyDartAbort(send, expect) {
   const first = await expect("stopped");
   const ref = Object.values(first.locals).find(value => value.len === values.length)?.ref;
   assert.ok(ref != null);
-  await send({ cmd: "quit" });
+  await send({ cmd: "stop" });
+  await expect("cancelled");
+  await send({ ...command, breakpoints: [], testCase: '["Counter","add","getValue"]\n[[23],[[7]],[]]' });
+  assert.deepEqual((await expect("exited")).returnValue, [null, null, 30]);
   await send(command);
   assert.equal((await expect("stopped")).line, 4);
   await send({ cmd: "expand", ref, reqId: 10, start: 32, count: 1 });
   await expect("expandResult", /invalid ref/i);
   await send({ cmd: "continue", breakpoints: [] });
   assert.deepEqual((await expect("exited")).returnValue, [null, null, 10]);
+
+  const probe = {
+    cmd: "start", language: "dart", testCase: "0", breakpoints: [],
+    metaData: { name: "answer", params: [{ type: "integer" }], return: { type: "integer" } },
+    code: `class Solution {
+  static bool visited = false;
+  int answer(int seed) {
+    if (visited) throw StateError('worker reused');
+    visited = true;
+    if (seed < 0) throw StateError('negative');
+    if (seed == 0) { while (true) {} }
+    print(seed);
+    return seed + 1;
+  }
+}`,
+  };
+  await send({ ...probe, prepareOnly: true, code: probe.code.replace("seed + 1", "missingValue") });
+  await expect("exited", /missingValue/);
+  await send({ ...probe, prepareOnly: true });
+  await expect("prepared");
+  await send({ ...probe, breakpoints: [7] });
+  assert.equal((await expect("stopped")).line, 7);
+  await send({ cmd: "continue", breakpoints: [] });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await send({ cmd: "stop" });
+  await expect("cancelled");
+  await send({ ...probe, testCase: "-1" });
+  assert.equal((await expect("exited", /negative/)).line, 6);
+  await send({ cmd: "stop" });
+  await expect("cancelled");
+  await send({ ...probe, testCase: "41" });
+  const result = await expect("exited");
+  assert.equal(result.returnValue, 42);
+  assert.equal(result.stdout.trim(), "41");
 }
 
 async function verifyRustBorrows(send, expect) {

@@ -104,6 +104,28 @@ test("stopping a JVM compile never executes the cancelled code, even on compile 
   }
 });
 
+test("Dart restarts reuse compilation and interrupt only the running worker", async () => {
+  const { manager, instances } = fixture();
+  const dart = profiles.full.find(spec => spec.id === "dart");
+  const first = { ...start, payload: { language: "dart", code: "same", testCase: "0" } };
+  await manager.handle(first, dart);
+  const [adapter] = instances;
+  await manager.handle({ ...first, runId: "retry" }, dart);
+  assert.deepEqual(adapter.commands, [{ ...first.payload, cmd: "start", prepareOnly: true }]);
+  adapter.onEvent({ event: "prepared" });
+  assert.deepEqual(adapter.commands[1], adapter.commands[0]);
+  adapter.onEvent({ event: "prepared" });
+  assert.deepEqual(adapter.commands[2], { ...first.payload, cmd: "start" });
+  const next = { ...first, runId: "new-input", payload: { ...first.payload, testCase: "41" } };
+  await manager.handle(next, dart);
+  assert.deepEqual(adapter.commands[3], { cmd: "stop" });
+  adapter.onEvent({ event: "cancelled" });
+  adapter.onEvent({ event: "prepared" });
+  assert.deepEqual(adapter.commands.at(-1), { ...next.payload, cmd: "start" });
+  assert.equal(instances.length, 1);
+  await manager.close();
+});
+
 test("restart waits for stop acknowledgement and rejects stale commands and replies", async () => {
   const { manager, instances, events } = fixture();
   await manager.handle(start, python);

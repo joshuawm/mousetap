@@ -51,6 +51,16 @@ LIFECYCLE_CASES = {
 end""",
     "cpp": CASES["cpp"].replace("  int y", '  std::cout << "ONCE" << std::endl;\n  int y'),
     "go": CASES["go"].replace(" y :=", ' println("ONCE")\n y :='),
+    "dart": """class Solution {
+ static bool visited = false;
+ int answer(int x) {
+  if (visited) throw StateError('static reused');
+  visited = true;
+  print('ONCE');
+  int y = x + 1;
+  return y;
+ }
+}""",
     "java": """class Solution {
  private static boolean visited;
  public int answer(int x) {

@@ -22,13 +22,20 @@ per execution. Java includes the generated Node shape in the cache key.
 The C harness embeds arguments in the generated source, so its binary key
 includes that source. C++ function arguments are read from a per-run file.
 
+Dart keeps one loader isolate alive for the last generated program. The
+source includes the user code, argument types and design call sequence.
+Each run passes input values to a fresh worker in the loader's isolate group.
+Workers share compiled code and have independent static fields. Each worker
+uses its own port for output, results, errors and exit notifications. Stop
+kills the worker and waits for its exit before acknowledging cancellation.
+
 For `prepareBeforeRun` guests the manager first sends `start` with
 `prepareOnly`. The daemon compiles on a cache miss and replies `prepared`
 without invoking user code. The manager sends the executable `start` only
 if the run is still current. A stop during this phase allows up to 60 seconds
 for preparation to finish. A queued restart can then reuse the result.
 
-All reusable backends accept `stop` at a breakpoint. Python, Java, Go and
+All reusable backends accept `stop` at a breakpoint. Python, Java, Dart, Go and
 the GDB guests also accept it during execution (`stopWhileRunning`). Other
 backends can finish or reach a breakpoint while a stop is pending. Once
 `stop` has been sent, the manager discards old events, including `exited`,

@@ -35,8 +35,8 @@ function guest(id: string, command: string, options: Partial<Guest> & {
     },
     capabilities: {
       ...reusable,
-      stopWhileRunning: command.startsWith(gdb) || id === "python" || id === "java",
-      prepareBeforeRun: ["java", "kotlin", "scala"].includes(id),
+      stopWhileRunning: command.startsWith(gdb) || ["python", "java", "dart"].includes(id),
+      prepareBeforeRun: ["java", "kotlin", "scala", "dart"].includes(id),
       breakpointsOnResume: ["php", "ruby", "csharp", "kotlin", "scala", "erlang", "elixir", "racket", "dart"].includes(id),
       stdoutSnapshot: command.startsWith(gdb) ? "always" : ["python", "java"].includes(id) ? "exit" : undefined,
     },

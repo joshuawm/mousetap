@@ -99,7 +99,7 @@ const fixtures = {
   },
   dart: {
     // Pre-warm kernel_service, vm_platform_strong.dill, VM Service WS, and Isolate.spawnUri JIT before snapshot.
-    warmup: [
+    warmup: Array(3).fill([
       {
         cmd: "start",
         metaData: {
@@ -122,7 +122,7 @@ const fixtures = {
         testCase: "[1]",
         breakpoints: [],
       },
-    ],
+    ]).flat(),
   },
   swift: {
     warmup: null,
