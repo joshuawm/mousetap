@@ -265,7 +265,8 @@ async function buildOne(lang) {
   if (spec.warmup) {
     const warmups = Array.isArray(spec.warmup) ? spec.warmup : [spec.warmup];
     for (const w of warmups) {
-      await tty.write(JSON.stringify(w) + "\n");
+      const command = lang === "dart" ? { ...w, discardProgram: true } : w;
+      await tty.write(JSON.stringify(command) + "\n");
       const result = await readUntilJsonEvent(reader, dec, carry, "exited");
       if (result.error) {
         await vm.stop();

@@ -34,7 +34,7 @@ String designDriver(Map plan, List<String> inputs) {
   return driver.toString();
 }
 
-String buildHarness(String userCode, Map<String, dynamic> meta, String testCase, List<String> inputs) {
+String functionDriver(Map<String, dynamic> meta, String testCase, List<String> inputs) {
   final fnName = meta['name'] as String? ?? 'solve';
   final params = (meta['params'] as List?)?.cast<Map<String, dynamic>>() ?? [];
   final retType = (meta['return'] as Map?)?['type'] as String? ?? 'void';
@@ -49,8 +49,13 @@ String buildHarness(String userCode, Map<String, dynamic> meta, String testCase,
   }
 
   final invocation = 'Solution().$fnName(${argExprs.join(', ')})';
-  final driver = meta['design'] is Map ? designDriver(meta['design'], inputs) :
-      retType == 'void' ? '$invocation; final out = null;' : 'final out = _lcSer($invocation);';
+  return retType == 'void' ? '$invocation; final out = null;' : 'final out = _lcSer($invocation);';
+}
+
+String buildHarness(String userCode, Map<String, dynamic> meta, String testCase, List<String> inputs) {
+  final driver = meta['design'] is Map
+      ? designDriver(meta['design'], inputs)
+      : functionDriver(meta, testCase, inputs);
   final buf = StringBuffer();
   buf.writeln("import 'dart:async' as _lc_async;");
   buf.writeln("import 'dart:convert' as _lc_conv;");
@@ -191,24 +196,31 @@ class VmServiceClient {
         final params = (msg['params'] as Map?)?.cast<String, dynamic>() ?? {};
         _events.add(params);
       }
-    }, onDone: () {
-      _closed = true;
-      for (final c in _pending.values) {
-        if (!c.isCompleted) c.completeError('WebSocket closed');
-      }
-      _pending.clear();
-      _events.close();
-    });
+    }, onError: _disconnect, onDone: () => _disconnect('WebSocket closed'), cancelOnError: true);
+  }
+
+  void _disconnect(Object error) {
+    _closed = true;
+    for (final pending in _pending.values) {
+      pending.completeError(error);
+    }
+    _pending.clear();
+    _events.close();
   }
 
   Stream<Map<String, dynamic>> get events => _events.stream;
 
-  Future<Map<String, dynamic>> call(String method, [Map<String, dynamic>? params]) {
+  Future<Map<String, dynamic>> call(String method, [Map<String, dynamic>? params]) async {
+    if (_closed) throw StateError('VM service disconnected');
     final id = _nextId++;
     final c = Completer<Map<String, dynamic>>();
     _pending[id] = c;
-    ws.add(jsonEncode({'jsonrpc': '2.0', 'id': id.toString(), 'method': method, 'params': params ?? {}}));
-    return c.future;
+    try {
+      ws.add(jsonEncode({'jsonrpc': '2.0', 'id': id.toString(), 'method': method, 'params': params ?? {}}));
+      return await c.future.timeout(const Duration(seconds: 10));
+    } finally {
+      _pending.remove(id);
+    }
   }
 
   Future<void> close() {
@@ -228,7 +240,12 @@ Future<VmServiceClient> getVmServiceClient() async {
   }
   final ws = await WebSocket.connect(wsUri.toString());
   final client = VmServiceClient(ws);
-  await client.call('streamListen', {'streamId': 'Debug'});
+  try {
+    await client.call('streamListen', {'streamId': 'Debug'});
+  } catch (_) {
+    await client.close();
+    rethrow;
+  }
   _sharedClient = client;
   return client;
 }
@@ -399,12 +416,54 @@ class DartProgram {
 
 DartProgram? _program;
 
+class DebugRun {
+  final queue = StreamController<Map<String, dynamic>>();
+  final events = ReceivePort();
+  final exited = Completer<void>();
+  StreamSubscription<Map<String, dynamic>>? subscription;
+  Isolate? worker;
+  bool cancelled = false;
+  bool failed = false;
+
+  void cancel() {
+    cancelled = true;
+    if (!exited.isCompleted) worker?.kill(priority: Isolate.immediate);
+    queue.close();
+  }
+
+  Future<void> execute(Map<String, dynamic> msg) async {
+    Map<String, dynamic>? result;
+    try {
+      result = await handleStart(msg, this);
+    } catch (error) {
+      result = {'event': 'exited', 'returnValue': null, 'stdout': '', 'error': error.toString().trim()};
+    } finally {
+      refs.clear();
+      queue.close();
+      try {
+        if (worker != null && !exited.isCompleted) {
+          worker!.kill(priority: Isolate.immediate);
+          await exited.future.timeout(const Duration(seconds: 5));
+        }
+      } finally {
+        events.close();
+        await subscription?.cancel();
+        if (msg['discardProgram'] == true) {
+          _program?.dispose();
+          _program = null;
+        }
+      }
+    }
+    if (!cancelled && result != null) emit(result);
+  }
+}
+
 Future<void> main() async {
   // Ensure VM Service is up before signalling ready.
   await dev.Service.getInfo();
   emit({'event': 'ready'});
 
-  StreamController<Map<String, dynamic>>? active;
+  DebugRun? active;
   Future<void>? pending;
   await for (final raw in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     final line = raw.trim();
@@ -418,20 +477,20 @@ Future<void> main() async {
     }
     final cmd = msg['cmd'] as String? ?? '';
     if (cmd == 'stop' || cmd == 'quit') {
-      if (active != null && !active.isClosed) active.add(msg);
+      active?.cancel();
       await pending;
       if (cmd == 'quit') break;
-      emit({'event': 'cancelled'});
+      if (active?.failed != true) emit({'event': 'cancelled'});
     } else if (cmd == 'start') {
       await pending;
-      final queue = StreamController<Map<String, dynamic>>();
-      active = queue;
-      pending = handleStart(msg, queue).whenComplete(() {
-        refs.clear();
-        queue.close();
+      final run = DebugRun();
+      active = run;
+      pending = run.execute(msg).catchError((Object error) {
+        run.failed = true;
+        emit({'event': 'error', 'message': 'Dart run failed: $error'});
       });
-    } else if (active != null && !active.isClosed) {
-      active.add(msg);
+    } else if (active != null && !active.queue.isClosed) {
+      active.queue.add(msg);
     } else {
       emit({'event': 'error', 'message': 'Unknown command: $cmd'});
     }
@@ -441,7 +500,8 @@ Future<void> main() async {
   exit(0);
 }
 
-Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, dynamic>> queue) async {
+Future<Map<String, dynamic>?> handleStart(Map<String, dynamic> msg, DebugRun run) async {
+  final queue = run.queue;
   final code = msg['code'] as String? ?? '';
   final testCase = msg['testCase'] as String? ?? '';
   final meta = (msg['metaData'] as Map?)?.cast<String, dynamic>() ?? {};
@@ -453,17 +513,10 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
   if (_program?.source != source) {
     _program?.dispose();
     _program = null;
-    try {
-      _program = await DartProgram.compile(source);
-    } catch (error) {
-      emit({'event': 'exited', 'returnValue': null, 'stdout': '', 'error': error.toString().trim()});
-      return;
-    }
+    _program = await DartProgram.compile(source);
   }
-  if (msg['prepareOnly'] == true) {
-    emit({'event': 'prepared'});
-    return;
-  }
+  if (run.cancelled) return null;
+  if (msg['prepareOnly'] == true) return {'event': 'prepared'};
   final program = _program!;
   final srcFile = program.file;
 
@@ -477,18 +530,18 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
     return d.length > 65536 ? d.substring(0, 65536) : d;
   }
 
-  final events = ReceivePort();
   final errors = <String>[];
   dynamic retVal;
-  final exitCompleter = Completer<void>();
-  events.listen((event) {
+  run.events.listen((event) {
     if (event == null) {
-      exitCompleter.complete();
+      if (!run.exited.isCompleted) run.exited.complete();
       queue.close();
     } else if (event is List) {
       errors.add(event.first.toString());
+      queue.close();
     } else if (event is Map) {
       retVal = event['result'];
+      queue.close();
     } else {
       outBuf.writeln(event);
     }
@@ -496,37 +549,18 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
 
   Isolate iso;
   try {
-    iso = await program.spawn(inputs, events.sendPort);
-  } catch (e) {
-    events.close();
+    iso = await program.spawn(inputs, run.events.sendPort);
+    run.worker = iso;
+  } catch (_) {
     program.dispose();
     _program = null;
-    emit({
-      'event': 'exited',
-      'returnValue': null,
-      'stdout': '',
-      'error': e.toString().trim(),
-    });
-    return;
+    rethrow;
   }
 
-  VmServiceClient client;
-  try {
-    client = await getVmServiceClient();
-  } catch (e) {
-    iso.kill(priority: Isolate.immediate);
-    events.close();
-    emit({'event': 'exited', 'returnValue': null, 'stdout': '', 'error': 'VM service connect failed: $e'});
-    return;
-  }
-
+  if (run.cancelled) return null;
+  final client = await getVmServiceClient();
   final isolateId = dev.Service.getIsolateId(iso);
-  if (isolateId == null) {
-    iso.kill(priority: Isolate.immediate);
-    events.close();
-    emit({'event': 'exited', 'returnValue': null, 'stdout': '', 'error': 'Could not locate spawned Dart isolate'});
-    return;
-  }
+  if (isolateId == null) throw StateError('Could not locate spawned Dart isolate');
 
   final scriptUri = srcFile.uri.toString();
   final activeBpIds = <String>[];
@@ -550,7 +584,7 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
 
   await syncBreakpoints(bps);
 
-  final sub = client.events.listen((ev) {
+  run.subscription = client.events.listen((ev) {
     final event = (ev['event'] as Map?)?.cast<String, dynamic>();
     if (event == null) return;
     final evIsoId = (event['isolate'] as Map?)?['id'] as String?;
@@ -559,6 +593,8 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
     if (kind == 'PauseBreakpoint' || kind == 'PauseInterrupted' || kind == 'PauseException') {
       if (!queue.isClosed) queue.add(event);
     }
+  }, onDone: () {
+    if (!queue.isClosed) queue.addError(StateError('VM service disconnected'));
   });
 
   // Pause on exceptions to capture a crash snapshot inside user code before runZoned unwinds.
@@ -570,23 +606,21 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
   } catch (_) {}
 
   // Resume the paused isolate to begin execution.
+  if (run.cancelled) return null;
+  if (client.isClosed) throw StateError('VM service disconnected');
   iso.resume(iso.pauseCapability!);
 
-  var aborted = false;
   var paused = false;
   Map<String, dynamic>? crashSnap;
   await for (final ev in queue.stream) {
+    if (run.cancelled) return null;
     final command = ev['cmd'];
-    if (command == 'stop' || command == 'quit') {
-      aborted = true;
-      iso.kill(priority: Isolate.immediate);
-      break;
-    }
     if (command != null) {
       if (!paused) continue;
       if (ev['breakpoints'] is List) {
         await syncBreakpoints((ev['breakpoints'] as List).cast<int>().toSet());
       }
+      if (run.cancelled) return null;
       const steps = {'stepOver': 'Over', 'stepInto': 'Into', 'stepOut': 'Out'};
       if (command == 'continue' || steps.containsKey(command)) {
         paused = false;
@@ -681,9 +715,8 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
           'locals': crashLocals,
         };
       }
-      try {
-        await client.call('resume', {'isolateId': isolateId});
-      } catch (_) {}
+      if (run.cancelled) return null;
+      await client.call('resume', {'isolateId': isolateId});
       continue;
     }
 
@@ -697,11 +730,8 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
     });
   }
 
-  await sub.cancel();
-  await exitCompleter.future;
-  events.close();
-
-  if (aborted) return;
+  if (run.cancelled) return null;
+  await run.exited.future.timeout(const Duration(seconds: 5));
 
   final err = errors.join('\n').trim();
   final exitEv = <String, dynamic>{
@@ -716,5 +746,5 @@ Future<void> handleStart(Map<String, dynamic> msg, StreamController<Map<String, 
     if (fn != null && fn.isNotEmpty) exitEv['function'] = fn;
     exitEv['locals'] = crashSnap['locals'];
   }
-  emit(exitEv);
+  return exitEv;
 }

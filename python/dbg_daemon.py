@@ -14,6 +14,7 @@ import json
 import linecache
 import math
 import os
+import select
 import sys
 import time
 import traceback
@@ -293,11 +294,11 @@ class LeetCodeDebugger(bdb.Bdb):
         self.stdout_sent = 0  # bytes of stdout_buf already delivered in events
         self.tree_cls: Any = None
         self.list_cls: Any = None
+        self.input_buffer = bytearray()
         self.daemon_quitting = False
         self.pending_start: Optional[Dict[str, Any]] = None
         self._stepping = False  # stepOver / stepInto active
         self._stepping_out = False
-        # Async abort state (written by the stdin reader thread, read per line event).
         self.abort_flag = False
         # Why the current run was aborted: None | 'start' | 'quit'. When set, the
         # aborted run stays silent (no exited event) — the client asked for it.
@@ -307,13 +308,28 @@ class LeetCodeDebugger(bdb.Bdb):
         self._in_run = False
         self._refs: List[Any] = [None]
 
+    def read_line(self, blocking: bool = True) -> Optional[bytes]:
+        offset = 0
+        while True:
+            end = self.input_buffer.find(b"\n", offset)
+            if end >= 0:
+                line = bytes(self.input_buffer[:end + 1])
+                del self.input_buffer[:end + 1]
+                return line
+            if not blocking and not select.select([0], [], [], 0)[0]:
+                return None
+            chunk = os.read(0, 65536)
+            if not chunk:
+                line = bytes(self.input_buffer)
+                self.input_buffer.clear()
+                return line
+            offset = len(self.input_buffer)
+            self.input_buffer.extend(chunk)
+
     def _poll_stdin_nonblocking(self) -> None:
         """Non-blocking stdin poll from the tracers (single-threaded daemon)."""
-        import select
-
         try:
-            while select.select([sys.stdin], [], [], 0)[0]:
-                raw = sys.stdin.readline()
+            while (raw := self.read_line(blocking=False)) is not None:
                 if not raw:
                     self.abort_flag = True
                     self.abort_reason = "quit"
@@ -324,12 +340,17 @@ class LeetCodeDebugger(bdb.Bdb):
                     continue
                 msg = json.loads(raw)
                 cmd = msg.get("cmd")
-                if cmd in ("quit", "stop", "start"):
+                if cmd == "setBreakpoints":
+                    self._set_breakpoints(msg.get("breakpoints") or [])
+                elif cmd in ("quit", "stop", "start"):
                     self.abort_flag = True
                     self.abort_reason = cmd
                     if cmd == "start":
                         self.pending_start = msg
                     self.daemon_quitting = cmd == "quit"
+                    return
+                elif self._steps == 1 and self.breaks:
+                    self.input_buffer[:0] = raw + b"\n"
                     return
         except Exception:
             pass
@@ -340,20 +361,12 @@ class LeetCodeDebugger(bdb.Bdb):
     # common case.
     # ------------------------------------------------------------------
     def _run_tracer(self, frame: Any, event: str, arg: Any) -> Any:
-        if self.abort_flag:
-            raise _AbortRun
+        if self.breaks or self._stepping or self._stepping_out:
+            return self.trace_dispatch(frame, event, arg)
         if event == "line":
-            if MAX_STEPS:
-                self._steps += 1
-                if self._steps >= MAX_STEPS:
-                    raise _TimeLimitExceeded
-            if (self._steps & 0x3FF) == 0:
-                # Non-blocking stdin poll: picks up quit/start during hot loops
-                # (single-threaded daemon; works under cooperative scheduling).
-                self._poll_stdin_nonblocking()
-            if MAX_SECONDS and (self._steps & _TIME_CHECK_MASK) == 0:
-                if time.monotonic() >= self._deadline:
-                    raise _TimeLimitExceeded
+            self._check_run_limits()
+            if self.breaks:
+                return super().dispatch_line(frame)
         return self._run_tracer
 
     # ------------------------------------------------------------------
@@ -383,18 +396,16 @@ class LeetCodeDebugger(bdb.Bdb):
         return self.line_offset < ln <= (self.line_offset + self.user_line_count)
 
     def _check_run_limits(self) -> None:
-        if self.abort_flag:
-            raise _AbortRun
-        if MAX_STEPS:
-            self._steps += 1
-            if self._steps >= MAX_STEPS:
-                raise _TimeLimitExceeded
+        self._steps += 1
+        if MAX_STEPS and self._steps >= MAX_STEPS:
+            raise _TimeLimitExceeded
         if MAX_SECONDS and (self._steps & _TIME_CHECK_MASK) == 0:
             if time.monotonic() >= self._deadline:
                 raise _TimeLimitExceeded
-        if (self._steps & 0x3FF) == 0:
-            # Non-blocking stdin poll during stepping (single-threaded daemon).
+        if self._steps == 1 or (self._steps & 0x3FF) == 0:
             self._poll_stdin_nonblocking()
+            if self.abort_flag:
+                raise _AbortRun
 
     def _effective_break_line(self, user_line: int) -> int:
         """Map a breakpoint on a no-code line to the next executable user line.
@@ -531,7 +542,7 @@ class LeetCodeDebugger(bdb.Bdb):
 
         while True:
             try:
-                line = sys.stdin.readline()
+                line = self.read_line()
             except Exception:
                 line = ""
             if not line:
@@ -634,6 +645,9 @@ class LeetCodeDebugger(bdb.Bdb):
         """Check the async abort/limit flags before bdb's own line handling."""
         self._check_run_limits()
         return super().dispatch_line(frame)
+
+    def break_anywhere(self, frame: Any) -> bool:
+        return frame.f_code.co_filename == VIRTUAL_FILENAME
 
     def _traced_call(self, fn: Any, args: List[Any]) -> Any:
         """Run one user call under the debugger (call-plan path).
@@ -835,15 +849,17 @@ def run_isolated(dbg: LeetCodeDebugger, request: Dict[str, Any]) -> None:
         os.close(reader)
         try:
             dbg.run_session(request)
-            with os.fdopen(writer, "w") as channel:
-                json.dump([dbg.daemon_quitting, dbg.pending_start], channel)
+            with os.fdopen(writer, "wb") as channel:
+                channel.write(json.dumps([dbg.daemon_quitting, dbg.pending_start]).encode() + b"\n")
+                channel.write(dbg.input_buffer)
         except BaseException:
             os._exit(1)
         os._exit(0)
 
     os.close(writer)
-    with os.fdopen(reader) as channel:
-        result = channel.read()
+    with os.fdopen(reader, "rb") as channel:
+        result = channel.readline()
+        dbg.input_buffer = bytearray(channel.read())
     _, status = os.waitpid(pid, 0)
     if status or not result:
         dbg.emit({"event": "exited", "error": "Python worker exited unexpectedly."})
@@ -852,8 +868,6 @@ def run_isolated(dbg: LeetCodeDebugger, request: Dict[str, Any]) -> None:
 
 
 def main() -> None:
-    import select
-
     proto_out = sys.stdout
     # Pre-warm LeetCode preamble imports + ListNode/TreeNode once at startup.
     get_base_globals()
@@ -861,56 +875,37 @@ def main() -> None:
     dbg = LeetCodeDebugger(proto_out)
     dbg.emit({"event": "ready"})
 
-    def read_stdin_nonblocking() -> None:
-        """Read any immediately-available stdin lines; returns True if quit."""
-        try:
-            while select.select([sys.stdin], [], [], 0)[0]:
-                raw = sys.stdin.readline()
-                if not raw:
-                    dbg.daemon_quitting = True
-                    return
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    msg = json.loads(raw)
-                except Exception as e:
-                    dbg.emit({"event": "error", "message": f"Invalid JSON: {e}"})
-                    continue
-                if not isinstance(msg, dict):
-                    dbg.emit({"event": "error", "message": "Expected JSON object"})
-                    continue
-                cmd = msg.get("cmd")
-                if cmd == "quit":
-                    dbg.daemon_quitting = True
-                    return
-                if cmd == "stop":
-                    dbg.pending_start = None
-                    dbg.emit({"event": "cancelled"})
-                elif cmd == "start":
-                    dbg.pending_start = msg
-                elif cmd == "eval":
-                    dbg.emit({"event": "error", "message": "eval outside of a paused session"})
-                elif cmd in ("continue", "stepOver", "stepInto", "stepOut", "setBreakpoints"):
-                    dbg.emit({"event": "error", "message": f"Command {cmd} requires a paused session"})
-                else:
-                    dbg.emit({"event": "error", "message": f"Unknown command: {cmd}"})
-        except Exception:
-            pass
-
     while not dbg.daemon_quitting:
-        read_stdin_nonblocking()
         if dbg.pending_start is not None:
             msg = dbg.pending_start
             dbg.pending_start = None
+        else:
+            raw = dbg.read_line()
+            if not raw:
+                break
+            if not raw.strip():
+                continue
+            try:
+                msg = json.loads(raw)
+            except ValueError as error:
+                dbg.emit({"event": "error", "message": f"Invalid JSON: {error}"})
+                continue
+            if not isinstance(msg, dict):
+                dbg.emit({"event": "error", "message": "Expected JSON object"})
+                continue
+        cmd = msg.get("cmd")
+        if cmd == "quit":
+            break
+        if cmd == "stop":
+            dbg.emit({"event": "cancelled"})
+        elif cmd == "start":
             run_isolated(dbg, msg)
-            continue
-        # Idle between sessions: blocking-ish wait with a small timeout so the
-        # host can deliver stdin; select covers the wait.
-        try:
-            select.select([sys.stdin], [], [], 0.1)
-        except Exception:
-            pass
+        elif cmd == "eval":
+            dbg.emit({"event": "error", "message": "eval outside of a paused session"})
+        elif cmd in ("continue", "stepOver", "stepInto", "stepOut"):
+            dbg.emit({"event": "error", "message": f"Command {cmd} requires a paused session"})
+        elif cmd != "setBreakpoints":
+            dbg.emit({"event": "error", "message": f"Unknown command: {cmd}"})
 
 
 if __name__ == "__main__":

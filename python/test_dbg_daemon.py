@@ -595,6 +595,28 @@ class TestAbort(DaemonFixture):
 
 
 class TestBreakpointPlacement(DaemonFixture):
+    def test_edit_breakpoints_while_running(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = os.path.join(directory, "running")
+            code = f'''class Solution:
+    def answer(self):
+        open({marker!r}, "w").close()
+        for index in range(500000):
+            value = index
+        return value
+'''
+            meta = {"name": "answer", "params": [], "return": {"type": "integer"}}
+            self.start(code, meta, "")
+            deadline = time.monotonic() + 3
+            while not os.path.exists(marker) and time.monotonic() < deadline:
+                time.sleep(0.001)
+            self.assertTrue(os.path.exists(marker))
+            self.send({"cmd": "setBreakpoints", "breakpoints": [5]})
+            self.assertEqual(self.recv().get("line"), 5)
+            self.send({"cmd": "setBreakpoints", "breakpoints": []})
+            self.send({"cmd": "continue"})
+            self.assertEqual(self.recv().get("returnValue"), 499999)
+
     def test_breakpoint_on_blank_and_comment_lines(self):
         code = '''class Solution:
     def twoSum(self, nums: List[int], target: int) -> List[int]:

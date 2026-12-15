@@ -174,6 +174,25 @@ test("stop and quit preserve a confirmed runtime for five minutes, including acr
   assert.equal(instances.length, 1);
 });
 
+test("repeated stops share a single handshake and acknowledge each request", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const runId of [start.runId, "queued"]) {
+    const { manager, instances, events } = fixture();
+    await manager.handle(start, python);
+    if (runId !== start.runId) await manager.handle({ ...start, runId }, python);
+    await manager.handle({ ...start, runId, cmd: "stop", requestId: 2 });
+    await manager.handle({ ...start, runId, cmd: "quit", requestId: 3 });
+    assert.equal(events.length, 0);
+    if (runId === start.runId) instances[0].onEvent({ event: "cancelled" });
+    else context.mock.timers.tick(2_000);
+    assert.deepEqual(instances[0].commands.map(command => command.cmd), ["start", "stop"]);
+    assert.deepEqual(events.map(reply => [reply.runId, reply.requestId, reply.event.event]), [
+      [runId, 2, "cancelled"], [runId, 3, "cancelled"],
+    ]);
+    await manager.close();
+  }
+});
+
 test("a non-interruptible guest stops on the next pause or finishes without a queued stop", async () => {
   const { manager, instances } = fixture();
   const ruby = profiles.full.find(spec => spec.id === "ruby");

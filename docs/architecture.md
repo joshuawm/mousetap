@@ -17,6 +17,11 @@ and emits `reused`. This preserves the VM, daemon and any compiler caches.
 The new run has its own pause counter and inspection requests.
 
 Python and Ruby fork a worker per run from the preloaded guest daemon.
+Only the active process reads protocol input. The worker inherits any bytes
+read ahead by the parent, then returns its unread bytes through a pipe.
+The parent replaces its copy before reading the next command. Python polls
+for breakpoint edits on the first traced line and periodically during execution.
+
 Java, Kotlin and Scala keep one compilation and open a new class loader
 per execution. Java includes the generated Node shape in the cache key.
 The C harness embeds arguments in the generated source, so its binary key
@@ -28,6 +33,10 @@ Each run passes input values to a fresh worker in the loader's isolate group.
 Workers share compiled code and have independent static fields. Each worker
 uses its own port for output, results, errors and exit notifications. Stop
 kills the worker and waits for its exit before acknowledging cancellation.
+An exception during a debug command ends that run. If the daemon cannot
+confirm worker exit within five seconds of killing it, it reports a runtime
+error so the manager discards the VM. Snapshot warmup discards its loader
+and generated source before saving the VM.
 
 For `prepareBeforeRun` guests the manager first sends `start` with
 `prepareOnly`. The daemon compiles on a cache miss and replies `prepared`
@@ -41,6 +50,7 @@ backends can finish or reach a breakpoint while a stop is pending. Once
 `stop` has been sent, the manager discards old events, including `exited`,
 until the backend sends `cancelled` after cleanup. A guest's own `quit`
 command can shut down its daemon and is never used for this handshake.
+Repeated stop requests share the same handshake and each receive a reply.
 
 An error or two seconds without confirmation during execution discards the runtime. A queued
 restart then creates a fresh adapter. Stop during initialization, switching
@@ -84,8 +94,10 @@ Collection previews use pause-scoped references.
 `src/protocol/dval.js` defines the tagged local and inspection value contract.
 
 With matching local assets and SDK, run `bash go/build.sh` and
-`npm run test:design` to exercise the 13 compact-plan backends. Select a
-subset with `npm run test:design -- go c`. `GO_DEBUG` overrides the native
+`npm run test:design` to exercise the compact-plan backends and Python.
+Run `npm run test:design -- python ruby dart` for batched commands across
+forks and Dart recovery after cancellation or a failed command.
+`GO_DEBUG` overrides the native
 Go test binary. The suite tests method breakpoints, state changes, fresh
 construction on reuse and paged inspection on the non-GDB backends.
 

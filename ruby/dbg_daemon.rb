@@ -16,6 +16,19 @@ $stderr.sync = true
 
 PROTO_OUT = $stdout
 PROTO_IN = $stdin
+INPUT_BUFFER = String.new(encoding: Encoding::BINARY)
+
+def read_protocol_line
+  offset = 0
+  loop do
+    newline = INPUT_BUFFER.index("\n", offset)
+    return INPUT_BUFFER.slice!(0, newline + 1) if newline
+    offset = INPUT_BUFFER.bytesize
+    INPUT_BUFFER << PROTO_IN.readpartial(65536)
+  end
+rescue EOFError
+  INPUT_BUFFER.slice!(0, INPUT_BUFFER.bytesize) unless INPUT_BUFFER.empty?
+end
 
 class ListNode
   attr_accessor :val, :next
@@ -358,7 +371,7 @@ def handle_start(msg)
       })
 
       loop do
-        raw = PROTO_IN.gets
+        raw = read_protocol_line
         if raw.nil?
           daemon_quitting = true
           raise AbortRun
@@ -405,6 +418,7 @@ def handle_start(msg)
             emit({ "event" => "evalResult", "error" => "#{e.class}: #{e.message}" })
           end
         when "stop", "quit"
+          daemon_quitting = cmsg["cmd"] == "quit"
           raise AbortRun
         else
           emit({ "event" => "error", "message" => "Unknown command while paused: #{cmsg['cmd']}" })
@@ -475,7 +489,7 @@ end
 
 emit({ "event" => "ready" })
 
-while (line = PROTO_IN.gets)
+while (line = read_protocol_line)
   line = line.strip
   next if line.empty?
   begin
@@ -492,9 +506,17 @@ while (line = PROTO_IN.gets)
   when "quit"
     break
   when "start"
+    reader, writer = IO.pipe
     pid = Process.fork do
-      exit!(handle_start(msg) ? 2 : 0)
+      reader.close
+      quitting = handle_start(msg)
+      writer.write(INPUT_BUFFER)
+      writer.close
+      exit!(quitting ? 2 : 0)
     end
+    writer.close
+    INPUT_BUFFER.replace(reader.binmode.read)
+    reader.close
     _, status = Process.wait2(pid)
     break if status.exitstatus == 2
     unless status.success?

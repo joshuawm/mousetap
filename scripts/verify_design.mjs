@@ -9,6 +9,11 @@ import { languages } from "../src/core/registry.ts";
 import { runtimeCommand } from "../src/protocol/runtime_command.js";
 
 const fixtures = {
+  python: `class Counter:
+    def __init__(self, seed): self.total = seed
+    def add(self, nums):
+        self.total += nums[0]
+    def getValue(self): return self.total`,
   go: `type Counter struct { total int }
 func Constructor(seed int) Counter { return Counter{seed} }
 func (obj *Counter) Add(nums []int) {
@@ -233,6 +238,25 @@ struct Cache {
   assert.deepEqual((await expect("exited")).returnValue, [null, 9]);
 }
 
+async function verifyForkInput(language, send, expect) {
+  const command = {
+    cmd: "start", language, code: fixtures[language], metaData, breakpoints: [4],
+    testCase: '["Counter","add","getValue"]\n[[5],[[6]],[]]',
+  };
+  await send(command, { cmd: "continue" });
+  assert.equal((await expect("stopped")).line, 4);
+  assert.deepEqual((await expect("exited")).returnValue, [null, null, 11]);
+  await send(command);
+  assert.equal((await expect("stopped")).line, 4);
+  await send({ cmd: "stop" }, { ...command, breakpoints: [] });
+  await expect("cancelled");
+  assert.deepEqual((await expect("exited")).returnValue, [null, null, 11]);
+  if (language === "python") {
+    await send(command, { cmd: "setBreakpoints", breakpoints: [] });
+    assert.deepEqual((await expect("exited")).returnValue, [null, null, 11]);
+  }
+}
+
 async function verifyDartAbort(send, expect) {
   const values = Array.from({ length: 70 }, (_, index) => index + 1);
   const command = { cmd: "start", language: "dart", code: fixtures.dart, metaData, breakpoints: [4],
@@ -271,6 +295,12 @@ async function verifyDartAbort(send, expect) {
   await expect("exited", /missingValue/);
   await send({ ...probe, prepareOnly: true });
   await expect("prepared");
+  await send(probe, { cmd: "stop" });
+  await expect("cancelled");
+  await send({ ...probe, breakpoints: [7] });
+  assert.equal((await expect("stopped")).line, 7);
+  await send({ cmd: "continue", breakpoints: ["invalid"] });
+  await expect("exited", /int/);
   await send({ ...probe, breakpoints: [7] });
   assert.equal((await expect("stopped")).line, 7);
   await send({ cmd: "continue", breakpoints: [] });
@@ -423,7 +453,7 @@ async function verify(language) {
   const lines = createInterface({ input: runtime.output });
   await new Promise(resolve => setTimeout(resolve, 350));
   const events = lines[Symbol.asyncIterator]();
-  const send = command => runtime.input.write(JSON.stringify(runtimeCommand(command)) + "\n");
+  const send = (...commands) => runtime.input.write(commands.map(command => JSON.stringify(runtimeCommand(command)) + "\n").join(""));
   async function expect(name, expectedError) {
     for (;;) {
       const line = await events.next();
@@ -456,7 +486,7 @@ async function verify(language) {
           assert.equal(result.reqId, 42);
           assert.deepEqual(result.value.items.map(item => item.v), ["33", "34", "35"]);
         }
-        if (["go", "c", "rust", "swift"].includes(language)) await send({ cmd: "setBreakpoints", breakpoints: [] });
+        if (["python", "go", "c", "rust", "swift"].includes(language)) await send({ cmd: "setBreakpoints", breakpoints: [] });
         await send({ cmd: "continue", breakpoints: [] });
       }
       const exit = await expect("exited");
@@ -467,6 +497,7 @@ async function verify(language) {
       }
     }
     if (language === "php") await verifyPhpReuse(send, expect);
+    if (["python", "ruby"].includes(language)) await verifyForkInput(language, send, expect);
     if (language === "dart") await verifyDartAbort(send, expect);
     if (["ruby", "php"].includes(language)) await verifyNestedPage(language, send, expect);
     if (language === "go") await verifyGoLongs(send, expect);

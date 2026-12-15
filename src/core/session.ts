@@ -14,7 +14,7 @@ type Adapter = {
 };
 type Stop = {
   sent: boolean;
-  request?: Message;
+  requests: Message[];
   next?: { message: Message; spec: LanguageDefinition };
 };
 type Run = {
@@ -66,12 +66,12 @@ export class SessionManager {
   private finishStop(run: Run, reusable: boolean) {
     const { sessionId } = run.start;
     if (this.runs.get(sessionId) !== run || !run.stopping) return;
-    const { next, request } = run.stopping;
+    const { next, requests } = run.stopping;
     run.stopping = undefined;
     clearTimeout(run.timer);
     if (reusable) this.idle(run);
     else void this.release(sessionId);
-    if (request) this.reply(request, { event: "cancelled" });
+    for (const request of requests) this.reply(request, { event: "cancelled" });
     if (next) void this.handle(next.message, next.spec);
   }
 
@@ -84,10 +84,10 @@ export class SessionManager {
   private stop(run: Run, request?: Message, next?: Stop["next"]) {
     if (run.stopping) {
       run.stopping.next = next;
-      if (request) run.stopping.request = request;
+      if (request) run.stopping.requests.push(request);
       return;
     }
-    run.stopping = { sent: false, request, next };
+    run.stopping = { sent: false, requests: request ? [request] : [], next };
     if (run.state === "preparing" || !run.spec.capabilities.reuseAfterExit) {
       this.finishStop(run, false);
       return;
@@ -152,7 +152,7 @@ export class SessionManager {
   async handle(message: Message, spec?: LanguageDefinition) {
     const { sessionId, cmd, payload, runId } = message;
     let run = this.runs.get(sessionId);
-    const currentId = run?.stopping?.next?.message.runId ?? run?.start.runId;
+    const currentId = run?.stopping?.next?.message.runId ?? run?.stopping?.requests.at(-1)?.runId ?? run?.start.runId;
     if (cmd !== "start" && (!run || currentId !== runId)) return;
     if (run && (cmd === "quit" || cmd === "stop")) {
       if (run.state === "idle") this.reply(message, { event: "cancelled" });
