@@ -1,4 +1,5 @@
 {
+  "runtimeVersion": "0.2.3",
   "unkernel": "6b675efc356a1fa7c5f554baf438aceb93b0813c",
   "protocol": 1,
   "assets": {

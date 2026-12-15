@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
-import { checkout, definitions, input, revision, root, vendor, verify } from "./assets.mjs";
+import { checkout, definitions, input, revision, root, runtimeBaseUrl, vendor, verify } from "./assets.mjs";
 import { assetsFor } from "../src/core/registry.ts";
 
 const profile = process.argv[2] === "--profile" ? process.argv[3] : process.argv[2] ?? "store";
@@ -84,7 +84,6 @@ for (const file of bundledAssets) {
 }
 if (profile === "full") {
   const { version } = JSON.parse(readFileSync(path.join(output, "manifest.json"), "utf8"));
-  const defaultBaseUrl = `https://github.com/joshuawm/mousetap/releases/download/runtime-assets-v${version}`;
   const manifestAssets = Object.fromEntries(
     allAssets.map(file => [
       file,
@@ -101,9 +100,10 @@ if (profile === "full") {
       {
         profile,
         version,
+        runtimeVersion: lock.runtimeVersion,
         protocol: lock.protocol,
         unkernel: lock.unkernel,
-        defaultBaseUrl,
+        defaultBaseUrl: runtimeBaseUrl(lock),
         bundledLanguages: FULL_BUNDLED_LANGUAGES,
         bundledAssets,
         assets: manifestAssets,

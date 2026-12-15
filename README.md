@@ -112,7 +112,7 @@ Unzip the archive, open `chrome://extensions` (or `edge://extensions`), enable *
    cd ../unkernel && pnpm install --frozen-lockfile
    ```
 
-2. **Fetch verified runtime assets** (automatically downloads and verifies sha256 from the `runtime-assets-v<version>` GitHub Release; override with `LC_ASSET_BASE=/path/to/assets` for a local mirror):
+2. **Fetch verified runtime assets** from the `runtime-assets-v<runtimeVersion>` GitHub release. `runtime.lock.json` pins the runtime version and SHA-256 digests independently of the extension version. Set `LC_ASSET_BASE=/path/to/assets` to use local files.
    ```bash
    # Store profile assets (7 languages)
    npm run assets:fetch -- store

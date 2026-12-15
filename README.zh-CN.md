@@ -112,7 +112,7 @@ docs/          # 架构说明、运行时升级文档与商店上架素材
    cd ../unkernel && pnpm install --frozen-lockfile
    ```
 
-2. **拉取并校验运行时资产**（默认自动从 `runtime-assets-v<version>` GitHub Release 拉取并校验 sha256；也可通过 `LC_ASSET_BASE=/path/to/assets` 指定本地目录）：
+2. **拉取并校验运行时资产**：默认从 `runtime-assets-v<runtimeVersion>` GitHub Release 下载。`runtime.lock.json` 独立锁定运行时版本和 SHA-256，与扩展版本无关。也可通过 `LC_ASSET_BASE=/path/to/assets` 指定本地目录。
    ```bash
    # 拉取 Store 配置资产（7 种语言）
    npm run assets:fetch -- store
