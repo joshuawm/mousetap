@@ -5,6 +5,7 @@ import {
   computeLanguageStates,
   garbageCollectHashes,
   missingAssetsForLanguage,
+  packageLanguages,
   resolveAssetUrl,
 } from "../src/core/asset_store.ts";
 
@@ -59,6 +60,16 @@ test("built-in languages are ready and shared assets deduplicate across cpp and 
   assert.deepEqual(missingForRust, ["lang-rust.erofs", "rustc.wasm.dr", "snap-rust.kwsnap.dr"]);
   assert.ok(!missingForRust.includes("llvm.wasm.dr"));
   assert.ok(!missingForRust.includes("unkernel.wasm"));
+});
+
+test("C and C++ are one installable package, including before legacy installations are updated", () => {
+  const manifest = makeManifest();
+  const ids = packageLanguages(profiles.full, "c");
+  assert.deepEqual(ids, ["cpp", "c"]);
+  assert.deepEqual(packageLanguages(profiles.full, "cpp"), ids);
+  const states = computeLanguageStates(profiles.full, manifest, new Set(), new Set(["c"]));
+  assert.deepEqual(states.filter(item => item.status === "update-required").map(item => item.id), ids);
+  assert.deepEqual(packageLanguages(profiles.full, "erlang"), ["erlang"]);
 });
 
 test("strict invalidation marks updated installed languages as update-required without forcing eager updates", () => {

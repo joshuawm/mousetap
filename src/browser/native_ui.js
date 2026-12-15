@@ -317,6 +317,7 @@
 
   let port = null;
   let heartbeat = null;
+  let installPrompt = null;
 
   function stopHeartbeat() {
     clearInterval(heartbeat);
@@ -944,6 +945,8 @@
   }
 
   function clearSessionRuntimeUI(statusCls = "ready", statusMsg = L.stopped) {
+    installPrompt?.abort();
+    installPrompt = null;
     stopHeartbeat();
     state.runId = null;
     state.starting = false;
@@ -1482,6 +1485,17 @@
       const spec = globalThis.LC_LANGUAGES[state.language];
       state.runtimeLabel = `${spec.backend} (${spec.id})`;
       updateControls();
+
+      if (globalThis.LC_PROFILE === "full" && !["javascript", "typescript", "python"].includes(spec.id)) {
+        installPrompt = new AbortController();
+        const ready = await globalThis.ensureLanguageInstalled(spec.id, installPrompt.signal);
+        if (state.runId !== runId) return;
+        installPrompt = null;
+        if (!ready) {
+          clearSessionRuntimeUI();
+          return;
+        }
+      }
 
       sendPortCmd("start", {
         language: state.language,

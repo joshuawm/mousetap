@@ -4,6 +4,7 @@ import {
   computeLanguageStates,
   garbageCollectHashes,
   missingAssetsForLanguage,
+  packageLanguages,
   resolveAssetUrl,
 } from "../asset_store.js";
 
@@ -68,21 +69,19 @@ export async function listStoredHashes() {
   return hashes;
 }
 
-export async function getStorageUsageBytes() {
-  let total = 0;
-  if (!navigator.storage?.getDirectory) return total;
+async function getStoredSizes() {
+  const sizes = new Map();
   try {
     const dir = await getStoreDir(false);
-    for await (const [, handle] of dir.entries()) {
-      if (handle.kind === "file") {
-        const file = await handle.getFile();
-        total += file.size;
+    for await (const [name, handle] of dir.entries()) {
+      if (handle.kind === "file" && /^[0-9a-f]{64}$/.test(name)) {
+        sizes.set(name, (await handle.getFile()).size);
       }
     }
-  } catch {
-    // ignore
+  } catch (error) {
+    if (error.name !== "NotFoundError") throw error;
   }
-  return total;
+  return sizes;
 }
 
 async function readOpfsHash(sha256) {
@@ -99,13 +98,14 @@ async function readOpfsHash(sha256) {
 async function writeOpfsHash(sha256, bytes) {
   const dir = await getStoreDir(true);
   const handle = await dir.getFileHandle(sha256, { create: true });
-  // createWritable() stages writes to a swap file and atomically replaces on close().
-  const writable = await handle.createWritable();
+  let writable;
   try {
+    writable = await handle.createWritable();
     await writable.write(bytes);
     await writable.close();
   } catch (err) {
-    try { await writable.abort(); } catch {}
+    try { await writable?.abort(); } catch {}
+    await deleteOpfsHash(sha256);
     throw err;
   }
 }
@@ -178,15 +178,20 @@ export async function saveSettings(patch) {
   await chrome.storage.local.set(next);
 }
 
-export async function assertLanguageReady(langId) {
+export async function getLanguageState(langId) {
   const manifest = await loadRuntimeManifest();
-  if (!manifest) return;
-  const spec = globalThis.LC_LANGUAGES?.[langId];
-  if (!spec) return;
+  if (!manifest) return null;
+  const definitions = Object.values(globalThis.LC_LANGUAGES);
   const [storedHashes, settings] = await Promise.all([listStoredHashes(), getSettings()]);
-  const [info] = computeLanguageStates([spec], manifest, storedHashes, new Set(settings.installedLanguages));
+  return computeLanguageStates(definitions, manifest, storedHashes, new Set(settings.installedLanguages))
+    .find(info => info.id === langId);
+}
+
+export async function assertLanguageReady(langId) {
+  const info = await getLanguageState(langId);
   if (!info || info.status === "built-in" || info.status === "ready") return;
   if (info.status === "update-required") {
+    const manifest = await loadRuntimeManifest();
     throw new Error(
       `Language '${langId}' needs an update for Mousetap v${manifest.version}. Click the Mousetap extension icon to update it.`
     );
@@ -200,27 +205,29 @@ export async function getManagerState() {
   const manifest = await loadRuntimeManifest();
   if (!manifest) throw new Error("Language manager is only available in the Full edition.");
   const definitions = Object.values(globalThis.LC_LANGUAGES || {});
-  const [storedHashes, settings, storageBytes] = await Promise.all([
-    listStoredHashes(),
-    getSettings(),
-    getStorageUsageBytes(),
-  ]);
+  const [sizes, settings] = await Promise.all([getStoredSizes(), getSettings()]);
+  const storedHashes = new Set(sizes.keys());
+  const installed = new Set(settings.installedLanguages);
+  const obsolete = garbageCollectHashes(definitions, manifest, installed, storedHashes);
+  const storageBytes = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
+  const unusedBytes = obsolete.reduce((sum, hash) => sum + sizes.get(hash), 0);
   const languages = computeLanguageStates(
     definitions,
     manifest,
     storedHashes,
-    new Set(settings.installedLanguages),
+    installed,
   );
   return {
     manifest,
     settings,
     storageBytes,
+    unusedBytes,
     languages,
   };
 }
 
 async function fetchWithProgress(url, expectedBytes, onChunk, signal) {
-  const resp = await fetch(url, { signal, cache: "no-store" });
+  const resp = await fetch(url, { signal, cache: "no-store", credentials: "omit" });
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} downloading ${url}`);
   }
@@ -249,7 +256,11 @@ async function fetchWithProgress(url, expectedBytes, onChunk, signal) {
   return merged;
 }
 
-export async function installLanguage(langId, { onProgress, signal } = {}) {
+export function installLanguage(langId, { onProgress, signal } = {}) {
+  return navigator.locks.request(STORE_DIR, { signal }, () => installPackage(langId, onProgress, signal));
+}
+
+async function installPackage(langId, onProgress, signal) {
   const manifest = await loadRuntimeManifest();
   if (!manifest) throw new Error("Runtime manifest unavailable.");
   const spec = globalThis.LC_LANGUAGES?.[langId];
@@ -261,6 +272,7 @@ export async function installLanguage(langId, { onProgress, signal } = {}) {
   let completedBytes = 0;
 
   for (let i = 0; i < missing.length; i++) {
+    signal?.throwIfAborted();
     const file = missing[i];
     const entry = manifest.assets[file];
     if (!entry) throw new Error(`Missing manifest entry for ${file}`);
@@ -297,6 +309,7 @@ export async function installLanguage(langId, { onProgress, signal } = {}) {
       totalBytes: totalBytes || completedBytes + bytes.byteLength,
     });
     const actual = await sha256Hex(bytes);
+    signal?.throwIfAborted();
     if (actual !== entry.sha256) {
       throw new Error(
         `SHA-256 mismatch for ${file} (expected ${entry.sha256.slice(0, 12)}..., got ${actual.slice(0, 12)}...).`
@@ -307,19 +320,27 @@ export async function installLanguage(langId, { onProgress, signal } = {}) {
   }
 
   const settings = await getSettings();
-  const nextInstalled = [...new Set([...settings.installedLanguages, langId])];
+  signal?.throwIfAborted();
+  const ids = packageLanguages(Object.values(globalThis.LC_LANGUAGES), langId);
+  const nextInstalled = [...settings.installedLanguages, ...ids];
   await saveSettings({ installedLanguages: nextInstalled });
-  await runGarbageCollection();
+  await collectUnused();
 }
 
-export async function removeLanguage(langId) {
-  const settings = await getSettings();
-  const nextInstalled = settings.installedLanguages.filter(id => id !== langId);
-  await saveSettings({ installedLanguages: nextInstalled });
-  return await runGarbageCollection();
+export function removeLanguage(langId) {
+  return navigator.locks.request(STORE_DIR, async () => {
+    const ids = packageLanguages(Object.values(globalThis.LC_LANGUAGES), langId);
+    const settings = await getSettings();
+    await saveSettings({ installedLanguages: settings.installedLanguages.filter(id => !ids.includes(id)) });
+    return collectUnused();
+  });
 }
 
-export async function runGarbageCollection() {
+export function runGarbageCollection() {
+  return navigator.locks.request(STORE_DIR, collectUnused);
+}
+
+async function collectUnused() {
   const manifest = await loadRuntimeManifest();
   if (!manifest) return 0;
   const definitions = Object.values(globalThis.LC_LANGUAGES || {});

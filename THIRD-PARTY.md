@@ -32,7 +32,9 @@ Languages: JavaScript, TypeScript, Python, Java, Go, C, C++.
 
 ## 2. Additional Components in Full / Dev Profiles (`dist/full`, `dist/dev` — 18 languages)
 
-In addition to all Store components above (except `qjs_dbg.wasm`, since Full/dev use Chrome DevTools Protocol for JS/TS), the Full and Dev profiles bundle:
+The Full language manager uses Devicon 2.17.0 language icons from <https://github.com/devicons/devicon> (MIT, see `languages/LICENSE`). The logos belong to their respective owners.
+
+Full includes `qjs_dbg.wasm` as an alternative to Chrome V8. The following components are bundled in Dev and available on demand in Full:
 
 | Component | Bundled Artifact(s) | License | Upstream Source |
 |---|---|---|---|

@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mousetap</title>
+  <link rel="icon" href="icons/icon48.png">
+  <link rel="stylesheet" href="manager.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon128.png" width="36" height="36" alt="">
+      <strong data-text="managerBrand"></strong>
+      <span id="edition"></span>
+    </header>
+    <h1 data-text="managerTitle"></h1>
+    <p data-text="managerIntro"></p>
+    <label class="search">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/>
+      </svg>
+      <input type="search" id="search" autocomplete="off" spellcheck="false">
+    </label>
+    <nav id="filters"></nav>
+    <div id="alert" role="alert"></div>
+    <div id="notice" role="status" class="sr"></div>
+    <div id="list" data-text="loading"></div>
+    <details id="storage" hidden>
+      <summary><strong data-text="storage"></strong><span id="total"></span></summary>
+      <div class="usage"><div id="used-bar"></div></div>
+      <div class="space"><span data-text="packages"></span><span id="used"></span></div>
+      <div class="space"><span data-text="unused"></span><span id="free"></span></div>
+      <div class="space" id="cleanup">
+        <span data-text="cleanupHint"></span>
+        <button id="clean"></button>
+      </div>
+      <div id="storage-status" role="status"></div>
+    </details>
+  </main>
+  <template id="engine">
+    <div class="engine">
+      <label for="backend" data-text="engine"></label>
+      <select id="backend" aria-describedby="hint">
+        <option value="cdp" data-text="chromeEngine"></option>
+        <option value="qjs">QuickJS</option>
+      </select>
+      <p id="hint" aria-live="polite"></p>
+    </div>
+  </template>
+  <script src="registry.js"></script>
+  <script src="language_ui.js"></script>
+  <script type="module" src="manager.js"></script>
+</body>
+</html>

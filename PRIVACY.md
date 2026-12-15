@@ -1,6 +1,6 @@
 # Privacy Policy — Mousetap (猫步)
 
-*Last updated: December 13, 2026*
+*Last updated: December 15, 2026*
 
 ## Summary (TL;DR)
 
@@ -29,6 +29,8 @@ This data is passed exclusively to local in-browser runtimes (Web Workers and an
 - **Host permissions (`https://leetcode.com/*`, `https://leetcode.cn/*`)**: Required to inject the Debug button, bottom Debug panel, and Monaco editor gutter breakpoints, and to read the active problem's metadata and test cases on the same origin.
 - **`offscreen`**: Required by Manifest V3 to host the local WebAssembly Linux runtime (`unkernel`) used to execute Python, Java, C, and C++ locally in the browser without any remote server.
 
+- **Full edition only:** `github.com`, `objects.githubusercontent.com`, and `release-assets.githubusercontent.com` serve language packs when you request an installation or update. GitHub receives the requested file name and standard network metadata, not your code or test cases. `storage` and `unlimitedStorage` keep settings and verified packs on your device. `debugger` controls the isolated Chrome V8 target for JS/TS.
+
 *(The Store edition does **not** request the `debugger` permission or `unsafe-eval`.)*
 
 ## 4. Open Source Verification
@@ -45,7 +47,7 @@ For privacy questions or requests, open an issue at:
 
 # 隐私政策 — 猫步（Mousetap）
 
-*最后更新：2026 年 12 月 13 日*
+*最后更新：2026 年 12 月 15 日*
 
 ## 核心承诺
 
@@ -64,13 +66,14 @@ For privacy questions or requests, open an issue at:
 
 - 不向任何远程服务器或第三方编译接口上传代码或测试用例；
 - 无埋点、无遥测、无广告、无追踪标识；
-- 不访问 `leetcode.com` 和 `leetcode.cn` 以外的任何网站；
+- 不读取其他网站的浏览记录；
 - 不读取或保存账号密码及任何个人身份信息。
 
 ## 3. 权限说明
 
 - **站点权限（`https://leetcode.com/*`、`https://leetcode.cn/*`）**：用于在题目页注入「调试」按钮、底部调试面板与行号断点，并读取当前题目元数据。
 - **`offscreen` 权限**：Manifest V3 要求使用 Offscreen 文档承载本地 WebAssembly 运行时，以在浏览器本地执行 Python / Java / C / C++ 调试，无需任何远程服务器。
+- **仅完整版**：安装或更新语言包时，扩展从 `github.com`、`objects.githubusercontent.com` 和 `release-assets.githubusercontent.com` 下载文件。GitHub 可见请求的文件名和常规网络信息，不会收到代码或测试用例。`storage` 和 `unlimitedStorage` 用于在本地保存设置和已校验的语言包，`debugger` 用于控制 JS/TS 的独立 Chrome V8 调试环境。
 
 ## 4. 开源可审计
 

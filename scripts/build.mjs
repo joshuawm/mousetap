@@ -41,17 +41,18 @@ if (profile === "store") {
   if (manifest.content_security_policy) delete manifest.content_security_policy.sandbox;
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   rmSync(path.join(output, "cdp_sandbox.html"), { force: true });
-  rmSync(path.join(output, "manager.html"), { force: true });
-  rmSync(path.join(output, "manager.js"), { force: true });
 } else if (profile === "full") {
+  cpSync(path.join(sourceRoot, "manager"), output, { recursive: true });
   const manifestPath = path.join(output, "manifest.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.content_scripts[0].js.unshift("language_ui.js", "install_prompt.js");
   manifest.permissions = [...new Set([...(manifest.permissions || []), "storage", "unlimitedStorage"])];
   manifest.host_permissions = [
     ...new Set([
       ...(manifest.host_permissions || []),
       "https://github.com/*",
       "https://objects.githubusercontent.com/*",
+      "https://release-assets.githubusercontent.com/*",
     ]),
   ];
   manifest.options_page = "manager.html";

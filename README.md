@@ -91,7 +91,7 @@ docs/          # Architecture, runtime upgrade guide, and store listing assets
 Download a ready-to-install archive from [GitHub Releases](https://github.com/joshuawm/mousetap/releases):
 
 - **`mousetap-store-<version>.zip`** (~140 MB, recommended): 7 core languages, zero `debugger` permission.
-- **`mousetap-full-<version>.zip`** (~972 MB): all 18 languages, uses CDP for JS/TS.
+- **`mousetap-full-<version>.zip`** (~30 MB): JavaScript, TypeScript and Python are built in. Install the other 15 languages on demand from the problem page or click the extension icon to manage language packs and choose Chrome V8 or QuickJS for JS/TS. Downloads come from GitHub Releases, are checked against the packaged SHA-256 hashes, and stay in local browser storage. C and C++ share one pack.
 
 Unzip the archive, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the unzipped folder containing `manifest.json`.
 

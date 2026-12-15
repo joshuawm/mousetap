@@ -69,6 +69,12 @@ export function missingAssetsForLanguage(
   return requiredAssetsForLanguage(spec).filter(file => !isAssetAvailable(file, manifest, storedHashes));
 }
 
+export function packageLanguages(definitions: LanguageDefinition[], language: string): string[] {
+  const spec = definitions.find(item => item.id === language);
+  if (!spec) throw new Error(`Unknown language: ${language}`);
+  return definitions.filter(item => item.group === spec.group).map(item => item.id);
+}
+
 export function computeLanguageStates(
   definitions: LanguageDefinition[],
   manifest: RuntimeManifest,
@@ -76,6 +82,7 @@ export function computeLanguageStates(
   installedLanguages: ReadonlySet<string>,
 ): LanguageStatusInfo[] {
   const bundledSet = new Set(manifest.bundledLanguages);
+  const installedGroups = new Set(definitions.filter(spec => installedLanguages.has(spec.id)).map(spec => spec.group));
   return definitions.map(spec => {
     const requiredAssets = requiredAssetsForLanguage(spec);
     const totalBytes = requiredAssets.reduce((sum, file) => sum + (manifest.assets[file]?.size || 0), 0);
@@ -94,7 +101,7 @@ export function computeLanguageStates(
     let status: LanguageInstallStatus;
     if (missingAssets.length === 0) {
       status = "ready";
-    } else if (installedLanguages.has(spec.id)) {
+    } else if (installedGroups.has(spec.group)) {
       // Language was previously installed, but the current extension version's
       // runtime.lock.json requires new asset hashes -> strict invalidation.
       status = "update-required";
