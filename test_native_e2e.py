@@ -490,7 +490,11 @@ def run_test():
             assert has_active_dec, "Expected lc-dbg-active-line decoration on line 5"
             print("[PASS] Monaco active-line highlight applied on line 5.")
 
-            # Verify TreeNode SVG rendered inside Shadow DOM panel!
+            root_row = panel.locator("#p-vars .var-row").filter(has=page.get_by_text("root", exact=True))
+            expect(root_row.locator(".dv-tree-field")).to_have_text(["val = 1", "left = null", "right = null"])
+            expect(root_row.locator(".tree-svg")).to_be_hidden()
+            root_row.locator("summary").click()
+            expect(root_row.locator(".tree-svg")).to_be_visible()
             svg_nodes = page.evaluate(
                 """() => {
                     const sr = document.getElementById('lc-debug-panel-host').shadowRoot;

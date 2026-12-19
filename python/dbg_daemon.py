@@ -480,6 +480,10 @@ class LeetCodeDebugger(bdb.Bdb):
             if k.startswith("__") and k.endswith("__"):
                 continue
             if k == "self" and type(v).__name__ == "Solution":
+                for name, value in getattr(v, "__dict__", {}).items():
+                    result[f"self.{name}"] = summarize_value(
+                        value, self.tree_cls, self.list_cls, alloc_ref=self._alloc_ref
+                    )
                 continue
             result[k] = summarize_value(v, self.tree_cls, self.list_cls, alloc_ref=self._alloc_ref)
         return result

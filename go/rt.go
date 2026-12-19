@@ -343,13 +343,7 @@ func rtRecordCrash(recovered any, fnName string, locals map[string]any) {
 		if strings.HasPrefix(k, "__dbg") || k == "_" {
 			continue
 		}
-		if v != nil {
-			rv := reflect.ValueOf(v)
-			if rv.Kind() == reflect.Ptr && !rv.IsNil() {
-				v = rv.Elem().Interface()
-			}
-		}
-		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{}, allocRef, 0)
+		summarized[k] = summarizeLocal(v, allocRef)
 	}
 	rt.crashLocals = summarized
 }
@@ -387,13 +381,7 @@ func rtPause(line int, fnName string, locals map[string]any) {
 		if strings.HasPrefix(k, "__dbg") || k == "_" {
 			continue
 		}
-		if v != nil {
-			rv := reflect.ValueOf(v)
-			if rv.Kind() == reflect.Ptr && !rv.IsNil() {
-				v = rv.Elem().Interface()
-			}
-		}
-		summarized[k] = summarizeValue(v, 0, 3, 32, map[uintptr]bool{}, allocRef, 0)
+		summarized[k] = summarizeLocal(v, allocRef)
 	}
 
 	rt.emitFn(map[string]any{
@@ -619,6 +607,18 @@ func serializeListDVal(head *ListNode, maxNodes int) ([]any, int) {
 		cur = cur.Next
 	}
 	return out, cycleTo
+}
+
+func summarizeLocal(value any, allocRef func(any) int) any {
+	switch value.(type) {
+	case *TreeNode, *ListNode:
+	default:
+		reflected := reflect.ValueOf(value)
+		if reflected.Kind() == reflect.Ptr && !reflected.IsNil() {
+			value = reflected.Elem().Interface()
+		}
+	}
+	return summarizeValue(value, 0, 3, 32, map[uintptr]bool{}, allocRef, 0)
 }
 
 func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]bool, allocRef func(any) int, start int) any {

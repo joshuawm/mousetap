@@ -1645,6 +1645,15 @@ public class LcJavaDaemon {
                 for (VariableTree p : m.getParameters()) {
                     params.add(p.getName().toString());
                 }
+                if (!m.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.STATIC)) {
+                    ClassTree owner = (ClassTree) TreePath.getPath(cu, m).getParentPath().getLeaf();
+                    for (Tree member : owner.getMembers()) {
+                        if (member instanceof VariableTree field
+                                && !field.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.STATIC)) {
+                            params.add("this." + field.getName());
+                        }
+                    }
+                }
                 out.append("{ LcJavaDaemon.Dbg.enter(").append(quoteJava(methodName)).append("); try ");
                 rewriteBlock(body, methodName, params, out);
                 out.append(" catch (RuntimeException | Error __lc_dbg_ex) { ");
@@ -2946,6 +2955,7 @@ public class LcJavaDaemon {
                 if ("true".equals(id)) return Boolean.TRUE;
                 if ("false".equals(id)) return Boolean.FALSE;
                 if ("null".equals(id)) return null;
+                if ("this".equals(id) && match(".")) id += "." + readIdent();
                 if (locals.containsKey(id)) return locals.get(id);
                 throw new IllegalArgumentException("Unknown variable: " + id);
             }

@@ -328,6 +328,65 @@ def _summarize(val, depth=0):
     return {"k": "raw", "t": tname, "text": str(val)[:120]}
 
 
+def _relative_pointer(address):
+    offset = struct.unpack("<i", _read_bytes(address, 4))[0]
+    return address + offset if offset else 0
+
+
+def _stored_value(address, kind):
+    if kind == "Si":
+        return _d_int(struct.unpack("<q", _read_bytes(address, 8))[0])
+    if kind == "Sb":
+        return {"k": "bool", "v": bool(_read_bytes(address, 1)[0])}
+    if kind == "Sd":
+        return _d_float(struct.unpack("<d", _read_bytes(address, 8))[0])
+    if kind == "SS":
+        return _decode_swift_string_dval(address)
+    arrays = {"SaySiG": "Int", "SaySdG": "Double", "SaySSG": "String",
+              "SaySaySiGG": "[Int]", "SaySaySSGG": "[String]"}
+    if kind in arrays:
+        return _decode_swift_array_storage(_read_u64(address), arrays[kind])
+    if kind in ("SDyS2iG", "SDySSSiG", "SDySiSSG"):
+        return _decode_swift_dict(_read_u64(address), "$s" + kind + "D")
+    if kind.startswith("9LcHarness8TreeNodeC"):
+        return _decode_swift_tree_node(_read_u64(address))
+    if kind.startswith("9LcHarness8ListNodeC"):
+        return _decode_swift_list_node(_read_u64(address))
+    return {"k": "unavail", "reason": "unsupported Swift field type"}
+
+
+def _solution_fields(receiver):
+    fields = {}
+    if receiver.address is None or str(receiver.type.strip_typedefs().unqualified()) not in (
+        "struct Solution", "Solution", "class Solution"
+    ):
+        return fields
+    instance = _read_u64(int(receiver.address))
+    metadata = _read_u64(instance)
+    instance_size, _, class_size, address_point, descriptor = struct.unpack(
+        "<IIIIQ", _read_bytes(metadata + 24, 24)
+    )
+    records = _relative_pointer(descriptor + 16)
+    count, vector = struct.unpack("<II", _read_bytes(descriptor + 36, 8))
+    if not records or not vector or (vector + count) * 8 > class_size - address_point:
+        return fields
+    stride, declared = struct.unpack("<HI", _read_bytes(records + 10, 6))
+    if stride < 12 or declared != count:
+        return fields
+    for index in range(min(count, MAX_ITEMS)):
+        record = records + 16 + index * stride
+        name = _read_bytes(_relative_pointer(record + 8), 128).split(b"\0", 1)[0].decode("utf-8")
+        offset = _read_u64(metadata + (vector + index) * 8)
+        if not name or not 16 <= offset < instance_size:
+            continue
+        try:
+            kind = _read_bytes(_relative_pointer(record + 4), 64).split(b"\0", 1)[0].decode("ascii")
+            fields["self." + name] = _stored_value(instance + offset, kind)
+        except Exception:
+            fields["self." + name] = {"k": "unavail"}
+    return fields
+
+
 def _clean_swift_func(raw_name):
     if not raw_name:
         return ""
@@ -354,7 +413,13 @@ class LcLocalsCmd(gdb.Command):
                 if not (sym.is_argument or sym.is_variable):
                     continue
                 name = sym.name
-                if name.startswith("$") or name == "self" or name in result:
+                if name == "self":
+                    try:
+                        result.update(_solution_fields(sym.value(frame)))
+                    except Exception:
+                        pass
+                    continue
+                if name.startswith("$") or name in result:
                     continue
                 try:
                     result[name] = _summarize(sym.value(frame))
@@ -376,8 +441,12 @@ class LcEvalCmd(gdb.Command):
 
     def invoke(self, arg, from_tty):
         try:
-            val = gdb.parse_and_eval(arg.strip())
-            gdb.write("LC_EVAL:" + json.dumps(_summarize(val), separators=(",", ":")) + "\n")
+            expression = arg.strip()
+            if expression.startswith("self."):
+                value = _solution_fields(gdb.selected_frame().read_var("self"))[expression]
+            else:
+                value = _summarize(gdb.parse_and_eval(expression))
+            gdb.write("LC_EVAL:" + json.dumps(value, separators=(",", ":")) + "\n")
         except Exception as e:
             gdb.write("LC_EVAL_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
 

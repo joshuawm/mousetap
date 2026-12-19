@@ -586,6 +586,15 @@ internal sealed class LcInstrumentRewriter : CSharpSyntaxRewriter
         if (node.Body == null) return base.VisitMethodDeclaration(node);
         _funcStack.Push(node.Identifier.Text);
         var paramNames = node.ParameterList.Parameters.Select(p => p.Identifier.Text).ToList();
+        if (!node.Modifiers.Any(SyntaxKind.StaticKeyword) && node.Parent is ClassDeclarationSyntax owner)
+        {
+            foreach (var field in owner.Members.OfType<FieldDeclarationSyntax>())
+            {
+                if (field.Modifiers.Any(SyntaxKind.StaticKeyword) || field.Modifiers.Any(SyntaxKind.ConstKeyword)) continue;
+                foreach (var variable in field.Declaration.Variables)
+                    paramNames.Add("this." + variable.Identifier.Text);
+            }
+        }
         try
         {
             var body = InstrumentBlock(node.Body, paramNames);

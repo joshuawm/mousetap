@@ -113,12 +113,15 @@ const INVERT_TREE_CODE = `class Solution {
 public:
     TreeNode* invertTree(TreeNode* root) {
         if (!root) return nullptr;
+        visited.push_back(root->val);
         TreeNode* left = invertTree(root->left);
         TreeNode* right = invertTree(root->right);
         root->left = right;
         root->right = left;
         return root;
     }
+private:
+    vector<int> visited;
 };
 `;
 
@@ -352,15 +355,16 @@ async function main() {
 			metaData: INVERT_TREE_META,
 			code: INVERT_TREE_CODE,
 			testCase: "[4,2,7,1,3,6,9]",
-			breakpoints: [5],
+			breakpoints: [6],
 		});
 
 		const invStop1 = await client.recv();
 		console.log(`  stop1 (warm compile+link+reload+run: ${(performance.now() - t2).toFixed(0)} ms):`, JSON.stringify(invStop1));
 		assert.equal(invStop1.event, "stopped");
-		assert.equal(invStop1.line, 5);
+		assert.equal(invStop1.line, 6);
 		assert.equal(invStop1.function, "invertTree");
 		assert.partialDeepStrictEqual(invStop1.locals.root, tree(4, 2, 7, 1, 3, 6, 9));
+		assert.deepEqual(invStop1.locals["this->visited"].items, [integer(4)]);
 
 		await client.send({ cmd: "eval", expr: "root->left" });
 		const invEval = await client.recv();
@@ -373,8 +377,9 @@ async function main() {
 		const invStop2 = await client.recv();
 		console.log("  stop2 (recursive left):", JSON.stringify(invStop2));
 		assert.equal(invStop2.event, "stopped");
-		assert.equal(invStop2.line, 5);
+		assert.equal(invStop2.line, 6);
 		assert.partialDeepStrictEqual(invStop2.locals.root, tree(2, 1, 3));
+		assert.deepEqual(invStop2.locals["this->visited"].items, [integer(4), integer(2)]);
 
 		// Continue through remaining recursive calls until exited
 		let invExit;

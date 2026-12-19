@@ -263,6 +263,54 @@ Future<Map<String, dynamic>> summarizeVmValue(VmServiceClient client, String iso
   return preview;
 }
 
+Future<Map<String, dynamic>> readFields(VmServiceClient client, String isolateId, Map<String, dynamic> instance) async {
+  final obj = await client.call('getObject', {'isolateId': isolateId, 'objectId': instance['id']});
+  return {
+    for (final field in (obj['fields'] as List?) ?? [])
+      if (field['decl']?['name'] != null) field['decl']['name'] as String: field['value']
+  };
+}
+
+Future<Map<String, dynamic>> treePreview(VmServiceClient client, String isolateId, Map<String, dynamic> root) async {
+  final queue = <dynamic>[root];
+  final nodes = <dynamic>[];
+  for (var index = 0; index < queue.length && nodes.length < 64; index++) {
+    final node = queue[index];
+    if (node == null || node['kind'] == 'Null') {
+      nodes.add(null);
+      continue;
+    }
+    final fields = await readFields(client, isolateId, node);
+    nodes.add(await summarizeVmValue(client, isolateId, fields['val']));
+    queue.addAll([fields['left'], fields['right']]);
+  }
+  while (nodes.isNotEmpty && nodes.last == null) {
+    nodes.removeLast();
+  }
+  return {'k': 'tree', 'val': nodes.first, 'nodes': nodes};
+}
+
+Future<Map<String, dynamic>> frameLocals(VmServiceClient client, String isolateId, Map<String, dynamic> frame) async {
+  final locals = <String, dynamic>{};
+  for (final variable in (frame['vars'] as List?) ?? []) {
+    final name = variable['name'] as String? ?? '';
+    if (name.isEmpty || name.startsWith('_lc')) continue;
+    final value = (variable['value'] as Map?)?.cast<String, dynamic>();
+    if (name == 'this') {
+      if (value == null || value['id'] == null) continue;
+      try {
+        final fields = await readFields(client, isolateId, value);
+        for (final field in fields.entries) {
+          locals['this.${field.key}'] = await summarizeVmValue(client, isolateId, field.value);
+        }
+      } catch (_) {}
+    } else {
+      locals[name] = await summarizeVmValue(client, isolateId, value);
+    }
+  }
+  return locals;
+}
+
 Future<Map<String, dynamic>> previewValue(VmServiceClient client, String isolateId, Map<String, dynamic>? val, int depth, int offset, int count) async {
   if (val == null) return {'k': 'null'};
   final kind = val['kind'] as String?;
@@ -346,15 +394,11 @@ Future<Map<String, dynamic>> previewValue(VmServiceClient client, String isolate
     default:
       if (depth < 3 && val['id'] is String && kind == 'PlainInstance') {
         try {
-          final obj = await client.call('getObject', {'isolateId': isolateId, 'objectId': val['id']});
-          final rawFields = (obj['fields'] as List?) ?? [];
+          if (cls == 'TreeNode') return await treePreview(client, isolateId, val);
+          final rawFields = await readFields(client, isolateId, val);
           final fields = <dynamic>[];
-          for (final f in rawFields) {
-            if (fields.length >= 32) break;
-            final fm = (f as Map).cast<String, dynamic>();
-            final fname = ((fm['decl'] as Map?)?['name'] as String?) ?? '?';
-            final fval = await summarizeVmValue(client, isolateId, (fm['value'] as Map?)?.cast<String, dynamic>(), depth + 1);
-            fields.add([fname, fval]);
+          for (final field in rawFields.entries.take(32)) {
+            fields.add([field.key, await summarizeVmValue(client, isolateId, field.value, depth + 1)]);
           }
           if (fields.isNotEmpty) return {'k': 'struct', 't': cls ?? 'Object', 'fields': fields};
         } catch (_) {}
@@ -666,13 +710,7 @@ Future<Map<String, dynamic>?> handleStart(Map<String, dynamic> msg, DebugRun run
       if (loc != null) {
         lineNo = ((loc['line'] as num?)?.toInt() ?? 0) - harnessLineOffset;
       }
-      final vars = (topFrame['vars'] as List?) ?? [];
-      for (final v in vars) {
-        final vm = (v as Map).cast<String, dynamic>();
-        final name = vm['name'] as String? ?? '';
-        if (name.isEmpty || name == 'this' || name.startsWith('_lc')) continue;
-        locals[name] = await summarizeVmValue(client, isolateId, (vm['value'] as Map?)?.cast<String, dynamic>());
-      }
+      if (kind != 'PauseException') locals.addAll(await frameLocals(client, isolateId, topFrame));
     }
 
     if (kind == 'PauseException') {
@@ -701,14 +739,7 @@ Future<Map<String, dynamic>?> handleStart(Map<String, dynamic> msg, DebugRun run
         final fn = ((userFrame['function'] as Map?)?['name'] as String?) ?? '<unknown>';
         final loc = (userFrame['location'] as Map?)?.cast<String, dynamic>();
         final ln = ((loc?['line'] as num?)?.toInt() ?? 0) - harnessLineOffset;
-        final crashLocals = <String, dynamic>{};
-        final vars = (userFrame['vars'] as List?) ?? [];
-        for (final v in vars) {
-          final vm = (v as Map).cast<String, dynamic>();
-          final name = vm['name'] as String? ?? '';
-          if (name.isEmpty || name == 'this' || name.startsWith('_lc')) continue;
-          crashLocals[name] = await summarizeVmValue(client, isolateId, (vm['value'] as Map?)?.cast<String, dynamic>());
-        }
+        final crashLocals = await frameLocals(client, isolateId, userFrame);
         crashSnap = {
           'line': ln,
           'function': fn,

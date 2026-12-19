@@ -35,6 +35,7 @@
     evalPlaceholder: isZh ? "输入表达式求值 (Enter)..." : "Evaluate expression (Enter)...",
     evalNeedPause: isZh ? "请先暂停后再求值。" : "Pause at a breakpoint or step before evaluating.",
     varsTitle: isZh ? "变量" : "Variables",
+    treeLabel: isZh ? "子树" : "Subtree",
     watchTitle: isZh ? "监视" : "Watch",
     watchAdd: isZh ? "添加监视表达式" : "Add watch expression",
     consoleTitle: isZh ? "输出" : "Output",
@@ -385,7 +386,7 @@
 
   const renderTreeSvg = (arr) => VV.renderTreeSvg(arr);
   const renderListDiagram = (arr, cycleTo) => VV.renderListDiagram(arr, cycleTo);
-  const renderValueElement = (val, opts) => VV.renderValue(val, { onExpand: requestExpand, ...opts });
+  const renderValueElement = (val, opts) => VV.renderValue(val, { treeLabel: L.treeLabel, onExpand: requestExpand, ...opts });
 
   // ==========================================================================
   // Background Port Communication
@@ -1202,7 +1203,7 @@
       const nameEl = document.createElement("span");
       nameEl.className = "var-name";
       nameEl.textContent = name;
-      const node = VV.renderNode(val, { changed, onExpand: crash ? null : requestExpand }, nameEl);
+      const node = VV.renderNode(val, { changed, treeLabel: L.treeLabel, onExpand: crash ? null : requestExpand }, nameEl);
       const firstLine = node.querySelector(".dv-line");
       if (firstLine) {
         const watched = isWatchedExpr(name);
@@ -2674,6 +2675,14 @@
         box-shadow: 0 4px 24px rgba(0, 0, 0, 0.24);
         display: none;
       }
+      @media (min-width: 960px) {
+        #lc-debug-panel-host.lc-dbg-panel-drawer.over-collapsed-panel {
+          left: 12px;
+          right: auto;
+          width: calc(50vw - 24px);
+          height: min(420px, 75vh);
+        }
+      }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -2875,6 +2884,9 @@
     syncTabbarOpenState();
   }
 
+  let observedContent = null;
+  const panelResize = new ResizeObserver(scheduleMount);
+
   function ensureMounted() {
     if (!window.__LC_DEBUG_CONTENT__?.getProblemSlug?.()) return;
     ensureHostStyles();
@@ -2893,10 +2905,6 @@
     const bottomAnchor = findBottomPanelAnchor();
 
     if (bottomAnchor) {
-      state.usingFallbackDrawer = false;
-      host.classList.remove("lc-dbg-panel-drawer", "drawer-mode");
-      host.classList.add("lc-dbg-panel-inline");
-
       if (!tabBtnEl || !document.contains(tabBtnEl)) {
         tabBtnEl = document.getElementById("lc-debug-tab-btn") || createTabButton();
         bindTabButtonEvents(tabBtnEl);
@@ -2925,6 +2933,19 @@
         }
       }
 
+    }
+    const content = bottomAnchor?.contentContainer ?? null;
+    if (observedContent !== content) {
+      panelResize.disconnect();
+      observedContent = content;
+      if (content) panelResize.observe(content);
+    }
+    const collapsed = content && content.clientHeight < 120;
+    host.classList.toggle("over-collapsed-panel", Boolean(collapsed));
+    if (bottomAnchor && !collapsed) {
+      state.usingFallbackDrawer = false;
+      host.classList.remove("lc-dbg-panel-drawer", "drawer-mode");
+      host.classList.add("lc-dbg-panel-inline");
       const containerStyle = getComputedStyle(bottomAnchor.contentContainer);
       if (containerStyle.position === "static") {
         bottomAnchor.contentContainer.style.position = "relative";
@@ -3051,6 +3072,8 @@
       closeDebugPanel();
       tabbarEvents?.abort();
       observedTabbar = null;
+      panelResize.disconnect();
+      observedContent = null;
       topBtnEl?.remove();
       tabBtnEl?.remove();
       panelHostEl?.remove();

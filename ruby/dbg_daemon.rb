@@ -258,6 +258,19 @@ end
 VIRTUAL_FILE = "<leetcode_solution>"
 TIME_LIMIT_SEC = (ENV["LC_TIME_LIMIT"] || "15").to_f
 
+def capture_locals(frame)
+  locals = {}
+  frame.local_variables.each do |name|
+    next if name.to_s.start_with?("_")
+    locals[name.to_s] = summarize_value(frame.local_variable_get(name))
+  end
+  receiver = frame.receiver
+  receiver.instance_variables.each do |name|
+    locals[name.to_s] = summarize_value(receiver.instance_variable_get(name))
+  end
+  locals
+end
+
 def handle_start(msg)
   code = msg["code"] || ""
   test_case = msg["testCase"] || ""
@@ -329,13 +342,7 @@ def handle_start(msg)
       crash_line = tp.lineno
       crash_func = tp.method_id.to_s
       Thread.current[:lc_refs] = {}
-      b = tp.binding
-      locals = {}
-      b.local_variables.each do |v|
-        next if v.to_s.start_with?("_")
-        locals[v.to_s] = summarize_value(b.local_variable_get(v))
-      end
-      crash_locals = locals
+      crash_locals = capture_locals(tp.binding)
     when :call
       depth += 1
     when :return
@@ -356,11 +363,7 @@ def handle_start(msg)
       Thread.current[:lc_refs] = {}
 
       b = tp.binding
-      locals = {}
-      b.local_variables.each do |v|
-        next if v.to_s.start_with?("_")
-        locals[v.to_s] = summarize_value(b.local_variable_get(v))
-      end
+      locals = capture_locals(b)
 
       emit({
         "event" => "stopped",

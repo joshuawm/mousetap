@@ -663,14 +663,34 @@
       }
       const meta = document.createElement("span");
       meta.className = "dv-type";
-      meta.textContent = `TreeNode(${nodeLabel(v.val)}) [${v.nodes.map((n) => (n === null ? "null" : nodeLabel(n))).join(",")}]`;
+      meta.textContent = `TreeNode(${nodeLabel(v.val)})`;
       line.appendChild(meta);
       wrap.appendChild(line);
 
+      const fields = document.createElement("div");
+      fields.className = "dv-tree-fields";
+      for (const [name, value] of [["val", v.val], ["left", v.nodes[1]], ["right", v.nodes[2]]]) {
+        const field = document.createElement("span");
+        field.className = "dv-tree-field";
+        field.append(`${name} = `);
+        const label = nodeLabel(value);
+        const content = document.createElement("strong");
+        content.textContent = name === "val" || label === "null" || value?.k === "raw" ? label : `TreeNode(${label})`;
+        field.appendChild(content);
+        fields.appendChild(field);
+      }
+      wrap.appendChild(fields);
+
+      const diagram = document.createElement("details");
+      diagram.className = "dv-tree-diagram";
+      const toggle = document.createElement("summary");
+      toggle.textContent = opts.treeLabel || "Subtree";
+      diagram.appendChild(toggle);
       const viz = document.createElement("div");
       viz.className = "viz-box";
       viz.appendChild(renderTreeSvg(v.nodes.length ? v.nodes : [v.val]));
-      wrap.appendChild(viz);
+      diagram.appendChild(viz);
+      wrap.appendChild(diagram);
       return wrap;
     }
 
@@ -828,6 +848,10 @@
     .dv-sep { color: #8c959f; }
     .dv-summary { color: inherit; word-break: break-word; }
     .dv-type { color: #8c959f; font-size: 11px; margin-left: 3px; }
+    .dv-tree-fields { display: flex; flex-wrap: wrap; column-gap: 12px; font-size: 12px; }
+    .dv-tree-field { white-space: nowrap; color: var(--label-2); }
+    .dv-tree-field strong { color: var(--text); font-weight: 500; }
+    .dv-tree-diagram > summary { cursor: pointer; color: var(--blue); font: 12px/20px var(--sans); }
     .dv-fn { color: #a371f7; font-style: italic; }
     .dv-children { margin-left: 14px; padding-left: 8px; border-left: 1px solid rgba(127, 127, 127, 0.22); margin-top: 2px; }
     .dv-child-row { padding: 1px 0; }

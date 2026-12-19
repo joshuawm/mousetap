@@ -71,19 +71,29 @@ class __LcDbg {
         self::$crashLocals = null;
     }
 
-    public static function recordCrash(\Throwable $e, array $vars): void {
+    private static function captureLocals(array &$vars, ?object $receiver): array {
+        if ($receiver !== null) {
+            foreach ((array)$receiver as $name => $value) {
+                $parts = explode("\0", (string)$name);
+                $vars['this->' . end($parts)] = $value;
+            }
+        }
+        $locals = [];
+        foreach ($vars as $k => $v) {
+            if ($k === 'this' || str_starts_with($k, '__lc')) continue;
+            $locals['$' . $k] = self::summarize($v, 0);
+        }
+        return $locals;
+    }
+
+    public static function recordCrash(\Throwable $e, array $vars, ?object $receiver = null): void {
         if ($e instanceof __LcAbortRun || $e instanceof __LcTimeLimit) return;
         if (self::$crashExc === $e) return;
         self::$crashExc = $e;
         self::$crashLine = self::$lastLine;
         self::$crashFunc = self::$lastFunc;
         self::$refs = [];
-        $locals = [];
-        foreach ($vars as $k => $v) {
-            if ($k === 'this' || str_starts_with($k, '__lc')) continue;
-            $locals['$' . $k] = self::summarize($v, 0);
-        }
-        self::$crashLocals = $locals;
+        self::$crashLocals = self::captureLocals($vars, $receiver);
     }
 
     public static function enter(): void { self::$depth++; }
@@ -258,7 +268,7 @@ class __LcDbg {
         return ['k' => 'raw', 'text' => (string)$val];
     }
 
-    public static function step(int $line, string $func, array $vars): void {
+    public static function step(int $line, string $func, array $vars, ?object $receiver = null): void {
         self::$lastLine = $line;
         self::$lastFunc = $func;
         self::$steps++;
@@ -275,11 +285,7 @@ class __LcDbg {
         if (!$shouldPause) return;
         self::$refs = [];
 
-        $locals = [];
-        foreach ($vars as $k => $v) {
-            if ($k === 'this' || str_starts_with($k, '__lc')) continue;
-            $locals['$' . $k] = self::summarize($v, 0);
-        }
+        $locals = self::captureLocals($vars, $receiver);
 
         self::emit([
             'event' => 'stopped',
@@ -504,7 +510,7 @@ function __lc_instrument_safe(string $userCode, string $namespace): string {
 
         if ($text === '}') {
             if ($inFunc && $braceDepth === $funcBraceDepth) {
-                $out .= ' } catch (\Throwable $__lc_e) { \__LcDbg::recordCrash($__lc_e, \get_defined_vars()); throw $__lc_e; } finally { \__LcDbg::exitFn(); } }';
+                $out .= ' } catch (\Throwable $__lc_e) { \__LcDbg::recordCrash($__lc_e, \get_defined_vars(), $this ?? null); throw $__lc_e; } finally { \__LcDbg::exitFn(); } }';
                 $inFunc = false;
                 $funcBraceDepth = -1;
                 $expectStmt = false;
@@ -523,7 +529,7 @@ function __lc_instrument_safe(string $userCode, string $namespace): string {
             }
             if ($id !== T_ELSE && $id !== T_ELSEIF && $id !== T_CATCH && $id !== T_FINALLY && $id !== T_CASE && $id !== T_DEFAULT) {
                 $fnLit = addslashes($funcName);
-                $out .= "\\__LcDbg::step($line, '$fnLit', \\get_defined_vars()); ";
+                $out .= "\\__LcDbg::step($line, '$fnLit', \\get_defined_vars(), \$this ?? null); ";
             }
             $expectStmt = false;
         }

@@ -420,6 +420,25 @@ def _input_array(frame, value):
     return value
 
 
+def _solution_members(frame, variables):
+    try:
+        receiver = frame.read_var("this")
+        if _base_type_name(receiver.type) != "Solution" or not int(receiver):
+            return
+        instance = receiver.dereference()
+        fields = instance.type.strip_typedefs().fields()
+    except (gdb.error, ValueError, TypeError, RuntimeError):
+        return
+    for field in fields:
+        if not field.name or field.is_base_class or getattr(field, "artificial", False):
+            continue
+        name = f"this->{field.name}"
+        try:
+            variables[name] = _serialize_val(instance[field.name])
+        except Exception as error:
+            variables[name] = {"k": "unavail", "reason": str(error)}
+
+
 class LcLocalsCommand(gdb.Command):
     """Print current frame locals and args as compact JSON prefixed with LC_JSON:"""
 
@@ -457,6 +476,7 @@ class LcLocalsCommand(gdb.Command):
                 break
             block = block.superblock
 
+        _solution_members(frame, variables)
         payload = {
             "func": frame.name(),
             "file": sal.symtab.filename if sal.symtab else None,

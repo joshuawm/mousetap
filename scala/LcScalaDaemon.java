@@ -503,14 +503,9 @@ public class LcScalaDaemon {
         if (!pause) return;
         pages.clear();
 
-        Map<String, Object> locals = new LinkedHashMap<>();
+        Map<String, Object> locals = GuestSupport.frameLocals(kv);
         Map<String, Object> summ = new LinkedHashMap<>();
-        for (int i = 0; i + 1 < kv.length; i += 2) {
-            String k = String.valueOf(kv[i]);
-            Object v = kv[i + 1];
-            locals.put(k, v);
-            summ.put(k, summarize(v, 0));
-        }
+        locals.forEach((name, value) -> summ.put(name, summarize(value, 0)));
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("event", "stopped");
         ev.put("line", line);
@@ -635,6 +630,7 @@ public class LcScalaDaemon {
                         }
                     }
                 }
+                if (braceDepth > 0) params.add("this");
                 scopes.push(params);
                 int open = raw.indexOf('{');
                 braceDepth++;
@@ -1171,9 +1167,7 @@ public class LcScalaDaemon {
                 if (lastFunc != null && !lastFunc.isEmpty()) ex.put("function", lastFunc);
                 if (lastKv != null) {
                     Map<String, Object> summ = new LinkedHashMap<>();
-                    for (int i = 0; i + 1 < lastKv.length; i += 2) {
-                        summ.put(String.valueOf(lastKv[i]), summarize(lastKv[i + 1], 0));
-                    }
+                    GuestSupport.frameLocals(lastKv).forEach((name, value) -> summ.put(name, summarize(value, 0)));
                     ex.put("locals", summ);
                 }
             }

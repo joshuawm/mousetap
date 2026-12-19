@@ -4,6 +4,28 @@ import java.util.*;
 import java.util.function.*;
 
 final class GuestSupport {
+    static Map<String, Object> frameLocals(Object[] pairs) {
+        Map<String, Object> locals = new LinkedHashMap<>();
+        for (int index = 0; index + 1 < pairs.length; index += 2) {
+            String name = String.valueOf(pairs[index]);
+            Object value = pairs[index + 1];
+            if (!name.equals("this")) {
+                locals.put(name, value);
+                continue;
+            }
+            Class<?> owner = value.getClass();
+            boolean singleton = owner.getName().endsWith("$");
+            for (Field field : owner.getDeclaredFields()) {
+                if (field.isSynthetic() || field.getName().contains("$")) continue;
+                if (Modifier.isStatic(field.getModifiers()) && !singleton) continue;
+                try {
+                    if (field.trySetAccessible()) locals.put("this." + field.getName(), field.get(value));
+                } catch (IllegalAccessException ignored) {}
+            }
+        }
+        return locals;
+    }
+
     static final class Compilation {
         private final Path directory;
         private String source;

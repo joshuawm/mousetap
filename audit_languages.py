@@ -1,13 +1,14 @@
 """Exercise the packaged extension against a local Monaco fixture."""
 import argparse
 import json
+import os
 import re
 import tempfile
 from functools import partial
 from time import monotonic
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
-from test_native_e2e import MOCK_GRAPHQL_RESPONSE, MOCK_LEETCODE_HTML, ROOT_DIR
+from test_native_e2e import INVERT_TREE_JS, MOCK_GRAPHQL_RESPONSE, MOCK_LEETCODE_HTML, ROOT_DIR
 
 
 DEBUG_BUTTON = "button#lc-debug-native-btn, #lc-debug-native-btn .lc-dbg-split-main"
@@ -74,7 +75,7 @@ end""",
 }
 
 
-def respond(route, *, kind="integer", sample="41"):
+def respond(route, *, kind="integer", sample="41", code=INVERT_TREE_JS):
     if route.request.url.endswith("/graphql"):
         response = json.loads(MOCK_GRAPHQL_RESPONSE)
         question = response["data"]["question"]
@@ -84,11 +85,12 @@ def respond(route, *, kind="integer", sample="41"):
         }), sampleTestCase=sample, exampleTestcaseList=[sample])
         route.fulfill(json=response)
     else:
-        route.fulfill(content_type="text/html", body=MOCK_LEETCODE_HTML.replace("[4,2,7,1,3,6,9]", sample))
+        html = MOCK_LEETCODE_HTML.replace("[4,2,7,1,3,6,9]", sample)
+        route.fulfill(content_type="text/html", body=html.replace(json.dumps(INVERT_TREE_JS), json.dumps(code)))
 
 
 def start_case(page, language, code, line, **fixture):
-    page.route("https://leetcode.com/**", partial(respond, **fixture))
+    page.route("https://leetcode.com/**", partial(respond, code=code, **fixture))
     page.goto("https://leetcode.com/problems/answer/")
     page.wait_for_function("() => window.__mockEditorState?.glyphMarginEnabled", timeout=10000)
     page.evaluate("([lang, code]) => {window.debugLanguage = lang; window.debugCode = code}", [language, code])
@@ -379,6 +381,200 @@ def expansion_case(page, language, report):
     return check_result(panel, json.dumps(values, separators=(",", ":")))
 
 
+TREE_FRAMES = {
+    "javascript": """function answer(x) {
+    const marker = x.val + 10;
+    if (x.left) answer(x.left);
+    if (x.right) answer(x.right);
+    return x;
+}""",
+    "typescript": """function answer(x: TreeNode): TreeNode {
+    const marker = x.val + 10;
+    if (x.left) answer(x.left);
+    if (x.right) answer(x.right);
+    return x;
+}""",
+    "python": """class Solution:
+    def answer(self, x):
+        marker = x.val + 10
+        self.records = marker
+        if x.left: self.answer(x.left)
+        if x.right: self.answer(x.right)
+        return x""",
+    "java": """class Solution {
+    private int records;
+    public TreeNode answer(TreeNode x) {
+        int marker = x.val + 10;
+        records = marker;
+        if (x.left != null) answer(x.left);
+        if (x.right != null) answer(x.right);
+        return x;
+    }
+}""",
+    "cpp": """class Solution {
+    int records = 0;
+public:
+    TreeNode* answer(TreeNode* x) {
+        int marker = x->val + 10;
+        records = marker;
+        if (x->left) answer(x->left);
+        if (x->right) answer(x->right);
+        return x;
+    }
+};""",
+    "c": """struct TreeNode* answer(struct TreeNode* x) {
+    int marker = x->val + 10;
+    if (x->left) answer(x->left);
+    if (x->right) answer(x->right);
+    return x;
+}""",
+    "go": """func answer(x *TreeNode) *TreeNode {
+    marker := x.Val + 10
+    if x.Left != nil { answer(x.Left) }
+    if x.Right != nil { answer(x.Right) }
+    _ = marker
+    return x
+}""",
+    "csharp": """public class Solution {
+    private int records;
+    public TreeNode Answer(TreeNode x) {
+        int marker = x.val + 10;
+        records = marker;
+        if (x.left != null) Answer(x.left);
+        if (x.right != null) Answer(x.right);
+        return x;
+    }
+}""",
+    "swift": """class Solution {
+    private var records = 0
+    func answer(_ x: TreeNode?) -> TreeNode? {
+        let marker = x!.val + 10
+        records = marker
+        if x!.left != nil { _ = answer(x!.left) }
+        if x!.right != nil { _ = answer(x!.right) }
+        return x
+    }
+}""",
+    "rust": """impl Solution {
+    pub fn answer(x: Option<Rc<RefCell<TreeNode>>>) -> Option<Rc<RefCell<TreeNode>>> {
+        let marker = x.as_ref().unwrap().borrow().val + 10;
+        if let Some(left) = x.as_ref().unwrap().borrow().left.clone() { Self::answer(Some(left)); }
+        if let Some(right) = x.as_ref().unwrap().borrow().right.clone() { Self::answer(Some(right)); }
+        x
+    }
+}""",
+    "php": """class Solution {
+    private $records;
+    function answer($x) {
+        $marker = $x->val + 10;
+        $this->records = $marker;
+        if ($x->left) { $this->answer($x->left); }
+        if ($x->right) { $this->answer($x->right); }
+        return $x;
+    }
+}""",
+    "ruby": """def answer(x)
+    marker = x.val + 10
+    @records = marker
+    if x.left then answer(x.left) end
+    if x.right then answer(x.right) end
+    return x
+end""",
+    "kotlin": """class Solution {
+    private var records = 0
+    fun answer(x: TreeNode?): TreeNode? {
+        val marker = x!!.`val` + 10
+        records = marker
+        if (x.left != null) answer(x.left)
+        if (x.right != null) answer(x.right)
+        return x
+    }
+}""",
+    "scala": """object Solution {
+    private var records = 0
+    def answer(x: TreeNode): TreeNode = {
+        val marker = x.value + 10
+        records = marker
+        if (x.left != null) answer(x.left)
+        if (x.right != null) answer(x.right)
+        x
+    }
+}""",
+    "dart": """class Solution {
+    int records = 0;
+    TreeNode? answer(TreeNode? x) {
+        int marker = x!.val + 10;
+        records = marker;
+        if (x.left != null) answer(x.left);
+        if (x.right != null) answer(x.right);
+        return x;
+    }
+}""",
+    "erlang": """answer(X) ->
+    Marker = X#tree_node.val + 10,
+    case X#tree_node.left of null -> ok; Left -> answer(Left) end,
+    case X#tree_node.right of null -> ok; Right -> answer(Right) end,
+    X.""",
+    "elixir": """defmodule Solution do
+    def answer(x) do
+        marker = x.val + 10
+        if x.left, do: answer(x.left)
+        if x.right, do: answer(x.right)
+        x
+    end
+end""",
+    "racket": """(define (answer x)
+  (define marker (+ (tree-node-val x) 10))
+  (when (tree-node-left x) (answer (tree-node-left x)))
+  (when (tree-node-right x) (answer (tree-node-right x)))
+  x)""",
+}
+
+
+def tree_frames(page, language, report):
+    code = TREE_FRAMES[language]
+    line = next(index for index, text in enumerate(code.splitlines(), 1) if "left" in text.lower())
+    panel, toolbar, _ = start_case(page, language, code, line, kind="TreeNode", sample="[1,null,2,3]")
+    variables = panel.locator("#p-vars")
+    frames = report["frames"] = []
+    for _ in range(16):
+        panel.locator("#p-status").filter(has_text=re.compile(r"Paused .*line \d+$")).or_(
+            panel.locator("#p-result")).filter(visible=True).first.wait_for(timeout=90000)
+        if panel.locator("#p-result").is_visible():
+            report["correct"] = check_result(panel, "[1,null,2,3]")
+            break
+        rows = variables.locator(".var-row").evaluate_all("""rows => rows.map(row => ({
+            name: row.querySelector('.var-name').textContent,
+            text: row.innerText.replace(/\\s/g, ''),
+            fields: [...row.querySelectorAll('.dv-tree-field')].map(field => field.textContent)
+        }))""")
+        frames.append(rows)
+        previous = variables.locator(".var-row, .empty-state").first.element_handle()
+        toolbar.locator("#f-continue").click()
+        page.wait_for_function("previous => !previous.isConnected", arg=previous, timeout=10000)
+    expected = [["val = 1", "left = null", "right = TreeNode(2)"],
+                ["val = 2", "left = TreeNode(3)", "right = null"],
+                ["val = 3", "left = null", "right = null"]]
+    observed = []
+    report["local"] = bool(frames)
+    report["member"] = None if "records" not in code else bool(frames)
+    report["tree"] = True
+    for rows in frames:
+        fields = next((row["fields"] for row in rows if row["name"].lower().lstrip("$") == "x"), [])
+        if fields not in expected:
+            report["tree"] = False
+            continue
+        value = 11 + expected.index(fields)
+        report["local"] &= any(row["text"].lower().lstrip("$") == f"marker={value}" for row in rows)
+        if fields not in observed:
+            observed.append(fields)
+        if report["member"] is not None:
+            report["member"] &= any(row["text"].endswith(f"records={10 + len(observed)}") for row in rows)
+    report["tree"] &= observed == expected
+    if report["tree"] and report["local"] and report["member"] is not False:
+        report["pauses"] = len(report.pop("frames"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pause-seconds", type=int, default=0, help="Wait at the first breakpoint before stepping")
@@ -386,10 +582,13 @@ def main():
     parser.add_argument("--profile", choices=["store", "full", "dev"], default="full")
     parser.add_argument("--lifecycle", action="store_true", help="Check restart, stop/start, and edited code after exit")
     parser.add_argument("--expand", action="store_true", help="Verify a 96-element array on Expand-capable runtimes")
+    parser.add_argument("--tree-frames", action="store_true", help="Check recursive TreeNode parameters, locals and fields")
     parser.add_argument("--deep", action="store_true", help="Check locals, Watch and structures; also recursion for JS and Python")
     args = parser.parse_args()
+    if args.tree_frames and (args.expand or args.lifecycle or args.deep):
+        parser.error("Run --tree-frames separately")
     build = ROOT_DIR / "dist" / args.profile
-    registry = (build / "registry.js").read_text().split("=", 1)[1].strip().removesuffix(";")
+    registry = (build / "registry.js").read_text().split("globalThis.LC_LANGUAGES =", 1)[1].strip().removesuffix(";")
     available = json.loads(registry)
     selected = args.languages or list(available)
     if args.expand and not args.languages:
@@ -408,12 +607,15 @@ def main():
                 structures.append("recursion")
             report = {"language": language, "breakpoint": False, "step": False, "correct": False}
             with tempfile.TemporaryDirectory() as profile:
-                context = playwright.chromium.launch_persistent_context(profile, headless=False, args=[
+                context = playwright.chromium.launch_persistent_context(profile, headless=False, executable_path=os.getenv("LC_CHROMIUM"), args=[
                     f"--disable-extensions-except={build}", f"--load-extension={build}",
                 ])
                 try:
                     page = context.new_page()
-                    if args.expand:
+                    if args.tree_frames:
+                        report = {"language": language}
+                        tree_frames(page, language, report)
+                    elif args.expand:
                         report = {"language": language, "expanded": False}
                         report["expanded"] = expansion_case(page, language, report)
                     else:
@@ -435,6 +637,10 @@ def main():
                     context.close()
             print(json.dumps(report, ensure_ascii=False), flush=True)
             required = ["expanded"] if args.expand else ["breakpoint", "step", "correct"]
+            if args.tree_frames:
+                required = ["tree", "local", "correct"]
+                if "records" in TREE_FRAMES[language]:
+                    required.append("member")
             if args.lifecycle:
                 required.append("lifecycle")
             if args.deep:
