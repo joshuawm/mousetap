@@ -152,6 +152,10 @@ class _TimeLimitExceeded(Exception):
     """Raised when the inferior exceeded its running-time budget."""
 
 
+class _GdbDisconnected(RuntimeError):
+    """The MI transport can no longer be used."""
+
+
 # ---------------------------------------------------------------------------
 # Compiler diagnostic remapping
 # ---------------------------------------------------------------------------
@@ -727,12 +731,15 @@ class GdbMiSession:
             try:
                 r, _, _ = select.select([fd], [], [], wait)
             except (OSError, ValueError):
-                raise RuntimeError("GDB stdout closed")
+                raise _GdbDisconnected("GDB stdout closed")
             if not r:
                 continue
-            chunk = os.read(fd, 65536)
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError as exc:
+                raise _GdbDisconnected("GDB stdout closed") from exc
             if not chunk:
-                raise RuntimeError("GDB exited unexpectedly")
+                raise _GdbDisconnected("GDB exited unexpectedly")
             self._buf += chunk
         raw, self._buf = self._buf.split(b"\n", 1)
         line_str = raw.decode("utf-8", "replace").rstrip("\r")
@@ -770,8 +777,8 @@ class GdbMiSession:
         try:
             self.proc.stdin.write(f"{tok}{mi_cmd}\n".encode("utf-8"))
             self.proc.stdin.flush()
-        except (BrokenPipeError, ValueError):
-            raise RuntimeError(f"GDB stdin closed during {mi_cmd}")
+        except (OSError, ValueError) as exc:
+            raise _GdbDisconnected(f"GDB stdin closed during {mi_cmd}") from exc
         prefix = f"{tok}^"
         out: List[str] = []
         result: Optional[str] = None
@@ -992,18 +999,27 @@ class GdbMiSession:
 
     def close(self) -> None:
         try:
-            if self.proc.stdin is not None:
+            if self.proc.poll() is None and self.proc.stdin is not None:
                 self.proc.stdin.write(b"-gdb-exit\n")
                 self.proc.stdin.flush()
             self.proc.wait(timeout=5)
-        except Exception:
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             self.proc.kill()
+            self.proc.wait()
+        finally:
+            for stream in (self.proc.stdin, self.proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
 
 class CppDebugDaemon:
     def __init__(self, init_script: str, proto_in=sys.stdin, proto_out=sys.stdout):
         self.proto_in = proto_in
         self.proto_out = proto_out
+        self.init_script = init_script
         self.gdb = GdbMiSession(init_script)
         self.work_dir = tempfile.mkdtemp(prefix="lc_cpp_dbg_")
         self.stdout_file = os.path.join(self.work_dir, "stdout.txt")
@@ -1036,6 +1052,8 @@ class CppDebugDaemon:
 
     def emit(self, payload: Dict[str, Any]) -> None:
         with self.emit_lock:
+            if threading.current_thread() is self._run_thread and self._abort_requested():
+                return
             self.proto_out.write(json.dumps(payload, separators=(",", ":")) + "\n")
             self.proto_out.flush()
 
@@ -1804,6 +1822,34 @@ class CppDebugDaemon:
             self._paused = False
             self._inferior_running = False
 
+    def _load_binary(self, bin_path: str, has_test_case: bool) -> str:
+        commands = [
+            f"-gdb-set environment LC_TESTCASE_FILE {self.tc_file}" if has_test_case
+            else '-interpreter-exec console "unset environment LC_TESTCASE_FILE"',
+            f"-gdb-set environment LC_STDOUT_FILE {self.stdout_file}",
+            f"-gdb-set environment LC_STDERR_FILE {self.stderr_file}",
+            f"-gdb-set environment LC_RET_FILE {self.ret_file}",
+        ]
+        if LANGUAGE == "rust":
+            commands.append(f"-gdb-set environment LC_PANIC_FILE {self.panic_file}")
+        commands.append("-break-delete")
+
+        def load() -> str:
+            for command in commands:
+                self.gdb.cmd(command)
+            result, _ = self.gdb.cmd(f"-file-exec-and-symbols {bin_path}")
+            return result
+
+        if self.gdb.proc.poll() is None:
+            try:
+                return load()
+            except _GdbDisconnected:
+                if self._abort_requested():
+                    raise
+        self.gdb.close()
+        self.gdb = GdbMiSession(self.init_script)
+        return load()
+
     def _run_session_inner(self, req: Dict[str, Any]) -> None:
         global LANGUAGE, PREAMBLE, generate_harness, parse_test_case_lines
         req_lang = (req.get("language") or "").strip().lower()
@@ -1899,15 +1945,8 @@ class CppDebugDaemon:
         if raw_tc_lines:
             with open(self.tc_file, "w", encoding="utf-8") as f:
                 f.write("\n".join(raw_tc_lines) + "\n")
-            self.gdb.cmd(f"-gdb-set environment LC_TESTCASE_FILE {self.tc_file}")
-        else:
-            self.gdb.cmd('-interpreter-exec console "unset environment LC_TESTCASE_FILE"')
 
-        self.gdb.cmd(f"-gdb-set environment LC_STDOUT_FILE {self.stdout_file}")
-        self.gdb.cmd(f"-gdb-set environment LC_STDERR_FILE {self.stderr_file}")
-        self.gdb.cmd(f"-gdb-set environment LC_RET_FILE {self.ret_file}")
         if LANGUAGE == "rust":
-            self.gdb.cmd(f"-gdb-set environment LC_PANIC_FILE {self.panic_file}")
             # Remember the mapping for panic-line reporting.
             self._cur_line_offset = line_offset
             self._cur_user_lines = user_line_count
@@ -1918,8 +1957,9 @@ class CppDebugDaemon:
         self._limit_fired = False
         self._pending_stop = None
 
-        self.gdb.cmd("-break-delete")
-        res, _ = self.gdb.cmd(f"-file-exec-and-symbols {bin_path}")
+        res = self._load_binary(bin_path, bool(raw_tc_lines))
+        if self._abort_requested():
+            return
         if not res.startswith("^done"):
             self.emit(
                 {
@@ -2506,7 +2546,8 @@ class CppDebugDaemon:
                             self.gdb.proc.kill()
                         except Exception:
                             pass
-                        if cmd == "stop":
+                        self._run_thread.join(timeout=KILL_TIMEOUT)
+                        if self._run_thread.is_alive():
                             self.emit({"event": "error", "message": "GDB did not stop"})
                             break
                     self._run_thread = None

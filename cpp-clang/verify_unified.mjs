@@ -198,6 +198,39 @@ public:
 };
 `;
 
+const MERGE_RUN = {
+	cmd: "start",
+	metaData: {
+		name: "merge",
+		params: [
+			{ name: "nums1", type: "integer[]" },
+			{ name: "m", type: "integer" },
+			{ name: "nums2", type: "integer[]" },
+			{ name: "n", type: "integer" },
+		],
+		return: { type: "void" },
+	},
+	code: `class Solution {
+public:
+    void merge(vector<int>& nums1, int m, vector<int>& nums2, int n) {
+        int left = 0;
+        int right = 0;
+        int pos = 0;
+        vector<int> stack;
+
+        while (left < m && right < n) {
+            if (nums1[left] < nums2[right] && stack.empty()) {
+                stack.erase(stack.begin());
+            }
+            stack.push_back(nums1[pos]);
+            break;
+        }
+    }
+};`,
+	testCase: "[1,2,3,0,0,0]\n3\n[2,5,6]\n3",
+	breakpoints: [],
+};
+
 const integer = value => ({ k: "int", v: String(value) });
 const tree = (...values) => ({ k: "tree", val: integer(values[0]), nodes: values.map(integer) });
 
@@ -471,6 +504,29 @@ async function main() {
 		console.log("  post-interrupt stop:", JSON.stringify(afterStop));
 		assert.equal(afterStop.event, "stopped");
 		assert.equal(afterStop.line, 4);
+
+		console.log("\n=== Test 8: corrupt vector crash and restart after GDB exit ===");
+		await client.send(MERGE_RUN);
+		const crash = await client.recvWithTimeout(30000, "merge crash");
+		assert.equal(crash.event, "exited");
+		assert.match(crash.error, /SIGSEGV/);
+		assert.equal(crash.locals.stack.k, "unavail");
+		assert.equal(crash.locals.nums1.len, 6);
+		const retry = { ...MERGE_RUN, breakpoints: [9] };
+		await client.send(retry);
+		const mergeStop = await client.recvWithTimeout(10000, "merge after crash");
+		assert.equal(mergeStop.event, "stopped");
+		assert.equal(mergeStop.line, 9);
+		await client.send({ cmd: "stop" });
+		assert.equal((await client.recvWithTimeout(5000, "stop merge")).event, "cancelled");
+		const killed = await vm.exec("killall", ["-9", "gdb"]);
+		assert.equal(killed.exitCode, 0, killed.stderr);
+		await client.send(retry);
+		const recovered = await client.recvWithTimeout(30000, "merge with fresh GDB");
+		assert.equal(recovered.event, "stopped");
+		assert.equal(recovered.line, 9);
+		assert.equal(recovered.locals.stack.len, 0);
+		assert.deepEqual(recovered.locals.nums2.items, [2, 5, 6].map(integer));
 
 		// ---------------------------------------------------------------
 		// Test 9: stepInto over push_back / sort never enters STL code

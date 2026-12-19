@@ -4,6 +4,7 @@
 # serializers for STL containers and LeetCode TreeNode* / ListNode* pointers.
 
 import glob
+import itertools
 import json
 import math
 import re
@@ -161,6 +162,7 @@ def _serialize_list_node_ptr(ptr, max_nodes=64):
 
 
 _REF_TABLE = [None]
+_MAX_PRINTER_CHILDREN = 20000
 
 
 def _alloc_ref(val):
@@ -172,6 +174,28 @@ def _with_ref(d, val, trunc):
     if trunc:
         d["ref"] = _alloc_ref(val)
     return d
+
+
+def _serialize_vector(val, short_t, depth, max_items, max_depth, start):
+    impl = val["_M_impl"]
+    begin = impl["_M_start"]
+    pointer_type = begin.type.strip_typedefs()
+    if pointer_type.code != gdb.TYPE_CODE_PTR:
+        return None
+    finish = impl["_M_finish"]
+    storage = impl["_M_end_of_storage"]
+    first, last, limit = int(begin), int(finish), int(storage)
+    stride = pointer_type.target().sizeof
+    if (not stride or not first <= last <= limit or (not first and limit)
+            or (last - first) % stride or (limit - first) % stride):
+        return {"k": "unavail", "reason": "Invalid std::vector bounds"}
+    total = (last - first) // stride
+    end = min(total, start + max_items)
+    items = [
+        _serialize_val((begin + index).dereference(), depth + 1, max_items, max_depth)
+        for index in range(start, end)
+    ]
+    return _with_ref({"k": "seq", "t": short_t, "len": total, "items": items}, val, end < total)
 
 
 def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
@@ -261,6 +285,16 @@ def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
     tname = str(val_type)
     short_t = _short_cpp_type(tname)
 
+    if _base_type_name(val_type).startswith("std::vector<"):
+        try:
+            vector = _serialize_vector(val, short_t, depth, max_items, max_depth, start)
+            if vector is not None:
+                return vector
+        except gdb.MemoryError:
+            return {"k": "unavail", "reason": "Unreadable std::vector"}
+        except gdb.error:
+            pass
+
     # Container adapters: std::stack / std::queue / std::priority_queue
     for prefix, sub in (("std::stack<", "stack"), ("std::queue<", "queue"), ("std::priority_queue<", "heap")):
         if prefix in tname:
@@ -287,7 +321,9 @@ def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
                 pass
         if hasattr(pp, "children"):
             try:
-                children = list(pp.children())
+                children = list(itertools.islice(pp.children(), _MAX_PRINTER_CHILDREN + 1))
+                if len(children) > _MAX_PRINTER_CHILDREN:
+                    return {"k": "unavail", "reason": "Container exceeds inspection limit"}
                 if "unordered_map" in tname or "std::map" in tname or "std::__cxx11::map" in tname:
                     total = len(children) // 2
                     s = min(start, total)
@@ -343,21 +379,6 @@ def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
                 end = min(total, s + max_items)
                 f_out = [[f.name, _serialize_val(val[f.name], depth + 1, max_items, max_depth)] for f in fields[s:end]]
                 return _with_ref({"k": "struct", "t": short_t or "struct", "fields": f_out}, val, end < total)
-        except Exception:
-            pass
-
-    # Fallback: manual std::vector inspection if pretty-printers weren't loaded
-    if "std::vector<" in tname:
-        try:
-            impl = val["_M_impl"]
-            vstart = impl["_M_start"]
-            finish = impl["_M_finish"]
-            n = int(finish - vstart)
-            if 0 <= n <= 10000:
-                s = min(start, n)
-                end = min(n, s + max_items)
-                items = [_serialize_val((vstart + i).dereference(), depth + 1, max_items, max_depth) for i in range(s, end)]
-                return _with_ref({"k": "seq", "t": short_t, "len": n, "items": items}, val, end < n)
         except Exception:
             pass
 
