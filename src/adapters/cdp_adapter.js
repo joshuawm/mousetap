@@ -22,6 +22,7 @@
 //   {"$type":"TreeNode", val, tree:[...]} / {"$type":"ListNode", val, list:[...]}
 // arrays, Maps -> object, Sets -> array, cycle markers, depth/size caps.
 
+import { __lcSerialize } from "./js_inspect.js";
 import { stripTypeScriptTypes } from "./ts_strip.js";
 import { buildCallPlan } from "../protocol/problem_spec.js";
 import { createLcRuntime } from "../protocol/lc_runtime.js";
@@ -30,140 +31,8 @@ import { installLeetCodeJsLibs } from "../protocol/js_lc_libs.js";
 const SOLUTION_URL = "lc-solution.js";
 const HARNESS_URL = "lc-harness.js";
 const RUNNER_URL = "lc-runner.js";
-const MAX_TREE_NODES = 64;
-const MAX_LIST_NODES = 64;
-const MAX_DEPTH = 3;
-const MAX_ITEMS = 32;
 const MAX_STR = 256;
-
-// Serializer source injected into the debuggee (declares __lcSerialize).
-const SERIALIZER_SOURCE = `
-function __lcSerialize(val, start = 0, maxItemsOverride) {
-  const MAX_DEPTH = ${MAX_DEPTH}, MAX_ITEMS = maxItemsOverride || ${MAX_ITEMS};
-  const MAX_TREE = ${MAX_TREE_NODES}, MAX_LIST = ${MAX_LIST_NODES};
-  const TC = globalThis.__lcTreeNodeCls, LC = globalThis.__lcListNodeCls;
-  if (!Array.isArray(globalThis.__lcRefTable)) globalThis.__lcRefTable = [null];
-  function allocRef(obj) {
-    globalThis.__lcRefTable.push(obj);
-    return globalThis.__lcRefTable.length - 1;
-  }
-  function withRef(d, obj, trunc) {
-    if (trunc) d.ref = allocRef(obj);
-    return d;
-  }
-  function primNum(n) {
-    if (Number.isNaN(n)) return { k: "float", v: "NaN" };
-    if (n === Infinity) return { k: "float", v: "Inf" };
-    if (n === -Infinity) return { k: "float", v: "-Inf" };
-    if (Number.isInteger(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER) return { k: "int", v: String(n) };
-    return { k: "float", v: n };
-  }
-  function tree(node) {
-    const out = []; const q = [node]; const seen = new Set();
-    let head = 0, count = 0;
-    while (head < q.length && count < MAX_TREE) {
-      const cur = q[head++];
-      if (cur == null) { out.push(null); continue; }
-      if (seen.has(cur)) { out.push({ k: "raw", text: "<cycle>" }); continue; }
-      seen.add(cur); out.push(ser(cur.val, 0, new Set(), 0)); count++;
-      q.push(cur.left ?? null); q.push(cur.right ?? null);
-    }
-    while (out.length > 0 && out[out.length - 1] === null) out.pop();
-    return out;
-  }
-  function list(node) {
-    const out = []; const seen = new Map(); let cur = node; let cycleTo;
-    while (cur != null && out.length < MAX_LIST) {
-      if (seen.has(cur)) { cycleTo = seen.get(cur); break; }
-      seen.set(cur, out.length); out.push(ser(cur.val, 0, new Set(), 0)); cur = cur.next ?? null;
-    }
-    return { nodes: out, cycleTo };
-  }
-  function ser(v, depth, seen, off) {
-    if (v === null) return { k: "null" };
-    if (v === undefined) return { k: "null", t: "undefined" };
-    const t = typeof v;
-    if (t === "boolean") return { k: "bool", v };
-    if (t === "number") return primNum(v);
-    if (t === "bigint") return { k: "int", v: v.toString(), t: "bigint" };
-    if (t === "string") {
-      if (v.length > ${MAX_STR}) return { k: "str", v: v.slice(0, ${MAX_STR}), len: v.length, trunc: true };
-      return { k: "str", v };
-    }
-    if (t === "function") return { k: "fn", name: v.name || "anonymous" };
-    if (t === "symbol") return { k: "raw", t: "symbol", text: v.toString() };
-    if (TC && v instanceof TC) return { k: "tree", val: ser(v.val, depth + 1, seen, 0), nodes: tree(v) };
-    if (LC && v instanceof LC) {
-      const li = list(v);
-      const out = { k: "list", val: ser(v.val, depth + 1, seen, 0), nodes: li.nodes };
-      if (li.cycleTo !== undefined) out.cycleTo = li.cycleTo;
-      return out;
-    }
-    if (seen.has(v)) return { k: "raw", text: "<cycle>" };
-    if (ArrayBuffer.isView(v)) {
-      const n = v.length;
-      const end = Math.min(n, off + MAX_ITEMS);
-      const items = [];
-      if (depth < MAX_DEPTH) {
-        for (let i = off; i < end; i++) items.push(primNum(Number(v[i])));
-      }
-      return withRef({ k: "seq", t: v.constructor?.name || "TypedArray", len: n, items }, v, depth >= MAX_DEPTH || end < n);
-    }
-    if (Array.isArray(v)) {
-      if (depth >= MAX_DEPTH) return withRef({ k: "seq", len: v.length, items: [] }, v, v.length > 0);
-      seen.add(v);
-      try {
-        const end = Math.min(v.length, off + MAX_ITEMS);
-        const items = [];
-        for (let i = off; i < end; i++) items.push(ser(v[i], depth + 1, seen, 0));
-        return withRef({ k: "seq", len: v.length, items }, v, end < v.length);
-      } finally { seen.delete(v); }
-    }
-    if (v instanceof Map) {
-      if (depth >= MAX_DEPTH) return withRef({ k: "map", t: "Map", len: v.size, entries: [] }, v, v.size > 0);
-      seen.add(v);
-      try {
-        const entries = []; let i = 0; const end = off + MAX_ITEMS;
-        for (const [mk, mv] of v.entries()) {
-          if (i >= end) break;
-          if (i >= off) entries.push([ser(mk, depth + 1, seen, 0), ser(mv, depth + 1, seen, 0)]);
-          i++;
-        }
-        return withRef({ k: "map", t: "Map", len: v.size, entries }, v, end < v.size);
-      } finally { seen.delete(v); }
-    }
-    if (v instanceof Set) {
-      if (depth >= MAX_DEPTH) return withRef({ k: "set", t: "Set", len: v.size, items: [] }, v, v.size > 0);
-      seen.add(v);
-      try {
-        const items = []; let i = 0; const end = off + MAX_ITEMS;
-        for (const sv of v.values()) {
-          if (i >= end) break;
-          if (i >= off) items.push(ser(sv, depth + 1, seen, 0));
-          i++;
-        }
-        return withRef({ k: "set", t: "Set", len: v.size, items }, v, end < v.size);
-      } finally { seen.delete(v); }
-    }
-    if (t === "object") {
-      const ctor = v.constructor && v.constructor.name ? v.constructor.name : "Object";
-      const keys = Object.keys(v);
-      if (depth >= MAX_DEPTH) return withRef({ k: "struct", t: ctor, fields: [] }, v, keys.length > 0);
-      seen.add(v);
-      try {
-        const end = Math.min(keys.length, off + MAX_ITEMS);
-        const fields = [];
-        for (let i = off; i < end; i++) {
-          fields.push([keys[i], ser(v[keys[i]], depth + 1, seen, 0)]);
-        }
-        return withRef({ k: "struct", t: ctor, fields }, v, end < keys.length);
-      } finally { seen.delete(v); }
-    }
-    return { k: "raw", text: String(v) };
-  }
-  return ser(val, 0, new Set(), start);
-}
-`;
+const SERIALIZER_SOURCE = __lcSerialize.toString();
 
 // Harness script: installs the shared plan runtime (lc_runtime.js) in the page
 // and defines __lcRunSolution, which executes the call plan built by
@@ -764,7 +633,7 @@ export class CdpJsAdapter {
   }
 
   async #collectLocals(frame) {
-    const result = {};
+    const result = Object.create(null);
     const scopes = (frame.scopeChain || []).filter((s) => s.type !== "global" && s.object && s.object.objectId);
     let firstScope = true;
     for (const scope of scopes) {
@@ -773,12 +642,12 @@ export class CdpJsAdapter {
       const fn = `function () {
         ${resetTbl}
         ${SERIALIZER_SOURCE}
-        const out = {};
+        const out = Object.create(null);
         try {
           for (const k of Object.keys(this)) {
-            let v;
             try {
-              out[k] = __lcSerialize(this[k]);
+              const prop = Object.getOwnPropertyDescriptor(this, k);
+              out[k] = prop && "value" in prop ? __lcSerialize(prop.value) : { k: "raw", text: "<accessor>" };
             } catch {
               out[k] = { k: "unavail" };
             }
@@ -792,7 +661,10 @@ export class CdpJsAdapter {
         returnByValue: true,
       });
       const val = res.result && res.result.value;
-      if (val && typeof val === "object") Object.assign(result, val);
+      // The scope chain starts with the innermost binding.
+      for (const [key, value] of Object.entries(val ?? {})) {
+        if (!Object.hasOwn(result, key)) result[key] = value;
+      }
     }
     return result;
   }

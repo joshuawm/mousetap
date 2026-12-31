@@ -7,6 +7,11 @@ let ctrl = null;
 let data = null;
 let qjsPromise = null;
 let cancelled = false;
+let generation = 0;
+
+function emit(event) {
+  self.postMessage({ ...event, generation });
+}
 
 async function ensureQjs() {
   if (!qjsPromise) {
@@ -15,20 +20,22 @@ async function ensureQjs() {
       if (!resp.ok) throw new Error(`Failed to load qjs_dbg.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       return instantiateQjsWasm(bytes, {
-        onEmit: (ev) => self.postMessage(ev),
+        onEmit: emit,
         onWaitCmd: (cap) => {
           if (!ctrl) return null;
           Atomics.wait(ctrl, 0, 0);
           const state = Atomics.load(ctrl, 0);
           if (state === 2) {
             cancelled = true;
-            Atomics.store(ctrl, 0, 0);
             return null;
           }
           const len = Math.min(Atomics.load(ctrl, 1), cap);
           const copy = new Uint8Array(len);
           copy.set(data.subarray(0, len));
-          Atomics.store(ctrl, 0, 0);
+          if (Atomics.compareExchange(ctrl, 0, 1, 0) === 2) {
+            cancelled = true;
+            return null;
+          }
           Atomics.notify(ctrl, 0, 1);
           return copy;
         },
@@ -41,8 +48,6 @@ async function ensureQjs() {
 self.onmessage = async (event) => {
   const msg = event.data;
   if (msg && msg.type === "init") {
-    ctrl = new Int32Array(msg.sab, 0, 2);
-    data = new Uint8Array(msg.sab, 8);
     try {
       await ensureQjs();
       self.postMessage({ event: "ready" });
@@ -52,6 +57,9 @@ self.onmessage = async (event) => {
     return;
   }
   if (msg && msg.type === "start") {
+    generation = msg.generation;
+    ctrl = new Int32Array(msg.sab, 0, 2);
+    data = new Uint8Array(msg.sab, 8);
     cancelled = false;
     try {
       const qjs = await ensureQjs();
@@ -59,9 +67,9 @@ self.onmessage = async (event) => {
         isTypeScript: msg.isTypeScript,
       });
       qjs.runStart(payload);
-      if (cancelled) self.postMessage({ event: "cancelled" });
+      if (cancelled) emit({ event: "cancelled" });
     } catch (err) {
-      self.postMessage({ event: "exited", returnValue: null, stdout: "", error: (err && err.message) || String(err) });
+      emit({ event: "exited", returnValue: null, stdout: "", error: (err && err.message) || String(err) });
     }
   }
 };

@@ -18,6 +18,7 @@ import select
 import sys
 import time
 import traceback
+import types
 from typing import Any, Dict, List, Optional, Tuple
 
 from harness import deserialize_args, get_base_globals, serialize_return
@@ -46,7 +47,7 @@ class _TimeLimitExceeded(Exception):
     """Internal: raised inside traced user code when a run limit trips."""
 
 
-def _serialize_tree_summary(node: Any, tree_cls: Any = None, list_cls: Any = None, max_nodes: int = 64) -> List[Any]:
+def _serialize_tree_summary(node: Any, max_nodes: int = 64) -> Tuple[List[Any], bool]:
     out: List[Any] = []
     q = [node]
     seen = set()
@@ -62,16 +63,20 @@ def _serialize_tree_summary(node: Any, tree_cls: Any = None, list_cls: Any = Non
                 out.append({"k": "raw", "text": "<cycle>"})
                 continue
             seen.add(id(cur))
-            out.append(summarize_value(cur.val, tree_cls, list_cls))
+            fields = _instance_fields(cur) or {}
+            if "val" not in fields:
+                out.append({"k": "unavail", "reason": "unreadable node"})
+                continue
+            out.append(summarize_value(fields["val"], seen={id(cur)}))
             count += 1
-            q.append(cur.left)
-            q.append(cur.right)
+            q.append(fields.get("left"))
+            q.append(fields.get("right"))
     while out and out[-1] is None:
         out.pop()
-    return out
+    return out, any(child is not None for child in q[head:])
 
 
-def _serialize_list_summary(node: Any, tree_cls: Any = None, list_cls: Any = None, max_nodes: int = 64) -> Tuple[List[Any], Optional[int]]:
+def _serialize_list_summary(node: Any, max_nodes: int = 64) -> Tuple[List[Any], Optional[int], bool]:
     out: List[Any] = []
     seen: Dict[int, int] = {}
     cur = node
@@ -79,12 +84,19 @@ def _serialize_list_summary(node: Any, tree_cls: Any = None, list_cls: Any = Non
     while cur is not None and len(out) < max_nodes:
         oid = id(cur)
         if oid in seen:
-            cycle_to = seen[oid]
             break
         seen[oid] = len(out)
-        out.append(summarize_value(cur.val, tree_cls, list_cls))
-        cur = cur.next
-    return out, cycle_to
+        fields = _instance_fields(cur) or {}
+        if "val" not in fields:
+            out.append({"k": "unavail", "reason": "unreadable node"})
+            return out, None, False
+        out.append(summarize_value(fields["val"], seen={oid}))
+        if "next" not in fields:
+            return out, None, True
+        cur = fields["next"]
+    if cur is not None:
+        cycle_to = seen.get(id(cur))
+    return out, cycle_to, cur is not None and cycle_to is None
 
 
 def summarize_value(
@@ -101,43 +113,42 @@ def summarize_value(
     """Convert any Python value into a canonical DVal object."""
     if val is None:
         return {"k": "null", "t": "None"}
-    if isinstance(val, bool):
+    cls = type(val)
+    if issubclass(cls, bool):
         return {"k": "bool", "v": val}
-    if isinstance(val, int):
-        return {"k": "int", "v": str(val)}
-    if isinstance(val, float):
+    if issubclass(cls, int):
+        return {"k": "int", "v": int.__repr__(val)}
+    if issubclass(cls, float):
+        val = float.__float__(val)
         if math.isnan(val):
             return {"k": "float", "v": "NaN"}
         if math.isinf(val):
             return {"k": "float", "v": "Inf" if val > 0 else "-Inf"}
         return {"k": "float", "v": val}
-    if isinstance(val, str):
+    if issubclass(cls, str):
+        val = str.__str__(val)
         if len(val) > 256:
             return {"k": "str", "v": val[:256], "len": len(val), "trunc": True}
         return {"k": "str", "v": val}
-    if isinstance(val, (bytes, bytearray)):
-        return {"k": "bytes", "v": bytes(val[:32]).hex(), "len": len(val), "t": type(val).__name__}
+    if issubclass(cls, (bytes, bytearray)):
+        data = memoryview(val)
+        return {"k": "bytes", "v": data[:32].hex(), "len": len(data), "t": type.__getattribute__(cls, "__name__")}
 
-    if tree_cls is not None and isinstance(val, tree_cls):
-        return {
-            "k": "tree",
-            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
-            "nodes": _serialize_tree_summary(val, tree_cls, list_cls),
-        }
-
-    if list_cls is not None and isinstance(val, list_cls):
-        nodes, cycle_to = _serialize_list_summary(val, tree_cls, list_cls)
-        res: Dict[str, Any] = {
-            "k": "list",
-            "val": summarize_value(val.val, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref),
-            "nodes": nodes,
-        }
-        if cycle_to is not None:
-            res["cycleTo"] = cycle_to
+    if tree_cls is not None and issubclass(cls, tree_cls):
+        nodes, truncated = _serialize_tree_summary(val)
+        res = {"k": "tree", "val": nodes[0], "nodes": nodes}
+        if truncated:
+            res["trunc"] = True
         return res
 
-    if callable(val) and not hasattr(val, "__dict__"):
-        return {"k": "fn", "name": getattr(val, "__name__", type(val).__name__)}
+    if list_cls is not None and issubclass(cls, list_cls):
+        nodes, cycle_to, truncated = _serialize_list_summary(val)
+        res = {"k": "list", "val": nodes[0], "nodes": nodes}
+        if cycle_to is not None:
+            res["cycleTo"] = cycle_to
+        elif truncated:
+            res["trunc"] = True
+        return res
 
     if seen is None:
         seen = set()
@@ -150,8 +161,8 @@ def summarize_value(
             d["ref"] = alloc_ref(val)
         return d
 
-    if isinstance(val, list):
-        n = len(val)
+    if issubclass(cls, list):
+        n = list.__len__(val)
         if depth >= max_depth:
             return _with_ref({"k": "seq", "t": "list", "len": n, "items": []}, n > 0)
         seen.add(obj_id)
@@ -159,15 +170,15 @@ def summarize_value(
             end = min(n, start + max_items)
             items = [
                 summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)
-                for x in val[start:end]
+                for x in list.__getitem__(val, slice(start, end))
             ]
             return _with_ref({"k": "seq", "t": "list", "len": n, "items": items}, end < n)
         finally:
             seen.discard(obj_id)
 
-    if isinstance(val, tuple):
-        tname = type(val).__name__
-        n = len(val)
+    if issubclass(cls, tuple):
+        tname = type.__getattribute__(cls, "__name__")
+        n = tuple.__len__(val)
         if depth >= max_depth:
             return _with_ref({"k": "seq", "sub": "tuple", "t": tname, "len": n, "items": []}, n > 0)
         seen.add(obj_id)
@@ -175,21 +186,22 @@ def summarize_value(
             end = min(n, start + max_items)
             items = [
                 summarize_value(x, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)
-                for x in val[start:end]
+                for x in tuple.__getitem__(val, slice(start, end))
             ]
             return _with_ref({"k": "seq", "sub": "tuple", "t": tname, "len": n, "items": items}, end < n)
         finally:
             seen.discard(obj_id)
 
-    if isinstance(val, collections.deque):
-        n = len(val)
+    if issubclass(cls, collections.deque):
+        storage = collections.deque
+        n = storage.__len__(val)
         if depth >= max_depth:
             return _with_ref({"k": "seq", "sub": "deque", "t": "deque", "len": n, "items": []}, n > 0)
         seen.add(obj_id)
         try:
             end = min(n, start + max_items)
             items = []
-            for i, x in enumerate(val):
+            for i, x in enumerate(storage.__iter__(val)):
                 if i >= end:
                     break
                 if i >= start:
@@ -198,16 +210,17 @@ def summarize_value(
         finally:
             seen.discard(obj_id)
 
-    if isinstance(val, (set, frozenset)):
-        tname = type(val).__name__
-        n = len(val)
+    if issubclass(cls, (set, frozenset)):
+        tname = type.__getattribute__(cls, "__name__")
+        storage = set if issubclass(cls, set) else frozenset
+        n = storage.__len__(val)
         if depth >= max_depth:
             return _with_ref({"k": "set", "t": tname, "len": n, "items": []}, n > 0)
         seen.add(obj_id)
         try:
             end = min(n, start + max_items)
             items = []
-            for i, x in enumerate(val):
+            for i, x in enumerate(storage.__iter__(val)):
                 if i >= end:
                     break
                 if i >= start:
@@ -216,16 +229,16 @@ def summarize_value(
         finally:
             seen.discard(obj_id)
 
-    if isinstance(val, dict):
-        tname = type(val).__name__
-        n = len(val)
+    if issubclass(cls, dict):
+        tname = type.__getattribute__(cls, "__name__")
+        n = dict.__len__(val)
         if depth >= max_depth:
             return _with_ref({"k": "map", "t": tname, "len": n, "entries": []}, n > 0)
         seen.add(obj_id)
         try:
             end = min(n, start + max_items)
             entries = []
-            for i, (k, v) in enumerate(val.items()):
+            for i, (k, v) in enumerate(dict.items(val)):
                 if i >= end:
                     break
                 if i >= start:
@@ -238,43 +251,55 @@ def summarize_value(
             seen.discard(obj_id)
 
     if callable(val):
-        return {"k": "fn", "name": getattr(val, "__name__", type(val).__name__)}
+        name = type.__getattribute__(cls, "__name__")
+        if cls in (types.FunctionType, types.BuiltinFunctionType, types.MethodType):
+            name = val.__name__
+        return {"k": "fn", "name": name}
 
-    # Custom class instances (__dict__ or __slots__)
-    tname = type(val).__name__
-    attr_names: Optional[List[str]] = None
-    if hasattr(val, "__dict__") and isinstance(val.__dict__, dict):
-        attr_names = [k for k in val.__dict__.keys() if not k.startswith("__")]
-    elif hasattr(type(val), "__slots__"):
-        slots = type(val).__slots__
-        if isinstance(slots, str):
-            slots = [slots]
-        attr_names = [s for s in slots if hasattr(val, s) and not s.startswith("__")]
-    if attr_names is not None:
-        n = len(attr_names)
-        if depth >= max_depth:
-            return _with_ref({"k": "struct", "t": tname, "fields": []}, n > 0)
+    tname = type.__getattribute__(cls, "__name__")
+    attributes = _instance_fields(val)
+    if attributes is not None:
+        names = [key for key in attributes if type(key) is str and not key.startswith("__")]
+        fields = []
+        end = min(len(names), start + max_items) if depth < max_depth else 0
         seen.add(obj_id)
         try:
-            end = min(n, start + max_items)
-            fields = []
-            for fname in attr_names[start:end]:
-                try:
-                    fv = getattr(val, fname)
-                    fields.append([fname, summarize_value(fv, tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)])
-                except Exception:
-                    fields.append([fname, {"k": "unavail"}])
-            return _with_ref({"k": "struct", "t": tname, "fields": fields}, end < n)
+            for name in names[start:end]:
+                child = summarize_value(attributes[name], tree_cls, list_cls, depth + 1, max_depth, max_items, seen, alloc_ref)
+                fields.append([name, child])
         finally:
             seen.discard(obj_id)
+        return _with_ref({"k": "struct", "t": tname, "len": len(names), "fields": fields}, end < len(names))
 
-    try:
-        r = repr(val)
-        if len(r) > 160:
-            r = r[:160] + "..."
-        return {"k": "raw", "t": tname, "text": r}
-    except Exception:
-        return {"k": "raw", "t": tname, "text": f"<{tname}>"}
+    text = repr(val) if type(val) in (range, complex, type(Ellipsis)) else f"<{tname}>"
+    return {"k": "raw", "t": tname, "text": text[:160]}
+
+
+def _instance_fields(val):
+    """Read instance storage without invoking properties or user attribute hooks."""
+    attributes = None
+    bases = type.__getattribute__(type(val), "__mro__")
+    for cls in bases:
+        descriptor = type.__getattribute__(cls, "__dict__").get("__dict__")
+        if type(descriptor) is types.GetSetDescriptorType and descriptor.__objclass__ is cls:
+            data = descriptor.__get__(val)
+            if isinstance(data, dict):
+                attributes = dict.copy(data)
+                break
+    for cls in bases:
+        members = type.__getattribute__(cls, "__dict__")
+        if "__slots__" not in members:
+            continue
+        if attributes is None:
+            attributes = {}
+        for name, descriptor in members.items():
+            if type(descriptor) is not types.MemberDescriptorType or descriptor.__objclass__ is not cls:
+                continue
+            try:
+                attributes.setdefault(name, descriptor.__get__(val))
+            except AttributeError:
+                pass
+    return attributes
 
 
 def _cap_stdout(text: str, limit: int) -> Tuple[str, bool]:
@@ -479,8 +504,8 @@ class LeetCodeDebugger(bdb.Bdb):
         for k, v in frame.f_locals.items():
             if k.startswith("__") and k.endswith("__"):
                 continue
-            if k == "self" and type(v).__name__ == "Solution":
-                for name, value in getattr(v, "__dict__", {}).items():
+            if k == "self" and type.__getattribute__(type(v), "__name__") == "Solution":
+                for name, value in (_instance_fields(v) or {}).items():
                     result[f"self.{name}"] = summarize_value(
                         value, self.tree_cls, self.list_cls, alloc_ref=self._alloc_ref
                     )

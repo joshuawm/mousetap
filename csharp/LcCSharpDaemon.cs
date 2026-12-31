@@ -258,7 +258,9 @@ internal static class LcJson
             cur = cur.next;
         }
         var obj = new JsonObject { ["k"] = "list", ["val"] = DInt(head.val), ["nodes"] = nodes };
+        if (cur != null && seen.TryGetValue(cur, out int index)) cycleTo = index;
         if (cycleTo.HasValue) obj["cycleTo"] = cycleTo.Value;
+        else if (cur != null) obj["trunc"] = true;
         return obj;
     }
 
@@ -283,7 +285,7 @@ internal static class LcJson
         return nodes;
     }
 
-    private static readonly Dictionary<int, (IEnumerable data, string kind, int length)> Refs = new();
+    private static readonly Dictionary<int, (object data, string kind, int length)> Refs = new();
     private static int nextRef;
     internal static void ClearRefs() => Refs.Clear();
 
@@ -297,6 +299,11 @@ internal static class LcJson
         }
         int start = Math.Max(0, request["start"]?.GetValue<int>() ?? 0);
         int count = Math.Clamp(request["count"]?.GetValue<int>() ?? 32, 1, 128);
+        if (page.kind == "struct")
+        {
+            reply["value"] = PreviewFields(page.data, 0, start, count);
+            return reply;
+        }
         var items = new JsonArray();
         if (page.data is IDictionary dict)
         {
@@ -309,7 +316,7 @@ internal static class LcJson
         }
         else
         {
-            foreach (var value in page.data.Cast<object?>().Skip(start).Take(count))
+            foreach (var value in ((IEnumerable)page.data).Cast<object?>().Skip(start).Take(count))
                 items.Add(Summarize(value, 1));
         }
         reply["value"] = new JsonObject { ["k"] = page.kind, ["len"] = page.length,
@@ -320,10 +327,10 @@ internal static class LcJson
     internal static JsonNode Summarize(object? val, int depth)
     {
         var preview = Preview(val, depth);
-        if (val is IEnumerable data && (preview["entries"] ?? preview["items"]) is JsonArray items
+        if (val != null && (preview["entries"] ?? preview["items"] ?? preview["fields"]) is JsonArray items
             && preview["len"]!.GetValue<int>() > items.Count)
         {
-            Refs[++nextRef] = (data, preview["k"]!.GetValue<string>(), preview["len"]!.GetValue<int>());
+            Refs[++nextRef] = (val, preview["k"]!.GetValue<string>(), preview["len"]!.GetValue<int>());
             preview["ref"] = nextRef;
         }
         return preview;
@@ -355,7 +362,13 @@ internal static class LcJson
                 return new JsonObject { ["k"] = "tree", ["val"] = DInt(tn.val), ["nodes"] = SerializeTreeDVal(tn) };
         }
 
-        string tName = val.GetType().Name;
+        var ty = val.GetType();
+        string tName = ty.Name;
+        // Enumerating an arbitrary IEnumerable executes the user's iterator, including yield bodies.
+        if (val is IEnumerable && !ty.IsArray &&
+            (ty.Assembly != typeof(List<>).Assembly && ty.Assembly != typeof(SortedSet<>).Assembly
+             || ty.Namespace is not ("System.Collections" or "System.Collections.Generic")))
+            return new JsonObject { ["k"] = "raw", ["t"] = tName, ["text"] = $"<{tName}>" };
         if (val is IDictionary dict)
         {
             var entries = new JsonArray();
@@ -374,11 +387,19 @@ internal static class LcJson
         if (val is IEnumerable seq)
         {
             var items = new JsonArray();
-            int total = 0;
-            foreach (var item in seq)
+            if (ty.GetProperty("Count")?.GetValue(val) is not int total)
             {
-                if (depth < 3 && items.Count < 32) items.Add(Summarize(item, depth + 1));
-                total++;
+                if (val is not ICollection collection)
+                    return new JsonObject { ["k"] = "raw", ["t"] = tName, ["text"] = $"<{tName}>" };
+                total = collection.Count;
+            }
+            if (depth < 3)
+            {
+                foreach (var item in seq)
+                {
+                    items.Add(Summarize(item, depth + 1));
+                    if (items.Count == 32) break;
+                }
             }
             bool isSet = tName.StartsWith("HashSet") || tName.StartsWith("SortedSet");
             if (isSet) return new JsonObject { ["k"] = "set", ["t"] = tName, ["len"] = total, ["items"] = items };
@@ -389,22 +410,25 @@ internal static class LcJson
             return res;
         }
 
-        // Custom class/struct: reflect fields/properties
-        var ty = val.GetType();
-        if (depth < 3 && (ty.Namespace == null || (!ty.Namespace.StartsWith("System") && !ty.Namespace.StartsWith("Microsoft"))))
-        {
-            var fields = new JsonArray();
-            foreach (var fi in ty.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
-            {
-                if (fields.Count >= 32) break;
-                try { fields.Add(new JsonArray { fi.Name, Summarize(fi.GetValue(val), depth + 1) }); } catch { }
-            }
-            if (fields.Count > 0) return new JsonObject { ["k"] = "struct", ["t"] = tName, ["fields"] = fields };
-        }
-
-        string text = val.ToString() ?? $"<{tName}>";
-        if (text.Length > 160) text = text.Substring(0, 160) + "...";
+        if (ty.Namespace == null || (!ty.Namespace.StartsWith("System") && !ty.Namespace.StartsWith("Microsoft")))
+            return PreviewFields(val, depth, 0, 32);
+        string text = ty.IsEnum || val is decimal ? val.ToString()! : $"<{tName}>";
         return new JsonObject { ["k"] = "raw", ["t"] = tName, ["text"] = text };
+    }
+
+    private static JsonObject PreviewFields(object value, int depth, int start, int count)
+    {
+        var type = value.GetType();
+        var members = type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        var fields = new JsonArray();
+        if (depth < 3)
+        {
+            foreach (var field in members.Skip(start).Take(count))
+            {
+                fields.Add(new JsonArray(field.Name, Summarize(field.GetValue(value), depth + 1)));
+            }
+        }
+        return new JsonObject { ["k"] = "struct", ["t"] = type.Name, ["len"] = members.Length, ["fields"] = fields };
     }
 
     internal static JsonArray SerializeList(ListNode? head)
@@ -412,8 +436,9 @@ internal static class LcJson
         var arr = new JsonArray();
         var seen = new HashSet<ListNode>(ReferenceEqualityComparer.Instance);
         var cur = head;
-        while (cur != null && arr.Count < 64)
+        while (cur != null)
         {
+            if (arr.Count >= 100000) throw new InvalidOperationException("ListNode result exceeds node limit");
             if (!seen.Add(cur)) { arr.Add("<cycle>"); break; }
             arr.Add(cur.val);
             cur = cur.next;
@@ -428,14 +453,13 @@ internal static class LcJson
         var q = new Queue<TreeNode?>();
         var seen = new HashSet<TreeNode>(ReferenceEqualityComparer.Instance);
         q.Enqueue(root);
-        int count = 0;
-        while (q.Count > 0 && count < 64)
+        while (q.Count > 0)
         {
             var cur = q.Dequeue();
             if (cur == null) { list.Add(null); continue; }
+            if (seen.Count >= 100000) throw new InvalidOperationException("TreeNode result exceeds node limit");
             if (!seen.Add(cur)) { list.Add("<cycle>"); continue; }
             list.Add(cur.val);
-            count++;
             q.Enqueue(cur.left);
             q.Enqueue(cur.right);
         }

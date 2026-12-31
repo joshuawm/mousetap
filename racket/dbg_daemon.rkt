@@ -363,6 +363,7 @@
        (reverse acc)]
       [(hash-has-key? seen cur)
        (reverse (cons "<cycle>" acc))]
+      [(>= n 100000) (error "ListNode result exceeds node limit")]
       [(list-node-obj? cur)
        (hash-set! seen cur #t)
        (define fs (struct-fields cur))
@@ -372,32 +373,28 @@
       [else (reverse acc)])))
 
 (define (serialize-tree root [max-nodes 64])
-  (if (or (not root) (eq? root 'null))
-      '()
-      (let ([seen (make-hasheq)])
-        (define raw
-          (let loop ([q (list root)] [cnt 0] [acc '()])
-            (cond
-              [(or (null? q) (>= cnt max-nodes))
-               (reverse acc)]
-              [else
-               (define cur (car q))
-               (define rest-q (cdr q))
-               (cond
-                 [(or (not cur) (eq? cur 'null))
-                  (loop rest-q cnt (cons 'null acc))]
-                 [(hash-has-key? seen cur)
-                  (loop rest-q cnt (cons "<cycle>" acc))]
-                 [(tree-node-obj? cur)
-                  (hash-set! seen cur #t)
-                  (define fs (struct-fields cur))
-                  (define v (first fs))
-                  (define l (second fs))
-                  (define r (third fs))
-                  (loop (append rest-q (list l r)) (+ cnt 1) (cons (summarize v 1 seen) acc))]
-                 [else
-                  (loop rest-q (+ cnt 1) (cons (summarize cur 1 seen) acc))])])))
-        (reverse (dropf (reverse raw) (lambda (x) (eq? x 'null)))))))
+  (define seen (make-hasheq))
+  ;; Collect children in reverse order, then reverse once per level.
+  (let loop ([level (list root)] [next '()] [cnt 0] [acc '()])
+    (cond
+      [(or (>= cnt max-nodes) (and (null? level) (null? next)))
+       (reverse (dropf acc (lambda (x) (eq? x 'null))))]
+      [(null? level) (loop (reverse next) '() cnt acc)]
+      [else
+       (define cur (car level))
+       (define rest (cdr level))
+       (cond
+         [(or (not cur) (eq? cur 'null))
+          (loop rest next cnt (cons 'null acc))]
+         [(hash-has-key? seen cur)
+          (loop rest next cnt (cons "<cycle>" acc))]
+         [(>= cnt 100000) (error "TreeNode result exceeds node limit")]
+         [(tree-node-obj? cur)
+          (hash-set! seen cur #t)
+          (define fs (struct-fields cur))
+          (loop rest (cons (third fs) (cons (second fs) next))
+                (add1 cnt) (cons (summarize (first fs) 1 seen) acc))]
+         [else (loop rest next (add1 cnt) (cons (summarize cur 1 seen) acc))])])))
 
 (define dbg-refs (make-hash))
 (define next-ref 0)
@@ -421,17 +418,19 @@
                               (map show page)))))))
 
 (define (summarize-dval v depth seen)
-  (define preview (preview-dval v depth seen))
+  ;; in-hash and hash->list need not traverse keys in the same order.
+  (define pairs (and (hash? v) (hash->list v)))
+  (define preview (preview-dval v depth seen pairs))
   (define data (or (hash-ref preview 'entries #f) (hash-ref preview 'items #f)))
   (if (and data (< (length data) (hash-ref preview 'len 0)))
-      (let ([values (cond [(hash? v) (hash->list v)] [(vector? v) (vector->list v)]
+      (let ([values (cond [pairs pairs] [(vector? v) (vector->list v)]
                           [(list? v) v] [(pair? v) (list (car v) (cdr v))] [else (set->list v)])])
         (set! next-ref (add1 next-ref))
         (hash-set! dbg-refs next-ref (cons (hash-ref preview 'k) values))
         (hash-set preview 'ref next-ref))
       preview))
 
-(define (preview-dval v depth seen)
+(define (preview-dval v depth seen pairs)
   (cond
     [(or (eq? v 'null) (void? v)) (hasheq 'k "null")]
     [(boolean? v) (hasheq 'k "bool" 'v v)]
@@ -450,8 +449,10 @@
     [(symbol? v) (hasheq 'k "raw" 't "symbol" 'text (format "'~a" v))]
     [(list-node-obj? v)
      (define fs (struct-fields v))
-     (define nodes (map (lambda (x) (summarize-dval x 1 seen)) (serialize-list v 64)))
-     (hasheq 'k "list" 'val (summarize-dval (first fs) (+ depth 1) seen) 'nodes nodes)]
+     (define preview (serialize-list v 65))
+     (define nodes (map (lambda (x) (summarize-dval x 1 seen)) (take preview (min 64 (length preview)))))
+     (hasheq 'k "list" 'val (summarize-dval (first fs) (+ depth 1) seen)
+             'nodes nodes 'trunc (> (length preview) 64))]
     [(tree-node-obj? v)
      (define fs (struct-fields v))
      (define nodes (map (lambda (x) (if (eq? x 'null) 'null (summarize-dval x 1 seen))) (serialize-tree v 64)))
@@ -484,12 +485,10 @@
      (define len (hash-count v))
      (define entries
        (if (< depth 3)
-           (let ([seen1 (hash-set seen v #t)] [acc '()] [n 0])
-             (for ([(k val) (in-hash v)] #:break (>= n 32))
-               (set! acc (cons (list (summarize-dval k (+ depth 1) seen1)
-                                     (summarize-dval val (+ depth 1) seen1)) acc))
-               (set! n (+ n 1)))
-             (reverse acc))
+           (let ([seen1 (hash-set seen v #t)])
+             (for/list ([pair (in-list pairs)] [i (in-range 32)])
+               (list (summarize-dval (car pair) (+ depth 1) seen1)
+                     (summarize-dval (cdr pair) (+ depth 1) seen1))))
            '()))
      (hasheq 'k "map" 't "hash" 'len len 'entries entries)]
     [(set? v)
@@ -906,33 +905,25 @@
 (define (deserialize-tree val make-node set-left! set-right!)
   (if (or (not (list? val)) (null? val) (eq? (car val) 'null))
       #f
-      (let* ([root (make-node (car val) #f #f)]
-             [q (list root)]
-             [rem (cdr val)])
-        (let loop ([q q] [rem rem])
-          (when (and (pair? q) (pair? rem))
-            (define cur (car q))
-            (define rest-q (cdr q))
-            (define lval (car rem))
-            (define rem1 (cdr rem))
-            (define next-q
-              (if (eq? lval 'null)
-                  rest-q
-                  (let ([ln (make-node lval #f #f)])
-                    (set-left! cur ln)
-                    (append rest-q (list ln)))))
-            (if (pair? rem1)
-                (let ([rval (car rem1)]
-                      [rem2 (cdr rem1)])
-                  (define next-q2
-                    (if (eq? rval 'null)
-                        next-q
-                        (let ([rn (make-node rval #f #f)])
-                          (set-right! cur rn)
-                          (append next-q (list rn)))))
-                  (loop next-q2 rem2))
-                (loop next-q '()))))
-        root)))
+      (let ([root (make-node (car val) #f #f)])
+        (define remaining (cdr val))
+        (let loop ([level (list root)] [next '()])
+          (cond
+            [(or (null? remaining) (and (null? level) (null? next))) root]
+            [(null? level) (loop (reverse next) '())]
+            [else
+             (define cur (car level))
+             (define children
+               (for/fold ([queue next]) ([attach! (in-list (list set-left! set-right!))]
+                                         #:break (null? remaining))
+                 (define value (car remaining))
+                 (set! remaining (cdr remaining))
+                 (if (eq? value 'null)
+                     queue
+                     (let ([child (make-node value #f #f)])
+                       (attach! cur child)
+                       (cons child queue)))))
+             (loop (cdr level) children)])))))
 
 (define (lookup-ns-val ns sym)
   (with-handlers ([exn:fail? (lambda (_) #f)])
@@ -967,8 +958,8 @@
   (cond
     [(string=? ret-type "void") 'null]
     [(void? val) 'null]
-    [(list-node-obj? val) (serialize-list val 64)]
-    [(tree-node-obj? val) (serialize-tree val 64)]
+    [(list-node-obj? val) (serialize-list val +inf.0)]
+    [(tree-node-obj? val) (serialize-tree val +inf.0)]
     [(and (eq? val #f) (or (string=? ret-type "ListNode") (string=? ret-type "TreeNode"))) '()]
     [(string? val) val]
     [(list? val) (map (lambda (item) (serialize-return "" item)) val)]

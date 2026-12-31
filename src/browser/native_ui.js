@@ -365,28 +365,62 @@
   let nextExpandReqId = 1;
   const pendingExpands = new Map();
 
-  function clearPendingExpands(reason = "Session advanced") {
-    for (const { reject } of pendingExpands.values()) reject(new Error(reason));
+  const expiredMessage = isZh ? "已离开此暂停位置" : "This pause has ended";
+
+  function clearPendingExpands() {
+    for (const { reject } of pendingExpands.values()) reject(new Error(expiredMessage));
     pendingExpands.clear();
+    for (const button of dom?.evalHistory.querySelectorAll(".dv-more-btn") ?? []) {
+      button.disabled = true;
+      button.textContent = expiredMessage;
+    }
   }
 
-  function requestExpand(ref, start = 0, count = 32) {
+  function requestExpand(ref, start, count, isCurrent) {
     if (!globalThis.LC_LANGUAGES[state.language]?.capabilities.expand) {
       return Promise.reject(new Error("Expansion is unavailable for this runtime."));
     }
-    if (state.sessionState !== "paused") {
-      return Promise.reject(new Error("Not paused"));
-    }
+    if (!isCurrent()) return Promise.reject(new Error(expiredMessage));
     const reqId = nextExpandReqId++;
     return new Promise((resolve, reject) => {
-      pendingExpands.set(reqId, { resolve, reject });
-      sendPortCmd("expand", { reqId, ref, start, count });
+      pendingExpands.set(reqId, { resolve, reject, ref, start, isCurrent });
+      try {
+        sendPortCmd("expand", { reqId, ref, start, count });
+      } catch (error) {
+        pendingExpands.delete(reqId);
+        reject(error);
+      }
     });
   }
 
-  const renderTreeSvg = (arr) => VV.renderTreeSvg(arr);
-  const renderListDiagram = (arr, cycleTo) => VV.renderListDiagram(arr, cycleTo);
-  const renderValueElement = (val, opts) => VV.renderValue(val, { treeLabel: L.treeLabel, onExpand: requestExpand, ...opts });
+  // A numeric ref can identify a different container at the next breakpoint.
+  // Capture the owner when creating the row, including collapsed history rows.
+  function valueOptions() {
+    const { runId, pauseId } = state;
+    const isCurrent = () => state.sessionState === "paused" && runId === state.runId && pauseId === state.pauseId;
+    return {
+      treeLabel: L.treeLabel, isZh, isCurrent, expiredMessage,
+      onExpand: (ref, start, count) => requestExpand(ref, start, count, isCurrent),
+    };
+  }
+
+  function resultDiagram(type, value) {
+    if (!Array.isArray(value) || (type !== "TreeNode" && type !== "ListNode")) return null;
+    // The result text stays complete even for inputs too large to diagram.
+    const limit = 512;
+    const truncated = value.length > limit;
+    const items = truncated ? value.slice(0, limit) : value;
+    const diagram = type === "TreeNode" ? VV.renderTreeSvg(items) : VV.renderListDiagram(items, undefined, truncated);
+    if (!truncated) return diagram;
+    const preview = document.createDocumentFragment();
+    const caption = document.createElement("div");
+    caption.className = "dv-type";
+    caption.textContent = isZh ? `图中显示前 ${limit} 项，共 ${value.length} 项` : `Showing the first ${limit} of ${value.length} items`;
+    preview.append(caption, diagram);
+    return preview;
+  }
+
+  const renderValueElement = (val) => VV.renderValue(val, valueOptions());
 
   // ==========================================================================
   // Background Port Communication
@@ -1195,6 +1229,8 @@
       return;
     }
     const prev = state.prevLocals;
+    const opts = valueOptions();
+    if (crash) opts.onExpand = null;
     for (const [name, val] of entries) {
       const isRich = VV.isRichDVal(val);
       const changed = Boolean(prev && Object.prototype.hasOwnProperty.call(prev, name) && !VV.dvalEqual(prev[name], val));
@@ -1203,7 +1239,7 @@
       const nameEl = document.createElement("span");
       nameEl.className = "var-name";
       nameEl.textContent = name;
-      const node = VV.renderNode(val, { changed, treeLabel: L.treeLabel, onExpand: crash ? null : requestExpand }, nameEl);
+      const node = VV.renderNode(val, { ...opts, changed }, nameEl);
       const firstLine = node.querySelector(".dv-line");
       if (firstLine) {
         const watched = isWatchedExpr(name);
@@ -1248,12 +1284,13 @@
 
   function renderWatches() {
     if (!dom) return;
-    dom.watchList.innerHTML = "";
     if (state.watches.length === 0) {
       dom.watchList.innerHTML = `<div class="empty-state">${L.watchEmpty}</div>`;
       return;
     }
+    dom.watchList.querySelector(".empty-state")?.remove();
     for (const w of state.watches) {
+      if (w.row?.parentNode === dom.watchList && w.rendered === w.value && w.renderedError === w.error) continue;
       const isRich =
         w.hasValue &&
         !w.error &&
@@ -1295,6 +1332,7 @@
       rmBtn.title = "Remove watch";
       rmBtn.textContent = "×";
       rmBtn.addEventListener("click", () => {
+        row.remove();
         state.watches = state.watches.filter((x) => x.id !== w.id);
         renderWatches();
         syncVariableWatchButtons();
@@ -1306,7 +1344,17 @@
         row.appendChild(renderValueElement(w.value));
       }
 
-      dom.watchList.appendChild(row);
+      const previous = w.row;
+      w.row = row;
+      w.rendered = w.value;
+      w.renderedError = w.error;
+      if (previous?.parentNode === dom.watchList) {
+        const expanded = previous.querySelector(".dv-children")?.style.display === "block";
+        previous.replaceWith(row);
+        if (expanded) row.querySelector(".dv-expandable")?.click();
+      } else {
+        dom.watchList.appendChild(row);
+      }
     }
   }
 
@@ -1375,7 +1423,7 @@
         state.booted = true;
         state.activeFunction = ev.function || "";
         resetEvalQueue();
-        clearPendingExpands("Stepped");
+        clearPendingExpands();
         setMonacoActiveLine(ev.line ?? null);
         renderVariables(ev.locals);
         updateControls();
@@ -1405,8 +1453,11 @@
         const p = pendingExpands.get(ev.reqId);
         if (p) {
           pendingExpands.delete(ev.reqId);
-          if (ev.error) p.reject(new Error(ev.error));
-          else p.resolve(ev.value);
+          if (!p.isCurrent()) p.reject(new Error(expiredMessage));
+          else if (ev.error) p.reject(new Error(ev.error));
+          else if ((ev.ref != null && ev.ref !== p.ref) || (ev.start != null && ev.start !== p.start)) {
+            p.reject(new Error(isZh ? "变量分页不匹配" : "Mismatched variable page"));
+          } else p.resolve(ev.value);
         }
         break;
       }
@@ -1415,7 +1466,7 @@
         state.runId = null;
         state.sessionState = "idle";
         resetEvalQueue();
-        clearPendingExpands("Stepped");
+        clearPendingExpands();
         const crashLine = typeof ev.line === "number" && ev.line >= 1 ? ev.line : null;
         const hasCrashLocals = Boolean(ev.error && ev.locals && typeof ev.locals === "object");
         const hasCrashSnapshot = Boolean(ev.error && (crashLine != null || hasCrashLocals));
@@ -1445,10 +1496,7 @@
             setStatus("error", isZh ? "运行/编译出错（见右侧输出）" : "Exited with error (see Output)");
           }
         } else {
-          const retType = state.metaData?.return?.type;
-          let vizEl = null;
-          if (retType === "TreeNode" && Array.isArray(ev.returnValue)) vizEl = renderTreeSvg(ev.returnValue);
-          else if (retType === "ListNode" && Array.isArray(ev.returnValue)) vizEl = renderListDiagram(ev.returnValue);
+          const vizEl = resultDiagram(state.metaData?.return?.type, ev.returnValue);
           const text = resultText(ev.returnValue);
           showResult(true, text, vizEl);
           setStatus("done", `${L.returnLabel} = ${text}`);

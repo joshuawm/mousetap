@@ -4,12 +4,7 @@ import { stripTypeScriptTypes } from "./ts_strip.js";
 import { buildCallPlan } from "../protocol/problem_spec.js";
 import { createLcRuntime } from "../protocol/lc_runtime.js";
 import { installLeetCodeJsLibs } from "../protocol/js_lc_libs.js";
-
-const MAX_TREE_NODES = 64;
-const MAX_LIST_NODES = 64;
-const MAX_DEPTH = 3;
-const MAX_ITEMS = 32;
-const MAX_STR = 256;
+import { __lcSerialize } from "./js_inspect.js";
 
 const SERIALIZER_AND_BRIDGE = `
 globalThis.__lcStdoutBuf = [];
@@ -37,128 +32,11 @@ function __lcDrainStdout() {
   return s;
 }
 
-function __lcSerialize(val, start = 0, maxItemsOverride) {
-  const MAX_DEPTH = ${MAX_DEPTH}, MAX_ITEMS = maxItemsOverride || ${MAX_ITEMS};
-  const MAX_TREE = ${MAX_TREE_NODES}, MAX_LIST = ${MAX_LIST_NODES};
-  const TC = globalThis.__lcTreeNodeCls, LC = globalThis.__lcListNodeCls;
-  function allocRef(obj) {
-    globalThis.__lcRefTable.push(obj);
-    return globalThis.__lcRefTable.length - 1;
-  }
-  function withRef(d, obj, trunc) {
-    if (trunc) d.ref = allocRef(obj);
-    return d;
-  }
-  function primNum(n) {
-    if (Number.isNaN(n)) return { k: "float", v: "NaN" };
-    if (n === Infinity) return { k: "float", v: "Inf" };
-    if (n === -Infinity) return { k: "float", v: "-Inf" };
-    if (Number.isInteger(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER) return { k: "int", v: String(n) };
-    return { k: "float", v: n };
-  }
-  function tree(node) {
-    const out = []; const q = [node]; const seen = new Set();
-    let head = 0, count = 0;
-    while (head < q.length && count < MAX_TREE) {
-      const cur = q[head++];
-      if (cur == null) { out.push(null); continue; }
-      if (seen.has(cur)) { out.push({ k: "raw", text: "<cycle>" }); continue; }
-      seen.add(cur); out.push(ser(cur.val, 0, new Set(), 0)); count++;
-      q.push(cur.left ?? null); q.push(cur.right ?? null);
-    }
-    while (out.length > 0 && out[out.length - 1] === null) out.pop();
-    return out;
-  }
-  function list(node) {
-    const out = []; const seen = new Map(); let cur = node; let cycleTo;
-    while (cur != null && out.length < MAX_LIST) {
-      if (seen.has(cur)) { cycleTo = seen.get(cur); break; }
-      seen.set(cur, out.length); out.push(ser(cur.val, 0, new Set(), 0)); cur = cur.next ?? null;
-    }
-    return { nodes: out, cycleTo };
-  }
-  function ser(v, depth, seen, off) {
-    if (v === null) return { k: "null" };
-    if (v === undefined) return { k: "null", t: "undefined" };
-    const t = typeof v;
-    if (t === "boolean") return { k: "bool", v };
-    if (t === "number") return primNum(v);
-    if (t === "bigint") return { k: "int", v: v.toString(), t: "bigint" };
-    if (t === "string") {
-      if (v.length > ${MAX_STR}) return { k: "str", v: v.slice(0, ${MAX_STR}), len: v.length, trunc: true };
-      return { k: "str", v };
-    }
-    if (t === "function") return { k: "fn", name: v.name || "anonymous" };
-    if (t === "symbol") return { k: "raw", t: "symbol", text: v.toString() };
-    if (TC && v instanceof TC) return { k: "tree", val: ser(v.val, depth + 1, seen, 0), nodes: tree(v) };
-    if (LC && v instanceof LC) {
-      const li = list(v);
-      const out = { k: "list", val: ser(v.val, depth + 1, seen, 0), nodes: li.nodes };
-      if (li.cycleTo !== undefined) out.cycleTo = li.cycleTo;
-      return out;
-    }
-    if (seen.has(v)) return { k: "raw", text: "<cycle>" };
-    if (ArrayBuffer.isView(v)) {
-      const n = v.length, end = Math.min(n, off + MAX_ITEMS), items = [];
-      if (depth < MAX_DEPTH) for (let i = off; i < end; i++) items.push(primNum(Number(v[i])));
-      return withRef({ k: "seq", t: v.constructor?.name || "TypedArray", len: n, items }, v, depth >= MAX_DEPTH || end < n);
-    }
-    if (Array.isArray(v)) {
-      if (depth >= MAX_DEPTH) return withRef({ k: "seq", len: v.length, items: [] }, v, v.length > 0);
-      seen.add(v);
-      try {
-        const end = Math.min(v.length, off + MAX_ITEMS), items = [];
-        for (let i = off; i < end; i++) items.push(ser(v[i], depth + 1, seen, 0));
-        return withRef({ k: "seq", len: v.length, items }, v, end < v.length);
-      } finally { seen.delete(v); }
-    }
-    if (v instanceof Map) {
-      if (depth >= MAX_DEPTH) return withRef({ k: "map", t: "Map", len: v.size, entries: [] }, v, v.size > 0);
-      seen.add(v);
-      try {
-        const entries = []; let idx = 0;
-        for (const [mk, mv] of v.entries()) {
-          if (idx >= off && entries.length < MAX_ITEMS) entries.push([ser(mk, depth + 1, seen, 0), ser(mv, depth + 1, seen, 0)]);
-          idx++;
-        }
-        return withRef({ k: "map", t: "Map", len: v.size, entries }, v, off + entries.length < v.size);
-      } finally { seen.delete(v); }
-    }
-    if (v instanceof Set) {
-      if (depth >= MAX_DEPTH) return withRef({ k: "set", t: "Set", len: v.size, items: [] }, v, v.size > 0);
-      seen.add(v);
-      try {
-        const items = []; let idx = 0;
-        for (const sv of v.values()) {
-          if (idx >= off && items.length < MAX_ITEMS) items.push(ser(sv, depth + 1, seen, 0));
-          idx++;
-        }
-        return withRef({ k: "set", t: "Set", len: v.size, items }, v, off + items.length < v.size);
-      } finally { seen.delete(v); }
-    }
-    if (t === "object") {
-      const ctor = v.constructor && v.constructor.name ? v.constructor.name : "Object";
-      const keys = Object.keys(v);
-      if (depth >= MAX_DEPTH) return withRef({ k: "struct", t: ctor, fields: [] }, v, keys.length > 0);
-      seen.add(v);
-      try {
-        const end = Math.min(keys.length, off + MAX_ITEMS), fields = [];
-        for (let i = off; i < end; i++) {
-          const key = keys[i];
-          const prop = Object.getOwnPropertyDescriptor(v, key);
-          fields.push([key, prop && "value" in prop ? ser(prop.value, depth + 1, seen, 0) : { k: "raw", text: "<accessor>" }]);
-        }
-        return withRef({ k: "struct", t: ctor, fields }, v, end < keys.length);
-      } finally { seen.delete(v); }
-    }
-    return { k: "raw", text: String(v) };
-  }
-  return ser(val, 0, new Set(), start);
-}
+${__lcSerialize.toString()}
 
 globalThis.__lcEmitStopped = function(line, col, func, rawStack, rawLocals) {
   globalThis.__lcRefTable = [null];
-  const locals = {};
+  const locals = Object.create(null);
   if (rawLocals && typeof rawLocals === "object") {
     for (const k of Object.keys(rawLocals)) {
       if (k.startsWith("__lc")) continue;
@@ -197,11 +75,11 @@ globalThis.__lcEmitEval = function(rawLocals, expr, reqId) {
 
 globalThis.__lcEmitExpand = function(ref, start, count, reqId) {
   const obj = globalThis.__lcRefTable[ref];
-  if (!obj) return { event: "expandResult", reqId, value: null, error: "Invalid reference" };
+  if (!obj) return { event: "expandResult", reqId, ref, value: null, error: "Invalid reference" };
   try {
-    return { event: "expandResult", reqId, value: __lcSerialize(obj, start || 0, count || ${MAX_ITEMS}), error: null };
+    return { event: "expandResult", reqId, ref, value: __lcSerialize(obj, start || 0, count || 32), error: null };
   } catch (err) {
-    return { event: "expandResult", reqId, value: null, error: String(err) };
+    return { event: "expandResult", reqId, ref, value: null, error: String(err) };
   }
 };
 
@@ -216,7 +94,7 @@ globalThis.__lcEmitError = function(err, crashLine, crashFunc, rawLocals) {
   if (typeof crashFunc === "string" && crashFunc) ev.function = crashFunc;
   if (rawLocals && typeof rawLocals === "object") {
     globalThis.__lcRefTable = [null];
-    const locals = {};
+    const locals = Object.create(null);
     for (const k of Object.keys(rawLocals)) {
       if (k.startsWith("__lc")) continue;
       try {
@@ -261,7 +139,7 @@ globalThis.__lcFlushFinal = function(crashLine, crashFunc, rawLocals) {
     if (!ev.function && typeof crashFunc === "string" && crashFunc) ev.function = crashFunc;
     if (!ev.locals && rawLocals && typeof rawLocals === "object") {
       globalThis.__lcRefTable = [null];
-      const locals = {};
+      const locals = Object.create(null);
       for (const k of Object.keys(rawLocals)) {
         if (k.startsWith("__lc")) continue;
         try {

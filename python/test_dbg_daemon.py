@@ -191,6 +191,70 @@ class DaemonFixture(unittest.TestCase):
 
 
 class TestBasicRuns(DaemonFixture):
+    def test_pages_do_not_call_user_accessors(self):
+        code = """class Items(list):
+    def __getitem__(self, key):
+        raise AssertionError("user subscript")
+    def __len__(self):
+        raise AssertionError("user length")
+
+class Fields:
+    __slots__ = ("items",)
+    def __getattribute__(self, key):
+        raise AssertionError("user attribute")
+
+class Solution:
+    def answer(self, n):
+        obj = Fields()
+        obj.items = Items(range(n))
+        return n
+"""
+        meta = {"name": "answer", "params": [{"type": "integer"}], "return": {"type": "integer"}}
+        self.start(code, meta, "65", breakpoints=[16])
+        pause = self.recv()
+        self.assertEqual(pause["event"], "stopped", pause)
+        preview = dict(pause["locals"]["obj"]["fields"])["items"]
+        self.assertEqual(preview["len"], 65)
+        self.send({"cmd": "expand", "ref": preview["ref"], "start": 64, "count": 32, "reqId": 5})
+        self.assertEqual(self.recv()["value"]["items"], [int_dval(64)])
+        self.assertEqual(self.run_to_exit()["returnValue"], 65)
+
+    def test_node_previews_use_stored_fields(self):
+        code = """class Link(ListNode):
+    def __getattribute__(self, name):
+        raise AssertionError("list getter")
+
+class Branch(TreeNode):
+    def __getattribute__(self, name):
+        raise AssertionError("tree getter")
+
+class Solution:
+    def answer(self, n):
+        head = Link(n, Link(9))
+        root = Branch(n, Branch(7))
+        return n
+"""
+        meta = {"name": "answer", "params": [{"type": "integer"}], "return": {"type": "integer"}}
+        self.start(code, meta, "4", breakpoints=[13])
+        pause = self.recv()
+        self.assertEqual(pause["event"], "stopped", pause)
+        self.assertEqual(pause["locals"]["head"]["nodes"], [int_dval(4), int_dval(9)])
+        self.assertEqual(pause["locals"]["root"]["nodes"], [int_dval(4), int_dval(7)])
+        self.assertEqual(self.run_to_exit()["returnValue"], 4)
+
+    def test_list_at_preview_boundary_and_long_result(self):
+        code = """class Solution:
+    def reverseList(self, head):
+        return head
+"""
+        for count in (64, 65, 2001):
+            values = list(range(count))
+            self.start(code, REVERSE_LIST_META, json.dumps(values), breakpoints=[3])
+            head = self.recv()["locals"]["head"]
+            self.assertEqual(len(head["nodes"]), 64)
+            self.assertEqual(head.get("trunc", False), count > 64)
+            self.assertEqual(self.run_to_exit()["returnValue"], values)
+
     def test_two_sum_breakpoints_eval_stdout(self):
         self.start(TWO_SUM_CODE, TWO_SUM_META, "[2,7,11,15]\n9", breakpoints=[6])
         s1 = self.recv()

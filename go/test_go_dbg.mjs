@@ -124,6 +124,47 @@ function test(name, fn) {
   tests.push([name, fn]);
 }
 
+test("map pages preserve key-value pairs on repeated and out-of-order expansion", async () => {
+  const d = startDaemon();
+  try {
+    await waitReady(d);
+    d.send({
+      cmd: "start",
+      metaData: { name: "answer", params: [{ name: "n", type: "integer" }], return: { type: "integer" } },
+      code: `func answer(n int) int {
+    counts := make(map[int]int)
+    for i := 0; i < n; i++ { counts[i] = i + 1 }
+    return len(counts)
+}`,
+      testCase: "97",
+      breakpoints: [4],
+    });
+    const stop = await d.events.next();
+    assert.equal(stop.event, "stopped");
+    const map = stop.locals.counts;
+    assert.equal(map.len, 97);
+    assert.equal(map.entries.length, 32);
+    async function page(start) {
+      d.send({ cmd: "expand", ref: map.ref, reqId: start, start, count: 32 });
+      const result = await d.events.next();
+      assert.equal(result.event, "expandResult");
+      assert.equal(result.value.len, 97);
+      return result.value.entries;
+    }
+    const tail = await page(96);
+    const entries = [...map.entries, ...await page(32), ...await page(64), ...tail];
+    assert.deepEqual(await page(0), map.entries);
+    assert.deepEqual(await page(96), tail);
+    assert.equal(new Set(entries.map(([key]) => key.v)).size, 97);
+    for (const [key, value] of entries) assert.equal(Number(value.v), Number(key.v) + 1);
+    d.send({ cmd: "continue" });
+    assert.equal((await d.events.next()).returnValue, 97);
+    console.log("[PASS] stable map pages");
+  } finally {
+    await d.quit();
+  }
+});
+
 test("invertTree canonical tuple assign returns [4,7,2,9,6,3,1]", async () => {
   const d = startDaemon();
   try {

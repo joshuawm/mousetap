@@ -2306,20 +2306,14 @@ public class LcJavaDaemon {
                 return null;
             }
             if (rawRes == null) return null;
-            if (rawRes instanceof TreeNode) {
-                return Summarizer.serializeTree((TreeNode) rawRes, 1024);
-            }
-            if (rawRes instanceof ListNode) {
-                return Summarizer.serializeList((ListNode) rawRes, 1024);
-            }
             return toJsonFriendly(rawRes);
         }
 
         static Object toJsonFriendly(Object v) {
             if (v == null || v instanceof Boolean || v instanceof Number || v instanceof String) return v;
             if (v instanceof Character) return String.valueOf(v);
-            if (v instanceof TreeNode) return Summarizer.serializeTree((TreeNode) v, 1024);
-            if (v instanceof ListNode) return Summarizer.serializeList((ListNode) v, 1024);
+            if (v instanceof TreeNode) return Summarizer.serializeTree((TreeNode) v, PlanRunner.MAX_NODES);
+            if (v instanceof ListNode) return Summarizer.serializeList((ListNode) v, PlanRunner.MAX_NODES);
             if (v.getClass().isArray()) {
                 int len = Array.getLength(v);
                 List<Object> list = new ArrayList<>(len);
@@ -2374,6 +2368,9 @@ public class LcJavaDaemon {
                     q.add(cur.right);
                 }
             }
+            while (head < q.size()) {
+                if (q.get(head++) != null) throw new IllegalArgumentException("TreeNode result exceeds node limit");
+            }
             while (!out.isEmpty() && out.get(out.size() - 1) == null) {
                 out.remove(out.size() - 1);
             }
@@ -2387,15 +2384,13 @@ public class LcJavaDaemon {
             while (cur != null && out.size() < maxNodes) {
                 if (seen.contains(cur)) {
                     out.add("<cycle>");
-                    break;
+                    return out;
                 }
                 seen.add(cur);
                 out.add(cur.val);
                 cur = cur.next;
             }
-            if (cur != null && out.size() >= maxNodes) {
-                out.add("...");
-            }
+            if (cur != null) throw new IllegalArgumentException("ListNode result exceeds node limit");
             return out;
         }
 
@@ -2447,13 +2442,7 @@ public class LcJavaDaemon {
             List<Object> out = new ArrayList<>();
             Map<ListNode, Integer> seen = new IdentityHashMap<>();
             ListNode cur = node;
-            Integer cycleTo = null;
-            while (cur != null && out.size() < maxNodes) {
-                Integer prevIdx = seen.get(cur);
-                if (prevIdx != null) {
-                    cycleTo = prevIdx;
-                    break;
-                }
+            while (cur != null && out.size() < maxNodes && !seen.containsKey(cur)) {
                 seen.put(cur, out.size());
                 out.add(dInt(cur.val));
                 cur = cur.next;
@@ -2462,7 +2451,9 @@ public class LcJavaDaemon {
             m.put("k", "list");
             m.put("val", dInt(node.val));
             m.put("nodes", out);
+            Integer cycleTo = seen.get(cur);
             if (cycleTo != null) m.put("cycleTo", cycleTo);
+            else if (cur != null) m.put("trunc", true);
             return m;
         }
 
@@ -2500,7 +2491,7 @@ public class LcJavaDaemon {
             if (val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte) {
                 return dInt(((Number) val).longValue());
             }
-            if (val instanceof java.math.BigInteger) {
+            if (val.getClass() == java.math.BigInteger.class) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("k", "int"); m.put("v", val.toString()); m.put("t", "BigInteger");
                 return m;
@@ -2564,6 +2555,10 @@ public class LcJavaDaemon {
                 }
             }
 
+            // A user collection can override size(), iterator() or entrySet().
+            if ((val instanceof Collection<?> || val instanceof Map<?, ?>) && val.getClass().getClassLoader() != null) {
+                return Map.of("k", "raw", "text", "<" + val.getClass().getSimpleName() + ">");
+            }
             if (val instanceof Set<?>) {
                 Set<?> set = (Set<?>) val;
                 String tName = val.getClass().getSimpleName();
@@ -2658,50 +2653,38 @@ public class LcJavaDaemon {
             if (clsName.isEmpty()) clsName = cls.getName();
             String pkg = cls.getPackage() != null ? cls.getPackage().getName() : "";
             if (!pkg.startsWith("java.") && !pkg.startsWith("jdk.") && !pkg.startsWith("sun.")) {
-                if (depth >= maxDepth) {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("k", "struct"); m.put("t", clsName); m.put("fields", Collections.emptyList());
-                    return attachRef(m, val, true, refTable);
-                }
                 seen.add(val);
                 try {
                     List<Object> fields = new ArrayList<>();
-                    int idx = 0, end = start + maxItems;
-                    boolean more = false;
+                    int total = 0;
                     for (Field f : cls.getDeclaredFields()) {
                         if (Modifier.isStatic(f.getModifiers()) || f.isSynthetic()) continue;
-                        if (idx >= end) { more = true; break; }
-                        if (idx >= start) {
-                            try {
-                                f.setAccessible(true);
-                                fields.add(Arrays.asList(f.getName(), summarize(f.get(val), depth + 1, maxDepth, maxItems, seen, refTable, 0)));
-                            } catch (Throwable ignored) {}
+                        if (total++ < start || depth >= maxDepth || fields.size() >= maxItems) continue;
+                        try {
+                            f.setAccessible(true);
+                            Object child = summarize(f.get(val), depth + 1, maxDepth, maxItems, seen, refTable, 0);
+                            fields.add(Arrays.asList(f.getName(), child));
+                        } catch (ReflectiveOperationException | RuntimeException error) {
+                            fields.add(Arrays.asList(f.getName(), Map.of("k", "unavail")));
                         }
-                        idx++;
                     }
-                    if (!fields.isEmpty()) {
+                    if (total > 0) {
                         Map<String, Object> m = new LinkedHashMap<>();
-                        m.put("k", "struct"); m.put("t", clsName); m.put("fields", fields);
-                        return attachRef(m, val, more, refTable);
+                        m.put("k", "struct"); m.put("t", clsName); m.put("len", total); m.put("fields", fields);
+                        return attachRef(m, val, start + fields.size() < total, refTable);
                     }
                 } finally {
                     seen.remove(val);
                 }
             }
 
-            String r = safeToString(val);
-            if (r.length() > 160) r = r.substring(0, 160) + "...";
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("k", "raw"); m.put("t", clsName); m.put("text", r);
-            return m;
-        }
-
-        private static String safeToString(Object val) {
-            try {
-                return String.valueOf(val);
-            } catch (Throwable t) {
-                return "<" + val.getClass().getSimpleName() + ">";
+            // Even JDK wrappers (e.g. Optional) may delegate to a user's toString.
+            String text = val instanceof Enum<?> e ? e.name() : "<" + clsName + ">";
+            if (val instanceof StringBuilder || val instanceof StringBuffer || cls == java.math.BigDecimal.class) {
+                text = val.toString();
+                if (text.length() > 160) text = text.substring(0, 160) + "...";
             }
+            return Map.of("k", "raw", "t", clsName, "text", text);
         }
     }
 

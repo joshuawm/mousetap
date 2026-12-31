@@ -345,6 +345,38 @@ async function main() {
 		assert.deepEqual(tsExit.returnValue, [0, 1]);
 		assert.equal(tsExit.error, null);
 
+		const words = Array.from({ length: 65 }, (_, i) => "猫-" + i);
+		await client.send({
+			cmd: "start",
+			metaData: { name: "count", params: [{ name: "x", type: "string[]" }], return: { type: "integer" } },
+			code: `impl Solution {
+    pub fn count(x: Vec<String>) -> i32 {
+        let borrowed: Vec<&str> = x.iter().map(|w| w.as_str()).collect();
+        let fixed = [7_i32; 65];
+        let slice = &x[..];
+        return x.len() as i32;
+    }
+}`,
+			testCase: JSON.stringify(words),
+			breakpoints: [6],
+		});
+		const collections = await client.recvWithTimeout(120000, "borrowed strings");
+		assert.equal(collections.event, "stopped", collections.error);
+		assert.deepEqual(validateLocals(collections.locals), []);
+		for (const name of ["x", "borrowed", "slice", "fixed"]) {
+			const value = collections.locals[name];
+			const expected = name === "fixed" ? words.map(() => "7") : words;
+			assert.equal(value.len, words.length);
+			assert.deepEqual(value.items.map(item => item.v), expected.slice(0, 32));
+			assert.ok(value.ref > 0);
+			await client.send({ cmd: "expand", ref: value.ref, start: 64, count: 32, reqId: 12 });
+			const page = await client.recvWithTimeout(30000, name + " last page");
+			assert.equal(page.event, "expandResult");
+			assert.deepEqual(page.value.items.map(item => item.v), expected.slice(64));
+		}
+		await client.send({ cmd: "continue" });
+		assert.equal((await client.recv()).returnValue, words.length);
+
 		// ---------------------------------------------------------------
 		// Test 2: invertTree — TreeNode locals as UI JSON + eval + exit
 		// ---------------------------------------------------------------

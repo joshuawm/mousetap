@@ -143,10 +143,47 @@ final class GuestSupport {
 
     void clear() { refs.clear(); }
 
+    Object previewObject(Object value, int depth) {
+        Class<?> cls = value.getClass();
+        if (cls.getClassLoader() != null && cls.getClassLoader() != GuestSupport.class.getClassLoader()) {
+            return previewFields(value, depth, 0, 32);
+        }
+        String text = value instanceof Enum<?> e ? e.name() : "<" + cls.getSimpleName() + ">";
+        if (value instanceof StringBuilder || value instanceof StringBuffer || cls == java.math.BigInteger.class
+                || cls == java.math.BigDecimal.class) {
+            text = value.toString();
+            if (text.length() > 160) text = text.substring(0, 160) + "...";
+        }
+        return Map.of("k", "raw", "t", cls.getSimpleName(), "text", text);
+    }
+
+    private Map<String, Object> previewFields(Object value, int depth, int start, int count) {
+        Class<?> type = value.getClass();
+        String name = type.getSimpleName();
+        if (name.isEmpty()) name = type.getName();
+        List<Object> fields = new ArrayList<>();
+        int total = 0;
+        for (Field field : type.getDeclaredFields()) {
+            if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) continue;
+            if (total++ < start || depth >= 3 || fields.size() >= count) continue;
+            Object child;
+            try {
+                field.setAccessible(true);
+                child = summarize.apply(field.get(value), depth + 1);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                child = Map.of("k", "unavail");
+            }
+            fields.add(List.of(field.getName(), child));
+        }
+        return new LinkedHashMap<>(Map.of("k", "struct", "t", name, "len", total, "fields", fields));
+    }
+
     @SuppressWarnings("unchecked")
     Object track(Object value, Object preview) {
-        if (preview instanceof Map<?, ?> map && map.get("len") instanceof Number len) {
+        // An unwrapped Option already registered its payload. Keep that reference.
+        if (preview instanceof Map<?, ?> map && !map.containsKey("ref") && map.get("len") instanceof Number len) {
             Object data = map.get("entries") != null ? map.get("entries") : map.get("items");
+            if (data == null) data = map.get("fields");
             if (data instanceof List<?> list && list.size() < len.intValue()) {
                 refs.put(++nextRef, new Page(value, (String) map.get("k"), len.intValue()));
                 ((Map<String, Object>) map).put("ref", nextRef);
@@ -166,6 +203,10 @@ final class GuestSupport {
             Object value = page.value();
             int start = Math.max(0, ((Number) command.getOrDefault("start", 0)).intValue());
             int count = Math.max(1, Math.min(128, ((Number) command.getOrDefault("count", 32)).intValue()));
+            if (page.kind().equals("struct")) {
+                result.put("value", previewFields(value, 0, start, count));
+                return result;
+            }
             String field = page.kind().equals("map") ? "entries" : "items";
             List<Object> items = new ArrayList<>();
             if (value.getClass().isArray()) {

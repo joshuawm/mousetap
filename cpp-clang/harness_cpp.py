@@ -354,13 +354,14 @@ static inline std::string ser(ListNode *head) {
     std::unordered_set<uintptr_t> seen;
     ListNode *cur = head;
     int count = 0;
-    while (cur != nullptr && count < 1000) {
+    while (cur != nullptr) {
         if (count > 0) out += ",";
         uintptr_t addr = reinterpret_cast<uintptr_t>(cur);
         if (seen.count(addr)) {
             out += "\"<cycle>\"";
             break;
         }
+        if (count >= 100000) throw std::runtime_error("List result exceeds 100000 nodes");
         seen.insert(addr);
         out += std::to_string(cur->val);
         cur = cur->next;
@@ -377,7 +378,7 @@ static inline std::string ser(TreeNode *root) {
     std::unordered_set<uintptr_t> seen;
     q.push(root);
     int count = 0;
-    while (!q.empty() && count < 1000) {
+    while (!q.empty()) {
         TreeNode *node = q.front();
         q.pop();
         if (node == nullptr) {
@@ -388,6 +389,7 @@ static inline std::string ser(TreeNode *root) {
                 items.push_back("\"<cycle>\"");
                 continue;
             }
+            if (count >= 100000) throw std::runtime_error("Tree result exceeds 100000 nodes");
             seen.insert(addr);
             items.push_back(std::to_string(node->val));
             ++count;

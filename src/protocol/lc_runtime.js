@@ -17,7 +17,10 @@
 export function createLcRuntime(env) {
   const TreeNode = env.TreeNode;
   const ListNode = env.ListNode;
-  const MAX_NODES = 2000;
+  const MAX_NODES = 100000;
+  const checkNodeLimit = (count) => {
+    if (count >= MAX_NODES) throw new RangeError("Result exceeds " + MAX_NODES + " nodes");
+  };
 
   const NODE_CLASSES = {
     nary: class _Node {
@@ -78,10 +81,11 @@ export function createLcRuntime(env) {
     const queue = [root];
     const seen = new Set();
     let head = 0;
-    while (head < queue.length && out.length < MAX_NODES) {
+    while (head < queue.length) {
       const node = queue[head++];
       if (node == null) { out.push(null); continue; }
       if (seen.has(node)) { out.push("<cycle>"); continue; }
+      checkNodeLimit(seen.size);
       seen.add(node);
       out.push(node.val);
       queue.push(node.left ?? null, node.right ?? null);
@@ -97,10 +101,12 @@ export function createLcRuntime(env) {
     const out = [];
     let level = [root];
     const seen = new Set();
-    while (level.length > 0 && out.length < MAX_NODES) {
+    let emitted = 0;
+    while (level.length > 0) {
       let cur = level[0];
       const visited = new Set();
-      while (cur != null && !visited.has(cur) && out.length < MAX_NODES) {
+      while (cur != null && !visited.has(cur)) {
+        checkNodeLimit(emitted++);
         visited.add(cur);
         out.push(cur.val);
         cur = cur.next ?? null;
@@ -109,6 +115,7 @@ export function createLcRuntime(env) {
       const next = [];
       for (const n of level) {
         if (seen.has(n)) continue;
+        checkNodeLimit(seen.size);
         seen.add(n);
         if (n.left != null) next.push(n.left);
         if (n.right != null) next.push(n.right);
@@ -131,8 +138,9 @@ export function createLcRuntime(env) {
     const out = [];
     const seen = new Set();
     let node = head;
-    while (node != null && out.length < MAX_NODES) {
+    while (node != null) {
       if (seen.has(node)) { out.push("<cycle>"); break; }
+      checkNodeLimit(seen.size);
       seen.add(node);
       out.push(node.val);
       node = node.next ?? null;
@@ -157,7 +165,8 @@ export function createLcRuntime(env) {
     const nodes = [];
     const index = new Map();
     let node = head;
-    while (node != null && !index.has(node) && nodes.length < MAX_NODES) {
+    while (node != null && !index.has(node)) {
+      checkNodeLimit(nodes.length);
       index.set(node, nodes.length);
       nodes.push(node);
       node = node.next ?? null;
@@ -191,10 +200,11 @@ export function createLcRuntime(env) {
     const queue = [root];
     const seen = new Set([root]);
     let head = 0;
-    while (head < queue.length && out.length < MAX_NODES) {
+    while (head < queue.length) {
       const node = queue[head++];
       for (const c of node.children || []) {
         if (c == null || seen.has(c)) continue;
+        checkNodeLimit(seen.size);
         seen.add(c);
         out.push(c.val);
         queue.push(c);
@@ -222,14 +232,19 @@ export function createLcRuntime(env) {
     const queue = [start];
     const seen = new Set([start]);
     let head = 0;
-    while (head < queue.length && queue.length < MAX_NODES) {
+    let maxVal = 0;
+    while (head < queue.length) {
       const node = queue[head++];
+      maxVal = Math.max(maxVal, node.val);
       byVal.set(node.val, node);
       for (const n of node.neighbors || []) {
-        if (n != null && !seen.has(n)) { seen.add(n); queue.push(n); }
+        if (n == null || seen.has(n)) continue;
+        checkNodeLimit(seen.size);
+        seen.add(n);
+        queue.push(n);
       }
     }
-    const maxVal = Math.max(...byVal.keys());
+    checkNodeLimit(maxVal - 1);
     const out = [];
     for (let v = 1; v <= maxVal; v++) {
       const node = byVal.get(v);

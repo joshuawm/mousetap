@@ -826,9 +826,9 @@ materialize_tree(Id, Nodes) ->
 serialize_return(<<"void">>, _) ->
     null;
 serialize_return(_, {list_node, _, _} = Head) ->
-    serialize_list(Head, 64);
+    serialize_list(Head, result);
 serialize_return(_, {tree_node, _, _, _} = Root) ->
-    serialize_tree(Root, 64);
+    serialize_tree(Root, result);
 serialize_return(_, null) ->
     null;
 serialize_return(_, nil) ->
@@ -840,6 +840,8 @@ serialize_return(_, Val) when is_list(Val) ->
 serialize_return(_, Val) ->
     summarize(Val, 0).
 
+serialize_list(Head, result) ->
+    serialize_list(Head, {result, 100000}, []);
 serialize_list(Head, MaxNodes) ->
     serialize_list(Head, MaxNodes, []).
 
@@ -849,6 +851,10 @@ serialize_list(nil, _Max, Acc) ->
     lists:reverse(Acc);
 serialize_list(_, 0, Acc) ->
     lists:reverse(Acc);
+serialize_list(_, {result, 0}, _) ->
+    error(list_node_result_exceeds_node_limit);
+serialize_list({list_node, V, Next}, {result, Remaining}, Acc) ->
+    serialize_list(Next, {result, Remaining - 1}, [V | Acc]);
 serialize_list({list_node, V, Next}, Max, Acc) ->
     serialize_list(Next, Max - 1, [summarize(V, 1) | Acc]);
 serialize_list(_, _Max, Acc) ->
@@ -862,7 +868,7 @@ serialize_tree(Root, MaxNodes) ->
     Out = bfs_tree(queue:from_list([Root]), MaxNodes, 0, []),
     trim_trailing_nulls(lists:reverse(Out)).
 
-bfs_tree(_Q, MaxNodes, Count, Acc) when Count >= MaxNodes ->
+bfs_tree(_Q, MaxNodes, Count, Acc) when is_integer(MaxNodes), Count >= MaxNodes ->
     Acc;
 bfs_tree(Q, MaxNodes, Count, Acc) ->
     case queue:out(Q) of
@@ -872,6 +878,8 @@ bfs_tree(Q, MaxNodes, Count, Acc) ->
             bfs_tree(Q1, MaxNodes, Count, [null | Acc]);
         {{value, nil}, Q1} ->
             bfs_tree(Q1, MaxNodes, Count, [null | Acc]);
+        _ when Count >= 100000 ->
+            error(tree_node_result_exceeds_node_limit);
         {{value, {tree_node, V, L, R}}, Q1} ->
             Q2 = queue:in(R, queue:in(L, Q1)),
             bfs_tree(Q2, MaxNodes, Count + 1, [summarize(V, 1) | Acc]);
@@ -921,8 +929,10 @@ summarize_dval(V, _) when is_binary(V) ->
 summarize_dval(V, _) when is_atom(V) ->
     #{<<"k">> => <<"raw">>, <<"t">> => <<"atom">>, <<"text">> => atom_to_binary(V, utf8)};
 summarize_dval({list_node, Val, _Next} = Node, _) ->
-    Nodes = [summarize_dval(X, 1) || X <- serialize_list(Node, 64)],
-    #{<<"k">> => <<"list">>, <<"val">> => summarize_dval(Val, 1), <<"nodes">> => Nodes};
+    Preview = serialize_list(Node, 65),
+    Nodes = [summarize_dval(X, 1) || X <- lists:sublist(Preview, 64)],
+    #{<<"k">> => <<"list">>, <<"val">> => summarize_dval(Val, 1),
+      <<"nodes">> => Nodes, <<"trunc">> => length(Preview) > 64};
 summarize_dval({tree_node, Val, _L, _R} = Node, _) ->
     Nodes = [case X of null -> null; _ -> summarize_dval(X, 1) end || X <- serialize_tree(Node, 64)],
     #{<<"k">> => <<"tree">>, <<"val">> => summarize_dval(Val, 1), <<"nodes">> => Nodes};
@@ -935,11 +945,12 @@ summarize_dval(V, D) when is_list(V) ->
     track_value(#{<<"k">> => <<"seq">>, <<"t">> => <<"list">>, <<"len">> => Len, <<"items">> => Items}, V, Items);
 summarize_dval(V, D) when is_map(V) ->
     Len = maps:size(V),
+    Pairs = maps:to_list(V),
     Entries = case D < 3 of
-        true -> [[summarize_dval(K, D + 1), summarize_dval(Val, D + 1)] || {K, Val} <- lists:sublist(maps:to_list(V), 32)];
+        true -> [[summarize_dval(K, D + 1), summarize_dval(Val, D + 1)] || {K, Val} <- lists:sublist(Pairs, 32)];
         false -> []
     end,
-    track_value(#{<<"k">> => <<"map">>, <<"t">> => <<"map">>, <<"len">> => Len, <<"entries">> => Entries}, maps:to_list(V), Entries);
+    track_value(#{<<"k">> => <<"map">>, <<"t">> => <<"map">>, <<"len">> => Len, <<"entries">> => Entries}, Pairs, Entries);
 summarize_dval(V, D) when is_tuple(V) ->
     L = tuple_to_list(V),
     Items = case D < 3 of

@@ -111,6 +111,11 @@ const metaData = {
 };
 
 const echoes = {
+  kotlin: `class Echo {
+    fun echoList(head: ListNode?): ListNode? = head
+    fun echoTree(root: TreeNode?): TreeNode? = root
+    fun echoArray(nums: IntArray): IntArray = nums
+}`,
   elixir: `defmodule Echo do
   def init(), do: :ok
   def echo_list(head), do: head
@@ -412,8 +417,8 @@ async function verifyOverloads(language, send, expect) {
 }
 
 async function verifyReturns(language, send, expect) {
-  const list = [3, 1, 4];
-  const tree = [8, null, 13, 10];
+  const list = Array.from({ length: 66 }, (_, i) => i + 1);
+  const tree = [8, null, 13, 10, ...list];
   const array = Array.from({ length: 70 }, (_, index) => index);
   await send(designRun(language, echoes[language], "Echo", [
     ["echoList", "ListNode", "ListNode"],
@@ -452,6 +457,7 @@ async function verifyScalaExceptions(send, expect) {
     testCase: '["Counter","add"]\n[[1],[[2]]]', breakpoints: [4] });
   await expect("stopped");
   await send({ cmd: "quit" });
+  await expect("cancelled");
   await send({ cmd: "start", language: "scala", code: `object Solution {
     def next(seed: Int): Int = {
       println("recovered")

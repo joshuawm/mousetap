@@ -203,6 +203,10 @@ const STR_DICT_CODE = `class Solution {
         for w in words {
             freq[w, default: 0] += 1
         }
+        let nested = [words]
+        let bits = [true, false, true]
+        let large = Array(repeating: 7, count: 4097)
+        let text = [String(repeating: "猫", count: 90), String(repeating: "猫", count: 2000)]
         return freq["apple"] ?? 0
     }
 }
@@ -406,22 +410,43 @@ async function main() {
 
     // 6. [String: Int] inspection
     console.log("\n=== Test 6: [String: Int] dictionary inspection ===");
+    const words = ["apple", "banana", "apple", ...Array.from({ length: 63 }, (_, i) => "word-" + i)];
     await client.send({
       cmd: "start",
       metaData: STR_DICT_META,
       code: STR_DICT_CODE,
-      testCase: '["apple","banana","apple"]',
-      breakpoints: [7],
+      testCase: JSON.stringify(words),
+      breakpoints: [11],
     });
     const dictStop = await client.recvWithTimeout(120000, "countFreq stop");
-    console.log("  countFreq stop1:", JSON.stringify(dictStop));
-    assert.equal(dictStop.event, "stopped");
-    assert.equal(dictStop.line, 7);
+    assert.equal(dictStop.event, "stopped", dictStop.error);
+    assert.equal(dictStop.line, 11);
     assert.deepEqual(validateLocals(dictStop.locals), []);
-    assert.equal(dictStop.locals.freq.k, "map");
-    const freqObj = Object.fromEntries(dictStop.locals.freq.entries.map(([k, v]) => [k.v, v.v]));
-    assert.deepEqual(freqObj, { apple: "2", banana: "1" });
-    assert.deepEqual(dictStop.locals.words.items.map((x) => x.v), ["apple", "banana", "apple"]);
+    const { freq, nested, bits, large, text } = dictStop.locals;
+    assert.deepEqual(bits.items.map(item => item.v), [true, false, true]);
+    assert.equal(large.len, 4097);
+    assert.equal(text.items[0].v, "猫".repeat(90));
+    assert.equal(text.items[1].v, "猫".repeat(256));
+    assert.equal(text.items[1].trunc, true);
+    async function expand(value, start) {
+      assert.ok(value.ref > 0);
+      await client.send({ cmd: "expand", ref: value.ref, start, count: 32, reqId: start });
+      const page = await client.recvWithTimeout(30000, "collection page");
+      assert.equal(page.event, "expandResult");
+      assert.equal(page.reqId, start);
+      assert.equal(page.value.len, value.len);
+      assert.deepEqual(validateDVal(page.value), []);
+      return page.value;
+    }
+    assert.deepEqual((await expand(large, 4096)).items.map(item => item.v), ["7"]);
+    assert.deepEqual((await expand(nested.items[0], 64)).items.map(item => item.v), words.slice(64));
+    assert.deepEqual(dictStop.locals.words.items.map(item => item.v), words.slice(0, 32));
+    assert.equal(freq.k, "map");
+    const entries = [...freq.entries, ...(await expand(freq, 32)).entries, ...(await expand(freq, 64)).entries];
+    const expected = Object.fromEntries(words.map(word => [word, "1"]));
+    expected.apple = "2";
+    assert.equal(entries.length, 65);
+    assert.deepEqual(Object.fromEntries(entries.map(([k, v]) => [k.v, v.v])), expected);
 
     await client.send({ cmd: "continue" });
     const dictExit = await client.recvWithTimeout(30000, "countFreq exit");

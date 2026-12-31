@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { sdk, kernel as KERNEL_WASM } from "./sdk.mjs";
+import { validateDVal } from "../src/protocol/dval.js";
 const { createKernel, decodeSnapshot, openDistroDisk } = sdk;
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -454,7 +455,9 @@ for (const lang of langs) {
     await client.send({ cmd: "eval", expr: spec.twoSum.evalExpr });
     const evRes = await client.readUntil("evalResult", 15000);
     assert.equal(evRes.error ?? null, null, `${lang} eval error: ${evRes.error}`);
-    assert.equal(evRes.result, spec.twoSum.evalExpected, `${lang} eval result`);
+    assert.deepEqual(validateDVal(evRes.result), []);
+    assert.equal(evRes.result.k, "int");
+    assert.equal(evRes.result.v, String(spec.twoSum.evalExpected), `${lang} eval result`);
 
     await client.send({ cmd: "stepOver" });
     const stop2 = await client.readUntil("stopped", 15000);
@@ -464,7 +467,7 @@ for (const lang of langs) {
     const exit1 = await client.readUntil("exited", 15000);
     assert.equal(exit1.error ?? null, null, `${lang} twoSum exit error: ${exit1.error}`);
     assert.deepEqual(exit1.returnValue, [0, 1], `${lang} twoSum returnValue`);
-    console.log(`  [${lang}] Two Sum PASS (first stop ${firstStopMs.toFixed(0)} ms, eval=${evRes.result}, step->line ${stop2.line})`);
+    console.log(`  [${lang}] Two Sum PASS (first stop ${firstStopMs.toFixed(0)} ms, eval=${evRes.result.v}, step->line ${stop2.line})`);
 
     // 2. Reverse Linked List (ListNode)
     await client.send({
@@ -477,13 +480,16 @@ for (const lang of langs) {
     const revStop = await client.readUntil("stopped", 60000);
     assert.equal(revStop.line, spec.reverseList.bpLine, `${lang} reverseList bp line`);
     const listLocal = revStop.locals?.[spec.reverseList.localListVar];
-    assert.equal(listLocal?.$type, "ListNode", `${lang} ListNode local summary: ${JSON.stringify(revStop.locals)}`);
+    assert.deepEqual(validateDVal(listLocal), []);
+    assert.equal(listLocal.k, "list", `${lang} ListNode local summary: ${JSON.stringify(revStop.locals)}`);
+    const first = spec.reverseList.localListVar === "cur" ? 1 : 2;
+    assert.deepEqual(listLocal.nodes.map(node => node.v), ["1", "2", "3", "4", "5"].slice(first - 1));
 
     await client.send({ cmd: "continue", breakpoints: [] });
     const exit2 = await client.readUntil("exited", 15000);
     assert.equal(exit2.error ?? null, null, `${lang} reverseList error: ${exit2.error}`);
     assert.deepEqual(exit2.returnValue, [5, 4, 3, 2, 1], `${lang} reverseList returnValue`);
-    console.log(`  [${lang}] Reverse Linked List PASS (ListNode local=$type:${listLocal.$type})`);
+    console.log(`  [${lang}] Reverse Linked List PASS (${listLocal.nodes.length} visible nodes)`);
 
     // 3. Invert Binary Tree (TreeNode + stepInto + stepOut)
     await client.send({

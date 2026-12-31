@@ -67,3 +67,19 @@ test("validateDVal rejects malformed values", () => {
   assert.ok(validateDVal({ k: "struct", t: "", fields: [] }).length > 0);
   assert.ok(validateDVal({ k: "seq", sub: "nope", len: 0, items: [] }).length > 0);
 });
+
+test("partial pages keep total lengths and list tails distinguish limits from cycles", () => {
+  assert.deepEqual(validateDVal(dSeq([dInt(7)], { len: 642 })), []);
+  assert.deepEqual(validateDVal(dStruct("Counter", [], { ref: 3, len: 65 })), []);
+  assert.deepEqual(validateDVal(dList(dInt(1), [dInt(1)], { trunc: true })), []);
+  for (const value of [
+    dSeq([dInt(1)], { len: 0 }),
+    dMap([], { len: 1.5 }),
+    dSet([], { len: Number.MAX_SAFE_INTEGER + 1 }),
+    dStruct("Counter", [["field", dInt(1)]], { len: 0 }),
+    dList(dInt(1), [dInt(1)], { cycleTo: 1 }),
+    dList(dInt(1), [dInt(1)], { cycleTo: 0, trunc: true }),
+  ]) {
+    assert.ok(validateDVal(value).length > 0);
+  }
+});

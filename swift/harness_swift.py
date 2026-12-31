@@ -321,8 +321,16 @@ public func _lcSerChar2D(_ a: [[Character]]) -> String {
 public func _lcSerListNode(_ head: ListNode?) -> String {
     var out: [String] = []
     var cur = head
-    var n = 0
-    while let node = cur, n < 64 { out.append(String(node.val)); cur = node.next; n += 1 }
+    var seen = Set<ObjectIdentifier>()
+    while let node = cur {
+        guard seen.insert(ObjectIdentifier(node)).inserted else {
+            out.append(_lcEscapeJson("<cycle>"))
+            break
+        }
+        precondition(seen.count <= 100000, "ListNode result exceeds node limit")
+        out.append(String(node.val))
+        cur = node.next
+    }
     return "[" + out.joined(separator: ",") + "]"
 }
 public func _lcSerTreeNode(_ root: TreeNode?) -> String {
@@ -330,11 +338,16 @@ public func _lcSerTreeNode(_ root: TreeNode?) -> String {
     var out: [String] = []
     var q: [TreeNode?] = [root]
     var head = 0
-    var n = 0
-    while head < q.count && n < 64 {
+    var seen = Set<ObjectIdentifier>()
+    while head < q.count {
         let cur = q[head]; head += 1
         if let node = cur {
-            out.append(String(node.val)); n += 1
+            guard seen.insert(ObjectIdentifier(node)).inserted else {
+                out.append(_lcEscapeJson("<cycle>"))
+                continue
+            }
+            precondition(seen.count <= 100000, "TreeNode result exceeds node limit")
+            out.append(String(node.val))
             q.append(node.left); q.append(node.right)
         } else {
             out.append("null")

@@ -67,7 +67,7 @@ export const languages: LanguageDefinition[] = [
   guest("csharp", "env DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_NOLOGO=1 dotnet /opt/lc-debug/csharp/LcCSharpDaemon.dll", { aliases: ["c#"], memoryMiB: 384 }),
   guest("kotlin", `java -Xmx384m ${jvm} /opt/lc-debug/kotlin:/opt/lc-debug/kotlin/* LcKotlinDaemon`, { memoryMiB: 512 }),
   guest("scala", `java -Xmx384m ${jvm} /opt/lc-debug/scala/classes:/opt/lc-debug/scala/* LcScalaDaemon`, { memoryMiB: 512 }),
-  guest("dart", "/opt/dart/dart-sdk/bin/dartvm --enable-vm-service=0 --disable-service-auth-codes --no-dds /opt/lc-debug/dart/dbg_daemon.dart", { memoryMiB: 384 }),
+  guest("dart", "/opt/dart/dart-sdk/bin/dartvm --enable-vm-service=0 --disable-service-auth-codes --no-dds /opt/lc-debug/dart/dbg_daemon.dart", { memoryMiB: 512 }),
   guest("erlang", "erl -noshell -pa /opt/lc-debug/erlang -s lc_dbg_daemon main", { image: "lang-beam.erofs" }),
   guest("elixir", "elixir /opt/lc-debug/elixir/dbg_daemon.exs", { image: "lang-beam.erofs" }),
   guest("racket", "/opt/racket/bin/racket /opt/lc-debug/racket/dbg_daemon.rkt"),

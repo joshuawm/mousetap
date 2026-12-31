@@ -24,6 +24,7 @@ Layouts verified against gdb 16.3 + rustc 1.9x DWARF:
   - Box<T> is a raw pointer in the Some variant; deref once.
 """
 
+import itertools
 import json
 import math
 import os
@@ -217,6 +218,8 @@ def _read_string(val) -> str:
     if pp is not None and hasattr(pp, "to_string"):
         try:
             s = pp.to_string()
+            if isinstance(s, gdb.LazyString) and s.length >= 0:
+                return _read_bytes(s.address, s.length)
             s = str(s)
             if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
                 s = s[1:-1]
@@ -229,7 +232,7 @@ def _read_string(val) -> str:
         if name.startswith("String"):
             vec = val["vec"]
             return _read_str_from_vec_u8(vec)
-        if name.startswith("&str"):
+        if name in ("&str", "&mut str"):
             length = int(val["length"])
             ptr = val["data_ptr"]
             return _read_bytes(ptr, length)
@@ -245,10 +248,9 @@ def _read_str_from_vec_u8(vec) -> str:
 
 def _read_bytes(ptr, length: int) -> str:
     try:
-        u8_ptr = ptr.reinterpret_cast(gdb.lookup_type("u8").pointer())
-        data = bytes(u8_ptr[0:length]) if False else bytes(
-            int((u8_ptr + i).dereference()) & 0xFF for i in range(min(length, 4096))
-        )
+        if not length:
+            return ""
+        data = bytes(gdb.selected_inferior().read_memory(int(ptr), min(length, 1024)))
         return data.decode("utf-8", "replace")
     except Exception:
         return "<unreadable string>"
@@ -303,36 +305,26 @@ def _with_ref(d, val, trunc):
 
 def _read_vec(val, depth, max_items, max_depth, sub=None, t_label=None, start=0):
     """Serialize Vec<T>/VecDeque/BinaryHeap(inner)/slices to a DVal seq."""
-    pp = gdb.default_visualizer(val)
-    if pp is not None and hasattr(pp, "children"):
-        try:
-            children = list(pp.children())
-            total = len(children)
-            s = min(start, total)
-            end = min(total, s + max_items)
-            items = [_serialize(v, depth + 1, max_items, max_depth) for _k, v in children[s:end]]
-            out = {"k": "seq", "len": total, "items": items}
-            if sub:
-                out["sub"] = sub
-            if t_label:
-                out["t"] = t_label
-            return _with_ref(out, val, end < total)
-        except Exception:
-            pass
-    # Raw fallback for Vec<T>
     try:
-        ptr, length = _vec_ptr_len(val)
-        s = min(start, length)
-        end = min(length, s + max_items)
-        items = [_serialize((ptr + i).dereference(), depth + 1, max_items, max_depth) for i in range(s, end)]
+        if sub == "deque":
+            length = int(val["len"])
+            pp = gdb.default_visualizer(val)
+            values = (v for _, v in itertools.islice(pp.children(), start, start + max_items))
+        else:
+            if t_label == "slice":
+                ptr, length = val["data_ptr"], int(val["length"])
+            else:
+                ptr, length = _vec_ptr_len(val)
+            values = ((ptr + i).dereference() for i in range(start, min(length, start + max_items)))
+        items = [_serialize(v, depth + 1, max_items, max_depth) for v in values]
         out = {"k": "seq", "len": length, "items": items}
         if sub:
             out["sub"] = sub
         if t_label:
             out["t"] = t_label
-        return _with_ref(out, val, end < length)
-    except Exception:
-        return {"k": "raw", "t": t_label or "Vec", "text": str(val)}
+        return _with_ref(out, val, start + len(items) < length)
+    except Exception as error:
+        return {"k": "unavail", "t": t_label or "Vec", "reason": str(error)}
 
 
 # ---------------------------------------------------------------------------
@@ -468,51 +460,27 @@ def _serialize_tree(val, depth=0):
         root_node = _rc_inner_value(root_rc)
     except Exception:
         return {"k": "raw", "t": "TreeNode", "text": "<tree error>"}
-    root_val = int(root_node["val"])
-    out = [_d_int(root_val)]
+    return _serialize_tree_struct(root_node, root_addr)
+
+
+def _serialize_tree_struct(val, root_addr=None):
+    """Collect a bounded BFS preview without treating an omitted child as a cycle."""
+    out = [_d_int(val["val"])]
+    result = {"k": "tree", "val": out[0], "nodes": out}
+    if root_addr is None and val.address is not None:
+        root_addr = int(val.address)
     seen = {root_addr}
-    queue = [root_node]
-    count = 1
-    while queue and count < MAX_TREE_NODES:
-        node = queue.pop(0)
-        for child_name in ("left", "right"):
-            child_rc, child_addr = _opt_tree_payload(node[child_name])
-            if child_rc is None:
-                out.append(None)
-            elif child_addr in seen or count >= MAX_TREE_NODES:
-                out.append({"k": "raw", "text": "<cycle>"})
-            else:
-                seen.add(child_addr)
-                try:
-                    child = _rc_inner_value(child_rc)
-                except Exception:
-                    out.append({"k": "raw", "text": "<invalid>"})
-                    continue
-                out.append(_d_int(child["val"]))
-                count += 1
-                queue.append(child)
-    while out and out[-1] is None:
-        out.pop()
-    return {"k": "tree", "val": _d_int(root_val), "nodes": out}
-
-
-def _serialize_tree_struct(val, depth=0):
-    """A bare TreeNode struct value -> DVal tree (BFS level-order)."""
-    root_val = int(val["val"])
-    out = [_d_int(root_val)]
-    seen = set()
-    if val.address is not None:
-        seen.add(int(val.address))
     queue = [val]
-    count = 1
-    while queue and count < MAX_TREE_NODES:
-        node = queue.pop(0)
+    for node in queue:
         for child_name in ("left", "right"):
             child_rc, child_addr = _opt_tree_payload(node[child_name])
             if child_rc is None:
                 out.append(None)
-            elif child_addr in seen or count >= MAX_TREE_NODES:
+            elif child_addr in seen:
                 out.append({"k": "raw", "text": "<cycle>"})
+            elif len(queue) >= MAX_TREE_NODES:
+                result["trunc"] = True
+                break
             else:
                 seen.add(child_addr)
                 try:
@@ -521,11 +489,12 @@ def _serialize_tree_struct(val, depth=0):
                     out.append({"k": "raw", "text": "<invalid>"})
                     continue
                 out.append(_d_int(child["val"]))
-                count += 1
                 queue.append(child)
+        if result.get("trunc"):
+            break
     while out and out[-1] is None:
         out.pop()
-    return {"k": "tree", "val": _d_int(root_val), "nodes": out}
+    return result
 
 
 def _serialize_list(val, depth=0):
@@ -544,6 +513,7 @@ def _serialize_list(val, depth=0):
     seen = {}
     cur = node
     cycle_to = None
+    truncated = False
     while len(out) < MAX_LIST_NODES:
         addr = int(cur.address) if cur.address is not None else 0
         if addr and addr in seen:
@@ -565,9 +535,14 @@ def _serialize_list(val, depth=0):
         except Exception:
             out.append({"k": "raw", "text": "<invalid>"})
             break
+    else:
+        cycle_to = seen.get(int(cur.address)) if cur.address is not None else None
+        truncated = cycle_to is None
     res = {"k": "list", "val": _d_int(head_val or 0), "nodes": out}
     if cycle_to is not None:
         res["cycleTo"] = cycle_to
+    elif truncated:
+        res["trunc"] = True
     return res
 
 
@@ -580,24 +555,26 @@ def _serialize_maplike(val, depth, max_items, max_depth, kind, t_label, start=0)
     if pp is None or not hasattr(pp, "children"):
         return {"k": "raw", "t": t_label, "text": str(val)}
     try:
-        children = list(pp.children())
-    except Exception:
-        return {"k": "raw", "t": t_label, "text": str(val)}
-    if kind == "map":
-        total = len(children) // 2
-        s = min(start, total)
-        end = min(total, s + max_items)
-        entries = []
-        for idx in range(s, end):
-            k = _serialize(children[idx * 2][1], depth + 1, max_items, max_depth)
-            v = _serialize(children[idx * 2 + 1][1], depth + 1, max_items, max_depth)
-            entries.append([k, v])
-        return _with_ref({"k": "map", "t": t_label, "len": total, "entries": entries}, val, end < total)
-    total = len(children)
-    s = min(start, total)
-    end = min(total, s + max_items)
-    items = [_serialize(c[1], depth + 1, max_items, max_depth) for c in children[s:end]]
-    return _with_ref({"k": "set", "t": t_label, "len": total, "items": items}, val, end < total)
+        if t_label == "BTreeMap":
+            total = int(val["length"])
+        elif t_label == "BTreeSet":
+            total = int(val["map"]["length"])
+        else:
+            total = pp._size  # rust-gdb's HashMap and HashSet providers
+        width = 2 if kind == "map" else 1
+        end = min(total, start + max_items)
+        page = itertools.islice(pp.children(), start * width, end * width)
+        values = [_serialize(child, depth + 1, max_items, max_depth) for _, child in page]
+        if len(values) != max(0, end - start) * width:
+            return {"k": "unavail", "reason": "Incomplete collection page"}
+        out = {"k": kind, "t": t_label, "len": total}
+        if kind == "map":
+            out["entries"] = [values[i:i + 2] for i in range(0, len(values), 2)]
+        else:
+            out["items"] = values
+        return _with_ref(out, val, end < total)
+    except Exception as error:
+        return {"k": "unavail", "t": t_label, "reason": str(error)}
 
 
 def _serialize_heap(val, depth, max_items, max_depth, start=0):
@@ -616,6 +593,8 @@ def _serialize_heap(val, depth, max_items, max_depth, start=0):
 def _serialize(val, depth=0, max_items=32, max_depth=4, start=0):
     if depth > max_depth:
         return {"k": "raw", "text": "…"}
+    if depth == max_depth:
+        max_items = 0
     try:
         tname = _display_name(val.type)
     except Exception:
@@ -642,14 +621,14 @@ def _serialize(val, depth=0, max_items=32, max_depth=4, start=0):
         try:
             lo, hi = val.type.range()
             total = hi - lo + 1
-            n = min(total, max_items)
-            items = [_serialize(val[lo + i], depth + 1, max_items, max_depth) for i in range(n)]
-            return {"k": "seq", "t": _short_type(tname), "len": total, "items": items}
+            end = min(total, start + max_items)
+            items = [_serialize(val[lo + i], depth + 1, max_items, max_depth) for i in range(start, end)]
+            return _with_ref({"k": "seq", "t": _short_type(tname), "len": total, "items": items}, val, end < total)
         except Exception:
             return {"k": "raw", "text": str(val)}
 
     # --- &str / String ---
-    if tname.startswith("&str") or "&str" in tname[:12]:
+    if tname in ("&str", "&mut str"):
         return _d_str(_read_string(val), "&str")
     if tname == "String" or tname.startswith("String<"):
         return _d_str(_read_string(val), "String")
@@ -674,18 +653,14 @@ def _serialize(val, depth=0, max_items=32, max_depth=4, start=0):
     if tname.startswith("BinaryHeap<"):
         return _serialize_heap(val, depth, max_items, max_depth, start=start)
 
-    # --- refs: &, &mut (fat or thin) ---
+    # Slices are fat pointers with explicit data_ptr and length fields.
+    if tname.startswith(("&[", "&mut [")) and code == gdb.TYPE_CODE_STRUCT:
+        return _read_vec(val, depth, max_items, max_depth, t_label="slice", start=start)
+
     if tname.startswith("&"):
         try:
-            target_name = _display_name(val.type.target())
-            if target_name.startswith("[") or target_name == "str":
-                pp = gdb.default_visualizer(val)
-                if pp is not None and hasattr(pp, "children"):
-                    return _read_vec(val, depth, max_items, max_depth, t_label=target_name)
-                try:
-                    return _d_str(_read_string(val), "&str") if target_name == "str" else {"k": "raw", "text": str(val)}
-                except Exception:
-                    return {"k": "raw", "text": str(val)}
+            if _display_name(val.type.target()) == "str":
+                return _d_str(_read_string(val), "&str")
             if int(val) == 0:
                 return {"k": "null", "t": "null"}
             return _serialize(val.referenced_value(), depth + 1, max_items, max_depth)
@@ -741,8 +716,10 @@ def _serialize(val, depth=0, max_items=32, max_depth=4, start=0):
             and all(n.startswith("__") for n in named)
             and len(named) == len(fields_all)
         ):
-            items = [_serialize(val[f], depth + 1, max_items, max_depth) for f in fields_all]
-            return {"k": "seq", "sub": "tuple", "t": "tuple", "len": len(items), "items": items}
+            end = min(len(fields_all), start + max_items)
+            items = [_serialize(val[f], depth + 1, max_items, max_depth) for f in fields_all[start:end]]
+            out = {"k": "seq", "sub": "tuple", "t": "tuple", "len": len(fields_all), "items": items}
+            return _with_ref(out, val, end < len(fields_all))
 
         is_enum = (
             len(fields_all) >= 2
@@ -775,14 +752,15 @@ def _serialize(val, depth=0, max_items=32, max_depth=4, start=0):
             except Exception:
                 pass
         f_out = []
-        for f in fields_all:
-            if f.name is None:
-                continue
+        visible = [f for f in fields_all if f.name is not None]
+        end = min(len(visible), start + max_items)
+        for f in visible[start:end]:
             try:
                 f_out.append([f.name, _serialize(val[f], depth + 1, max_items, max_depth)])
             except Exception as e:
                 f_out.append([f.name, {"k": "unavail", "reason": str(e)}])
-        return {"k": "struct", "t": _short_type(tname) or "struct", "fields": f_out}
+        out = {"k": "struct", "t": _short_type(tname) or "struct", "len": len(visible), "fields": f_out}
+        return _with_ref(out, val, end < len(visible))
 
     if code == gdb.TYPE_CODE_PTR:
         try:

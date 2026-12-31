@@ -585,8 +585,10 @@ mod _lc {
         let mut queue: Vec<Option<Rc<RefCell<TreeNode>>>> = vec![Some(Rc::clone(root_rc))];
         let mut seen: HashSet<usize> = HashSet::new();
         let mut count = 0usize;
-        while !queue.is_empty() && count < 1000 {
-            let cur = queue.remove(0);
+        let mut head = 0;
+        while head < queue.len() {
+            let cur = queue[head].take();
+            head += 1;
             match cur {
                 None => items.push("null".into()),
                 Some(rc) => {
@@ -599,6 +601,7 @@ mod _lc {
                     let node = rc.borrow();
                     items.push(node.val.to_string());
                     count += 1;
+                    assert!(count <= 100_000, "TreeNode result exceeds node limit");
                     queue.push(node.left.clone());
                     queue.push(node.right.clone());
                 }
@@ -635,13 +638,7 @@ mod _lc {
                 out.push_str("\"<cycle>\"");
                 break;
             }
-            if count >= 1000 {
-                if !first {
-                    out.push(',');
-                }
-                out.push_str("\"<cycle>\"");
-                break;
-            }
+            assert!(count < 100_000, "ListNode result exceeds node limit");
             seen.insert(addr);
             if !first {
                 out.push(',');

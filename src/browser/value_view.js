@@ -31,7 +31,8 @@
     if (!isDVal(x) || x.k !== "seq" || x.items.length === 0) return false;
     if (x.sub && x.sub !== "array") return false;
     let maxCols = 0;
-    for (const row of x.items) {
+    for (const item of x.items) {
+      const row = pages.get(item) ?? item;
       if (!isDVal(row) || row.k !== "seq") return false;
       if (row.items.length > maxCols) maxCols = row.items.length;
       for (const cell of row.items) {
@@ -46,7 +47,8 @@
     if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
     if (a.k !== b.k) return false;
     try {
-      return JSON.stringify(a) === JSON.stringify(b);
+      const omitRef = (key, value) => key === "ref" ? undefined : value;
+      return JSON.stringify(a, omitRef) === JSON.stringify(b, omitRef);
     } catch {
       return false;
     }
@@ -166,7 +168,7 @@
           parts.push(s);
           chars += s.length + 2;
         }
-        if (parts.length < v.fields.length && parts[parts.length - 1] !== "…") {
+        if ((parts.length < (v.len ?? v.fields.length) || v.ref != null) && parts.at(-1) !== "…") {
           parts.push("…");
         }
         return `{${parts.join(", ")}}`;
@@ -233,7 +235,7 @@
       case "map":
         return v.len > 0 || v.entries.length > 0 || v.ref !== undefined;
       case "struct":
-        return v.fields.length > 0 || v.ref !== undefined;
+        return v.fields.length > 0 || v.len > 0 || v.ref !== undefined;
       case "enum":
         return v.payload !== undefined || (Array.isArray(v.fields) && v.fields.length > 0);
       case "ptr":
@@ -360,7 +362,7 @@
     return svg;
   }
 
-  function renderListDiagram(listArr, cycleTo) {
+  function renderListDiagram(listArr, cycleTo, truncated = false) {
     const wrap = document.createElement("div");
     wrap.className = "list-diagram";
 
@@ -411,13 +413,13 @@
       cyc.textContent = `↺ [${cycleTo}]`;
       wrap.appendChild(arrow);
       wrap.appendChild(cyc);
-    } else if (last !== "<cycle>" && last !== "...") {
+    } else if (!["<cycle>", "<invalid>", "...", "…"].includes(last) && lastRaw?.k !== "unavail") {
       const arrow = document.createElement("span");
       arrow.className = "list-arrow";
       arrow.textContent = "→";
       const nul = document.createElement("span");
       nul.className = "list-null";
-      nul.textContent = "null";
+      nul.textContent = truncated ? "…" : "null";
       wrap.appendChild(arrow);
       wrap.appendChild(nul);
     }
@@ -425,11 +427,11 @@
     return wrap;
   }
 
-  function renderGrid2D(seqVal) {
+  function renderGrid2D(rows) {
     const tbl = document.createElement("table");
     tbl.className = "dv-grid";
     let maxCols = 0;
-    for (const r of seqVal.items) {
+    for (const r of rows) {
       if (r.items.length > maxCols) maxCols = r.items.length;
     }
     const thead = document.createElement("thead");
@@ -448,7 +450,7 @@
     tbl.appendChild(thead);
 
     const tbody = document.createElement("tbody");
-    seqVal.items.forEach((row, rIdx) => {
+    rows.forEach((row, rIdx) => {
       const tr = document.createElement("tr");
       const rth = document.createElement("th");
       rth.className = "dv-grid-idx";
@@ -459,6 +461,8 @@
         td.className = "dv-grid-cell";
         if (c < row.items.length) {
           td.appendChild(renderPrimitiveSpan(row.items[c]));
+        } else if (c < row.len) {
+          td.textContent = "…";
         }
         tr.appendChild(td);
       }
@@ -554,82 +558,160 @@
     return el;
   }
 
-  function populateChildren(childrenBox, v, opts) {
-    childrenBox.innerHTML = "";
-    const addMoreBtn = (loaded, total) => {
-      if (loaded >= total) return;
-      const more = document.createElement("div");
-      more.className = "dv-more";
-      if (v.ref !== undefined && typeof opts.onExpand === "function") {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "dv-more-btn";
-        btn.textContent = `Load more (${loaded}/${total})…`;
-        btn.addEventListener("click", async () => {
-          btn.disabled = true;
-          btn.textContent = "Loading…";
-          try {
-            const extra = await opts.onExpand(v.ref, loaded, 32);
-            if (isDVal(extra)) {
-              if ((v.k === "seq" || v.k === "set") && Array.isArray(extra.items)) {
-                v.items = v.items.concat(extra.items);
-              } else if (v.k === "map" && Array.isArray(extra.entries)) {
-                v.entries = v.entries.concat(extra.entries);
-              } else if (v.k === "struct" && Array.isArray(extra.fields)) {
-                v.fields = v.fields.concat(extra.fields);
-              }
-              populateChildren(childrenBox, v, opts);
-            }
-          } catch (e) {
-            btn.textContent = `Error: ${e?.message || e}`;
-          }
-        });
-        more.appendChild(btn);
-      } else {
-        more.textContent = `… ${total - loaded} more items`;
-      }
-      childrenBox.appendChild(more);
-    };
+  // Keep paged children separate from the initial stopped event used to
+  // highlight changes. Grid and tree views share a copy for each node.
+  const pages = new WeakMap();
+  const pending = new WeakMap();
+  const pageErrors = new WeakMap();
+  const pageSize = 32;
 
-    if (v.k === "seq") {
-      v.items.forEach((item, idx) => {
-        appendChildRow(childrenBox, makeKeyLabel(`[${idx}]`, "dv-idx"), item, opts);
-      });
-      addMoreBtn(v.items.length, v.len);
-    } else if (v.k === "set") {
-      v.items.forEach((item, idx) => {
-        appendChildRow(childrenBox, makeKeyLabel(`#${idx}`, "dv-idx"), item, opts);
-      });
-      addMoreBtn(v.items.length, v.len);
-    } else if (v.k === "map") {
-      v.entries.forEach(([mk, mv]) => {
-        const keyText = formatText(mk, 1);
-        appendChildRow(childrenBox, makeKeyLabel(keyText, "dv-map-key"), mv, opts);
-      });
-      addMoreBtn(v.entries.length, v.len);
-    } else if (v.k === "struct") {
-      v.fields.forEach(([fname, fval]) => {
-        appendChildRow(childrenBox, makeKeyLabel(fname, "dv-field"), fval, opts);
-      });
-      if (v.fields.length === 0 && v.ref !== undefined && typeof opts.onExpand === "function") {
-        addMoreBtn(0, 1);
-      }
-    } else if (v.k === "enum") {
-      if (v.payload !== undefined) {
-        appendChildRow(childrenBox, makeKeyLabel("value", "dv-field"), v.payload, opts);
-      }
-      if (Array.isArray(v.fields)) {
-        v.fields.forEach(([fname, fval]) => {
-          appendChildRow(childrenBox, makeKeyLabel(fname, "dv-field"), fval, opts);
-        });
-      }
-    } else if (v.k === "ptr") {
-      if (v.target !== undefined) {
-        appendChildRow(childrenBox, makeKeyLabel("*target", "dv-field"), v.target, opts);
-      } else if (v.ref !== undefined && typeof opts.onExpand === "function") {
-        addMoreBtn(0, 1);
-      }
+  function pageFor(value) {
+    if (!pages.has(value)) pages.set(value, { ...value });
+    return pages.get(value);
+  }
+
+  function childKey(v) {
+    if (v.k === "map") return "entries";
+    if (v.k === "struct") return "fields";
+    return "items";
+  }
+
+  function loadedCount(v) {
+    if (v.k === "ptr") return v.target === undefined ? 0 : 1;
+    return v[childKey(v)]?.length ?? 0;
+  }
+
+  function hasMore(v) {
+    if (v.k === "ptr") return v.ref != null && v.target === undefined;
+    return v.len != null ? loadedCount(v) < v.len : v.k === "struct" && v.ref != null;
+  }
+
+  async function readPage(v, opts) {
+    if (opts.isCurrent && !opts.isCurrent()) throw new Error(opts.expiredMessage);
+    const start = loadedCount(v);
+    const extra = await opts.onExpand(v.ref, start, pageSize);
+    if (opts.isCurrent && !opts.isCurrent()) throw new Error(opts.expiredMessage);
+    const invalid = opts.isZh ? "变量分页无效" : "Invalid variable page";
+    if (!isDVal(extra)) throw new Error(invalid);
+    if (extra.k === "unavail") throw new Error(formatText(extra));
+    if (v.k === "ptr") {
+      const target = extra.k === "ptr" && extra.addr === v.addr ? extra.target : extra;
+      if (!isDVal(target)) throw new Error(invalid);
+      v.target = target;
+      return;
     }
+    const key = childKey(v);
+    const next = extra[key];
+    const total = extra.len ?? v.len;
+    if (extra.k !== v.k || !Array.isArray(next) || !next.length || next.length > pageSize ||
+        (extra.start != null && extra.start !== start) ||
+        (v.len != null && total !== v.len) ||
+        (total != null && (!Number.isSafeInteger(total) || start + next.length > total))) {
+      throw new Error(invalid);
+    }
+    const valid = key === "items" ? next.every(isDVal) : next.every(pair =>
+      Array.isArray(pair) && pair.length === 2 && isDVal(pair[1]) &&
+      (key === "fields" ? typeof pair[0] === "string" : isDVal(pair[0])));
+    if (!valid) throw new Error(invalid);
+    v[key] = v[key].concat(next);
+    // Older struct previews use a continuation ref instead of a field count.
+    if (total != null) v.len = total;
+    else if (extra.ref == null) delete v.ref;
+  }
+
+  function loadPage(v, opts) {
+    if (!pending.has(v)) {
+      pageErrors.delete(v);
+      const task = readPage(v, opts)
+        .catch(error => { pageErrors.set(v, error?.message || String(error)); })
+        .finally(() => pending.delete(v));
+      pending.set(v, task);
+    }
+    return pending.get(v);
+  }
+
+  function moreButton(container, v, opts, refresh, label, batch = [v]) {
+    if (!hasMore(v)) return;
+    const more = document.createElement("div");
+    more.className = "dv-more";
+    container.appendChild(more);
+    const loaded = loadedCount(v);
+    const total = v.len ?? (v.k === "ptr" ? 1 : "?");
+    if (v.ref == null || typeof opts.onExpand !== "function") {
+      more.textContent = `… (${loaded}/${total})`;
+      return;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "dv-more-btn";
+    const action = label || (opts.isZh ? "加载更多" : "Load more");
+    btn.textContent = `${action} (${loaded}/${total})…`;
+    more.appendChild(btn);
+    if (opts.isCurrent && !opts.isCurrent()) {
+      btn.disabled = true;
+      btn.textContent = opts.expiredMessage;
+      return;
+    }
+    const failed = batch.filter(row => pageErrors.has(row));
+    if (failed.length) {
+      const retry = opts.isZh ? "重试" : "Retry";
+      btn.textContent = `${retry} · ${pageErrors.get(failed[0])}`;
+    }
+    // Keep successful pages if another row fails. A view opened mid-request
+    // joins the existing reads and refreshes only while its button is mounted.
+    async function load(rows) {
+      btn.disabled = true;
+      btn.textContent = opts.isZh ? "加载中…" : "Loading…";
+      await Promise.all(rows.map(row => loadPage(row, opts)));
+      if (container.contains(btn)) refresh();
+    }
+    btn.addEventListener("click", () => load(failed.length ? failed : batch));
+    const loading = batch.filter(row => pending.has(row));
+    if (loading.length) load(loading);
+    return btn;
+  }
+
+  function populateGrid(box, v, opts, refresh) {
+    const rows = v.items.map(pageFor);
+    const scroll = document.createElement("div");
+    scroll.className = "dv-grid-scroll";
+    scroll.appendChild(renderGrid2D(rows));
+    box.appendChild(scroll);
+    const unfinished = rows.filter(hasMore);
+    if (unfinished.length) {
+      const label = opts.isZh ? "加载更多列" : "Load columns";
+      // Resume any reads started in the tree. Otherwise advance the least
+      // loaded rows first and keep concurrent requests bounded.
+      const loading = unfinished.filter(row => pending.has(row));
+      const batch = loading.length ? loading : unfinished.filter(row => row.ref != null)
+        .sort((a, b) => a.items.length - b.items.length).slice(0, 8);
+      moreButton(box, batch[0] ?? unfinished[0], opts, refresh, label, batch);
+    }
+    moreButton(box, v, opts, refresh, opts.isZh ? "加载更多行" : "Load rows");
+    return scroll;
+  }
+
+  function populateChildren(box, v, opts, refresh, start = 0) {
+    const field = (name, value) => appendChildRow(box, makeKeyLabel(name, "dv-field"), value, opts);
+    if (v.k === "seq" || v.k === "set") {
+      for (let i = start; i < v.items.length; i++) {
+        const label = v.k === "seq" ? `[${i}]` : `#${i}`;
+        appendChildRow(box, makeKeyLabel(label, "dv-idx"), v.items[i], opts);
+      }
+    } else if (v.k === "map") {
+      for (const [key, value] of v.entries.slice(start)) {
+        appendChildRow(box, makeKeyLabel(formatText(key, 1), "dv-map-key"), value, opts);
+      }
+    } else if (v.k === "struct") {
+      for (const [name, value] of v.fields.slice(start)) field(name, value);
+    } else if (v.k === "enum") {
+      if (v.payload !== undefined) field("value", v.payload);
+      for (const [name, value] of v.fields ?? []) field(name, value);
+      return;
+    } else if (v.k === "ptr" && v.target !== undefined) {
+      field("*target", v.target);
+    }
+    return moreButton(box, v, opts, refresh);
   }
 
   function renderNode(v, opts = {}, prefixLabelEl = null) {
@@ -684,7 +766,7 @@
       const diagram = document.createElement("details");
       diagram.className = "dv-tree-diagram";
       const toggle = document.createElement("summary");
-      toggle.textContent = opts.treeLabel || "Subtree";
+      toggle.textContent = (opts.treeLabel || "Subtree") + (v.trunc ? " …" : "");
       diagram.appendChild(toggle);
       const viz = document.createElement("div");
       viz.className = "viz-box";
@@ -712,7 +794,7 @@
 
       const viz = document.createElement("div");
       viz.className = "viz-box";
-      viz.appendChild(renderListDiagram(v.nodes.length ? v.nodes : [v.val], v.cycleTo));
+      viz.appendChild(renderListDiagram(v.nodes.length ? v.nodes : [v.val], v.cycleTo, v.trunc));
       wrap.appendChild(viz);
       return wrap;
     }
@@ -761,72 +843,63 @@
     let expanded = false;
     let childrenBox = null;
 
+    const childOpts = { ...opts, changed: false, childSep: ":" };
+    const page = expandable ? pageFor(v) : v;
+    let gridBtn = null;
+
+    function showChildren() {
+      if (gridMode && is2DPrimitiveSeq(page)) {
+        const previous = childrenBox.querySelector(".dv-grid-scroll");
+        const left = previous?.scrollLeft ?? 0;
+        const top = previous?.scrollTop ?? 0;
+        childrenBox.replaceChildren();
+        const scroll = populateGrid(childrenBox, page, childOpts, showChildren);
+        scroll.scrollTo(left, top);
+        return;
+      }
+      if (gridMode) {
+        gridMode = false;
+        gridBtn.classList.remove("active");
+        childrenBox.replaceChildren();
+      }
+      // Append new rows without closing expanded siblings.
+      childrenBox.querySelector(":scope > .dv-more")?.remove();
+      return populateChildren(childrenBox, page, childOpts, showChildren, childrenBox.childElementCount);
+    }
+
     if (canGrid) {
-      const gridBtn = document.createElement("button");
+      gridBtn = document.createElement("button");
       gridBtn.type = "button";
       gridBtn.className = "dv-grid-btn";
-      gridBtn.title = "Toggle 2D grid view";
+      gridBtn.title = opts.isZh ? "切换二维网格" : "Toggle 2D grid view";
       gridBtn.textContent = "▦";
       gridBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         gridMode = !gridMode;
         gridBtn.classList.toggle("active", gridMode);
-        if (!expanded) {
-          expanded = true;
-          if (chev) chev.textContent = "▾";
-          childrenBox.style.display = "block";
-        }
-        if (gridMode) {
-          childrenBox.innerHTML = "";
-          childrenBox.appendChild(renderGrid2D(v));
-        } else {
-          populateChildren(childrenBox, v, { ...opts, changed: false, childSep: ":" });
-        }
+        expanded = true;
+        chev.textContent = "▾";
+        childrenBox.style.display = "block";
+        childrenBox.replaceChildren();
+        showChildren();
       });
       line.appendChild(gridBtn);
     }
 
     wrap.appendChild(line);
-
     if (expandable) {
       childrenBox = document.createElement("div");
       childrenBox.className = "dv-children";
       childrenBox.style.display = "none";
       wrap.appendChild(childrenBox);
 
-      line.addEventListener("click", async () => {
+      line.addEventListener("click", () => {
         expanded = !expanded;
-        if (chev) chev.textContent = expanded ? "▾" : "▸";
+        chev.textContent = expanded ? "▾" : "▸";
         childrenBox.style.display = expanded ? "block" : "none";
-        if (expanded && childrenBox.childElementCount === 0) {
-          const needsInitialFetch =
-            v.ref !== undefined &&
-            typeof opts.onExpand === "function" &&
-            (((v.k === "seq" || v.k === "set") && v.items.length === 0 && v.len > 0) ||
-              (v.k === "map" && v.entries.length === 0 && v.len > 0) ||
-              (v.k === "struct" && v.fields.length === 0) ||
-              (v.k === "ptr" && v.target === undefined));
-          if (needsInitialFetch) {
-            childrenBox.innerHTML = `<div class="dv-more">Loading…</div>`;
-            try {
-              const extra = await opts.onExpand(v.ref, 0, 32);
-              if (isDVal(extra)) {
-                if ((v.k === "seq" || v.k === "set") && Array.isArray(extra.items)) v.items = extra.items;
-                else if (v.k === "map" && Array.isArray(extra.entries)) v.entries = extra.entries;
-                else if (v.k === "struct" && Array.isArray(extra.fields)) v.fields = extra.fields;
-                else if (v.k === "ptr" && extra.target !== undefined) v.target = extra.target;
-              }
-            } catch (e) {
-              childrenBox.innerHTML = `<div class="dv-more">Error: ${e?.message || e}</div>`;
-              return;
-            }
-          }
-          if (gridMode && canGrid) {
-            childrenBox.innerHTML = "";
-            childrenBox.appendChild(renderGrid2D(v));
-          } else {
-            populateChildren(childrenBox, v, { ...opts, changed: false, childSep: ":" });
-          }
+        if (expanded && !childrenBox.childElementCount) {
+          const more = showChildren();
+          if (loadedCount(page) === 0) more?.click();
         }
       });
     }
@@ -861,9 +934,11 @@
     .dv-changed > .dv-line { background: rgba(255, 193, 7, 0.16); border-radius: 3px; }
     .dv-more { padding: 2px 0 2px 14px; font-size: 11px; color: #8c959f; }
     .dv-more-btn { background: transparent; border: 1px solid rgba(127, 127, 127, 0.35); color: inherit; border-radius: 3px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
-    .dv-more-btn:hover { background: rgba(127, 127, 127, 0.15); }
+    .dv-more-btn:disabled { cursor: default; }
+    .dv-more-btn:enabled:hover { background: rgba(127, 127, 127, 0.15); }
     .dv-grid-btn { background: transparent; border: 1px solid rgba(127, 127, 127, 0.3); color: #8c959f; border-radius: 3px; padding: 0 4px; font-size: 11px; line-height: 1.3; cursor: pointer; margin-left: 4px; }
     .dv-grid-btn:hover, .dv-grid-btn.active { color: #2f81f7; border-color: #2f81f7; }
+    .dv-grid-scroll { overflow: auto; max-width: 100%; max-height: 48vh; }
     .dv-grid { border-collapse: collapse; margin: 4px 0; font-size: 11px; }
     .dv-grid th, .dv-grid td { border: 1px solid rgba(127, 127, 127, 0.25); padding: 2px 6px; text-align: right; }
     .dv-grid-idx { color: #8c959f; background: rgba(127, 127, 127, 0.08); font-weight: 500; text-align: center !important; }

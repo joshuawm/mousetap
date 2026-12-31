@@ -32,12 +32,6 @@ def _d_float(f):
     return {"k": "float", "v": float(f)}
 
 
-def _d_str(s):
-    if len(s) > 256:
-        return {"k": "str", "v": s[:256], "len": len(s), "trunc": True}
-    return {"k": "str", "v": s}
-
-
 def _read_u64(addr):
     inf = gdb.selected_inferior()
     return struct.unpack("<Q", bytes(inf.read_memory(addr, 8)))[0]
@@ -48,40 +42,40 @@ def _read_bytes(addr, n):
     return bytes(inf.read_memory(addr, n))
 
 
-def _decode_swift_string_at(addr):
-    """Decode Swift 6 16-byte String at memory address `addr` -> Python str or None."""
+def _decode_swift_string_dval(addr):
+    """Decode small strings inline and bound reads of large UTF-8 buffers."""
     try:
         raw = _read_bytes(addr, 16)
         w0, w1 = struct.unpack("<QQ", raw)
-        if (w1 & (1 << 61)) != 0:
+        if w1 & (1 << 61):
             length = (w1 >> 56) & 0x0F
-            return raw[:length].decode("utf-8", errors="replace")
+            return {"k": "str", "v": raw[:length].decode("utf-8", "replace")}
         count = w0 & 0x0000FFFFFFFFFFFF
-        if count == 0:
-            return ""
+        if not count:
+            return {"k": "str", "v": ""}
         ptr = w1 & 0x0000FFFFFFFFFFFF
-        if ptr == 0 or count > 4096:
-            return None
-        if (w1 >> 62) == 3:
-            for off in (0, 32):
+        if ptr:
+            # One extra byte guarantees that a partial final code point falls
+            # beyond the 256 characters displayed, including non-BMP strings.
+            size = min(count, 4 * 256 + 1)
+            offsets = (0, 32) if (w1 >> 62) == 3 else (32,)
+            for offset in offsets:
                 try:
-                    data = _read_bytes(ptr + off, min(count, 256))
-                    s = data.decode("utf-8")
-                    if all(c.isprintable() or c in "\n\r\t" for c in s):
-                        return s
-                except Exception:
-                    pass
-        data = _read_bytes(ptr + 32, min(count, 256))
-        return data.decode("utf-8")
-    except Exception:
-        return None
-
-
-def _decode_swift_string_dval(addr):
-    s = _decode_swift_string_at(addr)
-    if s is None:
-        return {"k": "raw", "t": "String", "text": "<String>"}
-    return _d_str(s)
+                    data = _read_bytes(ptr + offset, size)
+                    text = data.decode("utf-8", "replace" if size < count else "strict")
+                except (gdb.error, UnicodeDecodeError):
+                    continue
+                if offset == 0 and not all(c.isprintable() or c in "\n\r\t" for c in text):
+                    continue
+                result = {"k": "str", "v": text[:256]}
+                if len(text) > 256:
+                    result["trunc"] = True
+                    if size == count:
+                        result["len"] = len(text)
+                return result
+    except (gdb.error, struct.error):
+        pass
+    return {"k": "unavail", "t": "String", "reason": "Unreadable Swift string"}
 
 
 _REF_TABLE = [None]
@@ -92,86 +86,100 @@ def _alloc_ref(entry):
     return len(_REF_TABLE) - 1
 
 
+# DWARF uses both repeated generic arguments and the XSa substitution for
+# nested arrays. Stored properties omit the $s prefix and the D suffix.
+_ARRAY_TYPES = {}
+for _code, _kind in (("Si", "Int"), ("Sd", "Double"), ("SS", "String"), ("Sb", "Bool")):
+    _ARRAY_TYPES[f"Say{_code}G"] = _kind
+    _ARRAY_TYPES[f"Array<{_kind}>"] = _kind
+    for _name in (f"SaySay{_code}GG", f"Say{_code}XSaG", f"Array<Array<{_kind}>>"):
+        _ARRAY_TYPES[_name] = f"[{_kind}]"
+
+_DICT_TYPES = {
+    "SDyS2iG": ("Int", "Int"),
+    "SDySSSiG": ("String", "Int"),
+    "SDySiSSG": ("Int", "String"),
+    "SDyS2SG": ("String", "String"),
+}
+for _key, _value in list(_DICT_TYPES.values()):
+    _DICT_TYPES[f"Dictionary<{_key}, {_value}>"] = (_key, _value)
+
+
 def _decode_swift_array_storage(storage, elem_kind, start=0, max_items=MAX_ITEMS):
-    if storage == 0:
-        return {"k": "seq", "t": f"[{elem_kind}]", "len": 0, "items": []}
-    count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
-    if count < 0 or count > 4096:
-        return {"k": "seq", "t": f"[{elem_kind}]", "len": 0, "items": []}
-    s = min(start, count)
-    end = min(count, s + max_items)
-    n = end - s
-    res = None
-    if elem_kind == "Int":
-        raw = _read_bytes(storage + 32 + s * 8, n * 8)
+    count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0] if storage else 0
+    if count < 0 or count > (1 << 53) - 1:
+        return {"k": "unavail", "reason": "Invalid Swift array length"}
+    start = min(start, count)
+    end = min(count, start + max_items)
+    n = end - start
+    base = storage + 32
+    if not n:
+        items = []
+    elif elem_kind == "Int":
+        raw = _read_bytes(base + start * 8, n * 8)
         items = [_d_int(x) for x in struct.unpack(f"<{n}q", raw)]
-        res = {"k": "seq", "t": "[Int]", "len": count, "items": items}
     elif elem_kind == "Double":
-        raw = _read_bytes(storage + 32 + s * 8, n * 8)
+        raw = _read_bytes(base + start * 8, n * 8)
         items = [_d_float(x) for x in struct.unpack(f"<{n}d", raw)]
-        res = {"k": "seq", "t": "[Double]", "len": count, "items": items}
+    elif elem_kind == "Bool":
+        items = [{"k": "bool", "v": bool(x)} for x in _read_bytes(base + start, n)]
     elif elem_kind == "String":
-        items = [_decode_swift_string_dval(storage + 32 + i * 16) for i in range(s, end)]
-        res = {"k": "seq", "t": "[String]", "len": count, "items": items}
-    elif elem_kind == "[Int]":
-        ptrs = struct.unpack(f"<{n}Q", _read_bytes(storage + 32 + s * 8, n * 8))
-        items = [_decode_swift_array_storage(p, "Int") for p in ptrs]
-        res = {"k": "seq", "t": "[[Int]]", "len": count, "items": items}
-    elif elem_kind == "[String]":
-        ptrs = struct.unpack(f"<{n}Q", _read_bytes(storage + 32 + s * 8, n * 8))
-        items = [_decode_swift_array_storage(p, "String") for p in ptrs]
-        res = {"k": "seq", "t": "[[String]]", "len": count, "items": items}
+        items = [_decode_swift_string_dval(base + i * 16) for i in range(start, end)]
+    elif elem_kind.startswith("["):
+        ptrs = struct.unpack(f"<{n}Q", _read_bytes(base + start * 8, n * 8))
+        items = [_decode_swift_array_storage(p, elem_kind[1:-1]) for p in ptrs]
     else:
-        return {"k": "seq", "t": "Array", "len": count, "items": []}
+        return {"k": "unavail", "reason": "Unsupported Swift array element"}
+    res = {"k": "seq", "t": f"[{elem_kind}]", "len": count, "items": items}
     if end < count:
         res["ref"] = _alloc_ref(("arr", storage, elem_kind))
     return res
 
 
-def _decode_swift_dict(storage, mangled):
-    count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0]
-    if count <= 0 or count > 4096:
-        return {"k": "map", "t": "Dictionary", "len": max(0, count), "entries": []}
+def _dict_item(base, bucket, kind):
+    if kind == "Int":
+        return _d_int(struct.unpack("<q", _read_bytes(base + bucket * 8, 8))[0])
+    return _decode_swift_string_dval(base + bucket * 16)
+
+
+def _decode_swift_dict(storage, kinds, start=0, max_items=MAX_ITEMS):
+    count = struct.unpack("<q", _read_bytes(storage + 16, 8))[0] if storage else 0
+    key_kind, value_kind = kinds
+    entries = []
+    res = {"k": "map", "t": f"[{key_kind}: {value_kind}]", "len": count, "entries": entries}
+    if count == 0:
+        return res
     scale = _read_bytes(storage + 32, 1)[0]
-    if scale == 0 or scale > 20:
-        return {"k": "map", "t": "Dictionary", "len": count, "entries": []}
-    bucket_count = 1 << scale
+    if scale > 26 or count < 0 or count > 1 << scale:
+        return {"k": "unavail", "reason": "Invalid Swift dictionary bounds"}
     raw_keys = _read_u64(storage + 48)
     raw_vals = _read_u64(storage + 56)
     if raw_keys < 0x10000 or raw_vals < 0x10000:
-        return {"k": "map", "t": "Dictionary", "len": count, "entries": []}
+        return {"k": "unavail", "reason": "Unreadable Swift dictionary storage"}
 
-    k_kind = v_kind = None
-    t_label = "Dictionary"
-    if mangled == "$sSDyS2iGD" or "<Int, Int>" in mangled:
-        k_kind, v_kind, t_label = "int", "int", "[Int: Int]"
-    elif mangled == "$sSDySSSiGD" or "<String, Int>" in mangled:
-        k_kind, v_kind, t_label = "str", "int", "[String: Int]"
-    elif mangled == "$sSDySiSSGD" or "<Int, String>" in mangled:
-        k_kind, v_kind, t_label = "int", "str", "[Int: String]"
-    elif mangled == "$sSDyS2SGD" or "<String, String>" in mangled:
-        k_kind, v_kind, t_label = "str", "str", "[String: String]"
-    else:
-        return {"k": "map", "t": "Dictionary", "len": count, "entries": []}
-
-    k_stride = 8 if k_kind == "int" else 16
-    v_stride = 8 if v_kind == "int" else 16
-    n_words = (bucket_count + 63) // 64
-    bitmap = struct.unpack(f"<{n_words}Q", _read_bytes(storage + 64, n_words * 8))
-
-    entries = []
-    for b in range(bucket_count):
-        if (bitmap[b >> 6] >> (b & 63)) & 1:
-            if len(entries) >= MAX_ITEMS:
-                break
-            ka = raw_keys + b * k_stride
-            va = raw_vals + b * v_stride
-            kd = _d_int(struct.unpack("<q", _read_bytes(ka, 8))[0]) if k_kind == "int" else _decode_swift_string_dval(ka)
-            vd = _d_int(struct.unpack("<q", _read_bytes(va, 8))[0]) if v_kind == "int" else _decode_swift_string_dval(va)
-            entries.append([kd, vd])
-            if len(entries) >= count:
-                break
-    return {"k": "map", "t": t_label, "len": count, "entries": entries}
+    # The paging offset counts occupied buckets, not raw hash-table slots.
+    skip = start
+    end = min(count, start + max_items)
+    n_words = ((1 << scale) + 63) // 64
+    bitmap = _read_bytes(storage + 64, n_words * 8)
+    for word_index, (word,) in enumerate(struct.iter_unpack("<Q", bitmap)):
+        if start + len(entries) >= end:
+            break
+        if skip >= word.bit_count():
+            skip -= word.bit_count()
+            continue
+        while word and start + len(entries) < end:
+            bucket = word_index * 64 + (word & -word).bit_length() - 1
+            word &= word - 1
+            if skip:
+                skip -= 1
+                continue
+            entries.append([_dict_item(raw_keys, bucket, key_kind), _dict_item(raw_vals, bucket, value_kind)])
+    if start + len(entries) < end:
+        return {"k": "unavail", "reason": "Incomplete Swift dictionary page"}
+    if end < count:
+        res["ref"] = _alloc_ref(("dict", storage, kinds))
+    return res
 
 
 def _decode_swift_tree_node(ptr, max_nodes=64):
@@ -200,7 +208,10 @@ def _decode_swift_tree_node(ptr, max_nodes=64):
                 out.append({"k": "raw", "text": "<invalid>"})
     while out and out[-1] is None:
         out.pop()
-    return {"k": "tree", "val": _d_int(root_val), "nodes": out}
+    result = {"k": "tree", "val": _d_int(root_val), "nodes": out}
+    if any(q):
+        result["trunc"] = True
+    return result
 
 
 def _decode_swift_list_node(ptr, max_nodes=64):
@@ -226,12 +237,16 @@ def _decode_swift_list_node(ptr, max_nodes=64):
     res = {"k": "list", "val": _d_int(head_val), "nodes": out}
     if cycle_to is not None:
         res["cycleTo"] = cycle_to
+    elif cur in seen and len(out) == max_nodes:
+        res["cycleTo"] = seen[cur]
+    elif cur:
+        res["trunc"] = True
     return res
 
 
-def _summarize(val, depth=0):
+def _summarize(val, depth=0, start=0, max_items=MAX_ITEMS):
     if depth >= MAX_DEPTH:
-        return {"k": "raw", "text": str(val)[:120]}
+        max_items = 0
 
     t = val.type.strip_typedefs().unqualified()
     tname = str(t).removeprefix("struct ").removeprefix("class ").strip()
@@ -267,28 +282,13 @@ def _summarize(val, depth=0):
         ):
             return _decode_swift_list_node(_read_u64(int(val.address)))
 
-        if val.address is not None and (mangled.startswith("$sSay") or mangled.startswith("Array<") or mangled.startswith("Swift.Array<")):
-            storage = _read_u64(int(val.address))
-            if mangled == "$sSaySiGD" or "<Int>" in mangled or "<Swift.Int>" in mangled:
-                return _decode_swift_array_storage(storage, "Int")
-            if mangled == "$sSaySdGD" or "<Double>" in mangled:
-                return _decode_swift_array_storage(storage, "Double")
-            if mangled == "$sSaySSGD" or "<String>" in mangled:
-                return _decode_swift_array_storage(storage, "String")
-            if mangled == "$sSaySaySiGGD" or "<Array<Int>>" in mangled:
-                return _decode_swift_array_storage(storage, "[Int]")
-            if mangled == "$sSaySaySSGGD" or "<Array<String>>" in mangled:
-                return _decode_swift_array_storage(storage, "[String]")
-            return _decode_swift_array_storage(storage, "Any")
-
-        if val.address is not None and (mangled.startswith("$sSDy") or mangled.startswith("Dictionary<")):
-            storage = _read_u64(int(val.address))
-            if storage != 0:
-                try:
-                    return _decode_swift_dict(storage, mangled)
-                except Exception:
-                    return {"k": "map", "t": "Dictionary", "len": 0, "entries": []}
-            return {"k": "map", "t": "Dictionary", "len": 0, "entries": []}
+        if val.address is not None:
+            for name in (mangled, tname):
+                kind = name.removeprefix("$s").removesuffix("D").replace("Swift.", "")
+                if kind in _ARRAY_TYPES or kind in _DICT_TYPES:
+                    return _stored_value(int(val.address), kind, max_items)
+            if mangled.startswith(("$sSay", "$sSDy", "Array<", "Dictionary<")):
+                return {"k": "unavail", "reason": "Unsupported Swift collection type"}
 
         if len(fields) == 0 and val.address is not None:
             addr = int(val.address)
@@ -302,14 +302,17 @@ def _summarize(val, depth=0):
             return {"k": "raw", "t": tname, "text": f"<{tname}>"}
 
         f_out = []
-        for f in fields[:MAX_ITEMS]:
-            if f.name is None or f.artificial:
-                continue
+        visible = [f for f in fields if f.name is not None and not f.artificial]
+        end = min(len(visible), start + max_items)
+        for f in visible[start:end]:
             try:
                 f_out.append([f.name, _summarize(val[f], depth + 1)])
             except Exception:
                 f_out.append([f.name, {"k": "unavail"}])
-        return {"k": "struct", "t": tname or "Struct", "fields": f_out}
+        result = {"k": "struct", "t": tname or "Struct", "len": len(visible), "fields": f_out}
+        if end < len(visible):
+            result["ref"] = _alloc_ref(("struct", val, None))
+        return result
 
     if t.code == gdb.TYPE_CODE_INT:
         return _d_int(int(val))
@@ -333,7 +336,7 @@ def _relative_pointer(address):
     return address + offset if offset else 0
 
 
-def _stored_value(address, kind):
+def _stored_value(address, kind, max_items=MAX_ITEMS):
     if kind == "Si":
         return _d_int(struct.unpack("<q", _read_bytes(address, 8))[0])
     if kind == "Sb":
@@ -342,12 +345,10 @@ def _stored_value(address, kind):
         return _d_float(struct.unpack("<d", _read_bytes(address, 8))[0])
     if kind == "SS":
         return _decode_swift_string_dval(address)
-    arrays = {"SaySiG": "Int", "SaySdG": "Double", "SaySSG": "String",
-              "SaySaySiGG": "[Int]", "SaySaySSGG": "[String]"}
-    if kind in arrays:
-        return _decode_swift_array_storage(_read_u64(address), arrays[kind])
-    if kind in ("SDyS2iG", "SDySSSiG", "SDySiSSG"):
-        return _decode_swift_dict(_read_u64(address), "$s" + kind + "D")
+    if kind in _ARRAY_TYPES:
+        return _decode_swift_array_storage(_read_u64(address), _ARRAY_TYPES[kind], max_items=max_items)
+    if kind in _DICT_TYPES:
+        return _decode_swift_dict(_read_u64(address), _DICT_TYPES[kind], max_items=max_items)
     if kind.startswith("9LcHarness8TreeNodeC"):
         return _decode_swift_tree_node(_read_u64(address))
     if kind.startswith("9LcHarness8ListNodeC"):
@@ -467,9 +468,13 @@ class LcExpandCmd(gdb.Command):
             tag, storage, elem_kind = _REF_TABLE[ref]
             if tag == "arr":
                 res = _decode_swift_array_storage(storage, elem_kind, start=start, max_items=count)
-                gdb.write("LC_EXPAND:" + json.dumps(res, separators=(",", ":")) + "\n")
+            elif tag == "dict":
+                res = _decode_swift_dict(storage, elem_kind, start=start, max_items=count)
+            elif tag == "struct":
+                res = _summarize(storage, start=start, max_items=count)
             else:
-                gdb.write("LC_EXPAND_ERR:" + json.dumps("Unsupported ref kind.", separators=(",", ":")) + "\n")
+                raise ValueError("Unsupported ref kind.")
+            gdb.write("LC_EXPAND:" + json.dumps(res, separators=(",", ":")) + "\n")
         except Exception as e:
             gdb.write("LC_EXPAND_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")
 

@@ -51,13 +51,22 @@ def _d_float(f, t=None):
     return out
 
 
-def _d_str(s, t=None):
-    if len(s) > 256:
-        out = {"k": "str", "v": s[:256], "len": len(s), "trunc": True}
+_MAX_STRING_CHARS = 256
+
+
+def _serialize_string(value):
+    # str(LazyString) includes GDB's escaping and repeated-character summaries.
+    # Read at most four UTF-8 bytes per preview character.
+    if isinstance(value, gdb.LazyString) and value.length >= 0:
+        length = value.length
+        preview = min(length, 4 * _MAX_STRING_CHARS)
+        text = value.value().string(length=preview, errors="replace") if preview else ""
     else:
-        out = {"k": "str", "v": s}
-    if t:
-        out["t"] = t
+        text = str(value)
+        length = len(text)
+    out = {"k": "str", "t": "std::string", "v": text[:_MAX_STRING_CHARS]}
+    if len(text) > _MAX_STRING_CHARS:
+        out.update(len=length, trunc=True)
     return out
 
 
@@ -76,9 +85,10 @@ def _base_type_name(t):
 
 
 def _short_cpp_type(tname):
-    s = str(tname or "")
+    s = str(tname or "").replace("_lc_string ", "char *")
     s = s.replace("std::__cxx11::", "std::")
-    s = re.sub(r", std::allocator<[^>]+>", "", s)
+    s = re.sub(r"std::basic_string<char, std::char_traits<char>, std::allocator<char>\s*>", "std::string", s)
+    s = re.sub(r", std::allocator<[^<>]+>\s*", "", s)
     s = re.sub(r", std::hash<[^>]+>, std::equal_to<[^>]+>", "", s)
     s = re.sub(r", std::less<[^>]+>", "", s)
     if len(s) > 48:
@@ -120,12 +130,10 @@ def _serialize_tree_node_ptr(ptr, max_nodes=64):
                 out.append({"k": "raw", "text": "<invalid>"})
     while out and out[-1] is None:
         out.pop()
-    return {
-        "k": "tree",
-        "val": _d_int(root_val),
-        "nodes": out,
-        "ptr": hex(addr),
-    }
+    result = {"k": "tree", "val": _d_int(root_val), "nodes": out, "ptr": hex(addr)}
+    if any(int(child) for child in q[head:]):
+        result["trunc"] = True
+    return result
 
 
 def _serialize_list_node_ptr(ptr, max_nodes=64):
@@ -158,11 +166,16 @@ def _serialize_list_node_ptr(ptr, max_nodes=64):
     }
     if cycle_to is not None:
         res["cycleTo"] = cycle_to
+    elif int(cur) in seen and len(out) == max_nodes:
+        res["cycleTo"] = seen[int(cur)]
+    elif int(cur):
+        res["trunc"] = True
     return res
 
 
 _REF_TABLE = [None]
 _MAX_PRINTER_CHILDREN = 20000
+_CONTAINER_ADAPTERS = {"std::stack": "stack", "std::queue": "queue", "std::priority_queue": "heap"}
 
 
 def _alloc_ref(val):
@@ -179,28 +192,87 @@ def _with_ref(d, val, trunc):
 def _serialize_vector(val, short_t, depth, max_items, max_depth, start):
     impl = val["_M_impl"]
     begin = impl["_M_start"]
-    pointer_type = begin.type.strip_typedefs()
-    if pointer_type.code != gdb.TYPE_CODE_PTR:
-        return None
     finish = impl["_M_finish"]
     storage = impl["_M_end_of_storage"]
+    packed = begin.type.strip_typedefs().code != gdb.TYPE_CODE_PTR
+    if packed:
+        if val.type.strip_typedefs().template_argument(0).code != gdb.TYPE_CODE_BOOL:
+            return None
+        # libstdc++ stores vector<bool> as words with a bit offset at the end.
+        offset = int(finish["_M_offset"])
+        begin, finish = begin["_M_p"], finish["_M_p"]
+    pointer_type = begin.type.strip_typedefs()
     first, last, limit = int(begin), int(finish), int(storage)
     stride = pointer_type.target().sizeof
     if (not stride or not first <= last <= limit or (not first and limit)
             or (last - first) % stride or (limit - first) % stride):
         return {"k": "unavail", "reason": "Invalid std::vector bounds"}
     total = (last - first) // stride
-    end = min(total, start + max_items)
-    items = [
-        _serialize_val((begin + index).dereference(), depth + 1, max_items, max_depth)
-        for index in range(start, end)
-    ]
+    if packed:
+        bits = stride * 8
+        if not 0 <= offset < bits or (offset and last == limit):
+            return {"k": "unavail", "reason": "Invalid std::vector<bool> bounds"}
+        total = total * bits + offset
+        items = [
+            {"k": "bool", "v": bool(int(begin[i // bits]) & (1 << (i % bits)))}
+            for i in range(start, min(total, start + max_items))
+        ]
+    else:
+        items = [
+            _serialize_val((begin + i).dereference(), depth + 1, max_items, max_depth)
+            for i in range(start, min(total, start + max_items))
+        ]
+    end = start + len(items)
     return _with_ref({"k": "seq", "t": short_t, "len": total, "items": items}, val, end < total)
 
 
+def _printer_size(val, outer):
+    # Read the count without enumerating all nodes. Printers still own the
+    # traversal and the node representation, including duplicate map keys.
+    try:
+        if outer in ("std::map", "std::multimap", "std::set", "std::multiset"):
+            return int(val["_M_t"]["_M_impl"]["_M_node_count"])
+        if outer in ("std::unordered_map", "std::unordered_multimap", "std::unordered_set", "std::unordered_multiset"):
+            return int(val["_M_h"]["_M_element_count"])
+        if outer == "std::list":
+            return int(val["_M_impl"]["_M_node"]["_M_size"])
+        if outer == "std::deque":
+            first = val["_M_impl"]["_M_start"]
+            last = val["_M_impl"]["_M_finish"]
+            blocks = int(last["_M_node"] - first["_M_node"])
+            capacity = int(first["_M_last"] - first["_M_first"])
+            return blocks * capacity + int(last["_M_cur"] - last["_M_first"]) - int(first["_M_cur"] - first["_M_first"])
+    except (gdb.error, RuntimeError, TypeError):
+        pass
+    return None
+
+
+def _serialize_c_string(ptr):
+    if not int(ptr):
+        return {"k": "null", "t": "char*"}
+    data = bytearray()
+    try:
+        for i in range(4 * _MAX_STRING_CHARS):
+            byte = int(ptr[i]) & 0xff
+            if not byte:
+                break
+            data.append(byte)
+    except gdb.error:
+        return {"k": "unavail", "reason": "Unreadable C string"}
+    text = data.decode("utf-8", "replace")
+    out = {"k": "str", "t": "char*", "v": text[:_MAX_STRING_CHARS]}
+    if len(text) > _MAX_STRING_CHARS or len(data) == 4 * _MAX_STRING_CHARS:
+        out["trunc"] = True
+    return out
+
+
 def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
+    # Keep scalars at the depth boundary. A zero-size container preview
+    # records its length and a reference for explicit expansion.
     if depth >= max_depth:
-        return {"k": "raw", "text": "…"}
+        max_items = 0
+    if type(val) is bool:  # Some printers return native Python values.
+        return {"k": "bool", "v": val}
     try:
         val_type = val.type.strip_typedefs()
     except Exception:
@@ -277,15 +349,21 @@ def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
             total = hi - lo + 1
             s = min(start, total)
             end = min(total, s + max_items)
-            items = [_serialize_val(val[lo + i], depth + 1, max_items, max_depth) for i in range(s, end)]
+            if val_type.target().name == "_lc_string":
+                items = [_serialize_c_string(val[lo + i]) for i in range(s, end)]
+            else:
+                items = [_serialize_val(val[lo + i], depth + 1, max_items, max_depth) for i in range(s, end)]
             return _with_ref({"k": "seq", "t": _short_cpp_type(val_type), "len": total, "items": items}, val, end < total)
         except Exception:
             pass
 
-    tname = str(val_type)
-    short_t = _short_cpp_type(tname)
+    short_t = _short_cpp_type(val_type)
+    # Dispatch on the outer type only. Template arguments such as the
+    # basic_string in vector<string> describe the children.
+    outer = _base_type_name(val_type).partition("<")[0]
+    outer = outer.replace("std::__cxx11::", "std::").replace("std::__debug::", "std::")
 
-    if _base_type_name(val_type).startswith("std::vector<"):
+    if outer == "std::vector":
         try:
             vector = _serialize_vector(val, short_t, depth, max_items, max_depth, start)
             if vector is not None:
@@ -295,70 +373,73 @@ def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
         except gdb.error:
             pass
 
-    # Container adapters: std::stack / std::queue / std::priority_queue
-    for prefix, sub in (("std::stack<", "stack"), ("std::queue<", "queue"), ("std::priority_queue<", "heap")):
-        if prefix in tname:
-            try:
-                c = val["c"]
-                inner = _serialize_val(c, depth, max_items, max_depth, start)
-                if inner.get("k") == "seq":
-                    inner["sub"] = sub
-                    inner["t"] = short_t
-                    return inner
-            except Exception:
-                pass
+    if outer == "std::array":
+        try:
+            if int(val_type.template_argument(1)) == 0:
+                return {"k": "seq", "t": short_t, "len": 0, "items": []}
+            array = _serialize_val(val["_M_elems"], depth, max_items, max_depth, start)
+            array["t"] = short_t
+            return array
+        except gdb.error:
+            pass
+
+    if outer in _CONTAINER_ADAPTERS:
+        try:
+            inner = _serialize_val(val["c"], depth, max_items, max_depth, start)
+            if inner.get("k") == "seq":
+                inner["sub"] = _CONTAINER_ADAPTERS[outer]
+                inner["t"] = short_t
+                return inner
+        except Exception:
+            pass
 
     # Check GDB pretty-printer (handles std::vector, std::unordered_map, std::string, std::pair, etc.)
     pp = gdb.default_visualizer(val)
     if pp is not None:
-        if "basic_string" in tname:
+        if outer in ("std::basic_string", "std::basic_string_view"):
             try:
-                s = str(pp.to_string())
-                if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
-                    s = s[1:-1]
-                return _d_str(s, "std::string")
+                return _serialize_string(pp.to_string())
             except Exception:
                 pass
         if hasattr(pp, "children"):
             try:
-                children = list(itertools.islice(pp.children(), _MAX_PRINTER_CHILDREN + 1))
-                if len(children) > _MAX_PRINTER_CHILDREN:
-                    return {"k": "unavail", "reason": "Container exceeds inspection limit"}
-                if "unordered_map" in tname or "std::map" in tname or "std::__cxx11::map" in tname:
-                    total = len(children) // 2
-                    s = min(start, total)
-                    end = min(total, s + max_items)
+                hint = pp.display_hint() if hasattr(pp, "display_hint") else None
+                is_map = hint == "map" or outer in ("std::map", "std::multimap", "std::unordered_map", "std::unordered_multimap")
+                width = 2 if is_map else 1
+                total = _printer_size(val, outer)
+                if total is None:
+                    children = list(itertools.islice(pp.children(), _MAX_PRINTER_CHILDREN + 1))
+                    if len(children) > _MAX_PRINTER_CHILDREN:
+                        return {"k": "unavail", "reason": "Container exceeds inspection limit"}
+                    if len(children) % width:
+                        return {"k": "unavail", "reason": "Incomplete map entry"}
+                    total = len(children) // width
+                    page = children[start * width:(start + max_items) * width]
+                else:
+                    if not 0 <= total <= (1 << 53) - 1:
+                        return {"k": "unavail", "reason": "Invalid container size"}
+                    end = min(total, start + max_items)
+                    page = list(itertools.islice(pp.children(), start * width, end * width)) if end > start else []
+                    if len(page) != max(0, end - start) * width:
+                        return {"k": "unavail", "reason": "Incomplete container page"}
+                end = start + len(page) // width
+                if is_map:
                     entries = []
-                    for idx in range(s, end):
-                        k = _serialize_val(children[idx * 2][1], depth + 1, max_items, max_depth)
-                        v = _serialize_val(children[idx * 2 + 1][1], depth + 1, max_items, max_depth)
+                    for idx in range(0, len(page), 2):
+                        k = _serialize_val(page[idx][1], depth + 1, max_items, max_depth)
+                        v = _serialize_val(page[idx + 1][1], depth + 1, max_items, max_depth)
                         entries.append([k, v])
                     return _with_ref({"k": "map", "t": short_t, "len": total, "entries": entries}, val, end < total)
-                if "unordered_set" in tname or "std::set" in tname:
-                    total = len(children)
-                    s = min(start, total)
-                    end = min(total, s + max_items)
-                    items = [_serialize_val(c[1], depth + 1, max_items, max_depth) for c in children[s:end]]
-                    return _with_ref({"k": "set", "t": short_t, "len": total, "items": items}, val, end < total)
-                if "vector" in tname or "deque" in tname or "std::list" in tname or "std::__cxx11::list" in tname:
-                    total = len(children)
-                    s = min(start, total)
-                    end = min(total, s + max_items)
-                    items = [_serialize_val(c[1], depth + 1, max_items, max_depth) for c in children[s:end]]
-                    out = {"k": "seq", "t": short_t, "len": total, "items": items}
-                    if "deque" in tname:
-                        out["sub"] = "deque"
+                is_set = outer in ("std::set", "std::multiset", "std::unordered_set", "std::unordered_multiset")
+                if is_set or hint == "array" or outer in ("std::vector", "std::deque", "std::list", "std::forward_list", "std::tuple"):
+                    items = [_serialize_val(child, depth + 1, max_items, max_depth) for _, child in page]
+                    out = {"k": "set" if is_set else "seq", "t": short_t, "len": total, "items": items}
+                    if outer in ("std::deque", "std::tuple"):
+                        out["sub"] = outer[5:]
                     return _with_ref(out, val, end < total)
-                if "std::tuple<" in tname:
-                    items = [_serialize_val(c[1], depth + 1, max_items, max_depth) for c in children[:max_items]]
-                    return {"k": "seq", "sub": "tuple", "t": short_t, "len": len(children), "items": items}
-                summary = pp.to_string() if hasattr(pp, "to_string") else None
-                if summary is None and children:
-                    total = len(children)
-                    s = min(start, total)
-                    end = min(total, s + max_items)
-                    fields = [[str(name), _serialize_val(child, depth + 1, max_items, max_depth)] for name, child in children[s:end]]
-                    return _with_ref({"k": "struct", "t": short_t, "fields": fields}, val, end < total)
+                if total:
+                    fields = [[str(name), _serialize_val(child, depth + 1, max_items, max_depth)] for name, child in page]
+                    return _with_ref({"k": "struct", "t": short_t, "len": total, "fields": fields}, val, end < total)
             except Exception:
                 pass
         if hasattr(pp, "to_string"):
@@ -378,7 +459,7 @@ def _serialize_val(val, depth=0, max_items=32, max_depth=4, start=0):
                 s = min(start, total)
                 end = min(total, s + max_items)
                 f_out = [[f.name, _serialize_val(val[f.name], depth + 1, max_items, max_depth)] for f in fields[s:end]]
-                return _with_ref({"k": "struct", "t": short_t or "struct", "fields": f_out}, val, end < total)
+                return _with_ref({"k": "struct", "t": short_t or "struct", "len": total, "fields": f_out}, val, end < total)
         except Exception:
             pass
 
@@ -497,7 +578,7 @@ class LcEvalCommand(gdb.Command):
         expr = arg.strip()
         try:
             val = gdb.parse_and_eval(expr)
-            res = _serialize_val(val)
+            res = _serialize_val(_input_array(gdb.selected_frame(), val))
             gdb.write("LC_EVAL:" + json.dumps(res, separators=(",", ":")) + "\n")
         except Exception as e:
             gdb.write("LC_EVAL_ERR:" + json.dumps(str(e), separators=(",", ":")) + "\n")

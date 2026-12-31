@@ -28,6 +28,7 @@ struct TreeNode { int val; struct TreeNode *left, *right; };
 LINE_OFFSET = PREAMBLE.count("\n")
 
 RUNTIME = r"""
+typedef char *_lc_string;
 static FILE *_lc_design;
 static void _lc_close(FILE *out) {
     if (out != stdout && !_lc_design) fclose(out);
@@ -106,7 +107,11 @@ static void _lc_emit_list(struct ListNode *node) {
     FILE *out = _lc_return_stream();
     if (!out) return;
     fputc('[', out);
-    for (size_t count = 0; node && count < 100000; ++count, node = node->next) {
+    for (size_t count = 0; node; ++count, node = node->next) {
+        if (count >= 100000) {
+            fputs("List result exceeds 100000 nodes or contains a cycle\n", stderr);
+            exit(1);
+        }
         if (count) fputc(',', out);
         fprintf(out, "%d", node->val);
     }
@@ -118,7 +123,7 @@ static void _lc_emit_tree(struct TreeNode *root) {
     FILE *out = _lc_return_stream();
     if (!out) return;
     size_t head = 0, tail = 0, missing = 0;
-    struct TreeNode **queue = calloc(100000, sizeof(*queue));
+    struct TreeNode **queue = calloc(200001, sizeof(*queue));
     if (!queue) exit(1);
     if (root) queue[tail++] = root;
     fputc('[', out);
@@ -132,7 +137,10 @@ static void _lc_emit_tree(struct TreeNode *root) {
         fprintf(out, "%d", node->val);
         struct TreeNode *children[] = {node->left, node->right};
         for (int index = 0; index < 2; ++index) {
-            if (tail >= 100000) exit(1);
+            if (tail >= 200001) {
+                fputs("Tree result exceeds 100000 nodes or contains a cycle\n", stderr);
+                exit(1);
+            }
             queue[tail++] = children[index];
         }
         while (head < tail && !queue[head]) {
@@ -156,7 +164,12 @@ def parse_test_case_lines(test_case: Any) -> List[str]:
 
 
 def _c_string(value: str) -> str:
-    return json.dumps(value, ensure_ascii=True)
+    # Fixed-width byte escapes also represent non-BMP and control characters
+    # that C does not accept as JSON-style universal character names.
+    return '"' + "".join(
+        chr(b) if 32 <= b < 127 and b not in (34, 92) else f"\\{b:03o}"
+        for b in value.encode("utf-8")
+    ) + '"'
 
 
 def _scalar_decl(name: str, type_name: str, value: Any) -> str:
@@ -181,6 +194,16 @@ def _scalar_decl(name: str, type_name: str, value: Any) -> str:
 def _array_decl(name: str, elem_type: str, value: Any) -> List[str]:
     if not isinstance(value, list):
         raise ValueError(f"Expected JSON array for {name}")
+    if elem_type == "string":
+        if not value:
+            return [f"    char **{name} = NULL;", f"    int {name}Size = 0;"]
+        # Each literal has independent writable storage, including duplicates.
+        items = ", ".join(f"(char[]){{{_c_string(item)}}}" for item in value)
+        return [
+            f"    _lc_string {name}_storage[] = {{{items}}};",
+            f"    char **{name} = {name}_storage;",
+            f"    int {name}Size = {len(value)};",
+        ]
     if elem_type not in ("integer", "int"):
         raise ValueError(f"Unsupported LeetCode C array type: {elem_type!r}[]")
     if value:

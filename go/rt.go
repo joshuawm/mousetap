@@ -539,6 +539,11 @@ func serializeTreeSummary(root *TreeNode, maxNodes int) []any {
 			q = append(q, cur.Left, cur.Right)
 		}
 	}
+	for _, pending := range q[head:] {
+		if pending != nil {
+			panic("TreeNode result exceeds node limit")
+		}
+	}
 	for len(out) > 0 && out[len(out)-1] == nil {
 		out = out[:len(out)-1]
 	}
@@ -549,7 +554,10 @@ func serializeListSummary(head *ListNode, maxNodes int) []any {
 	out := make([]any, 0, 16)
 	seen := map[*ListNode]bool{}
 	cur := head
-	for cur != nil && len(out) < maxNodes {
+	for cur != nil {
+		if len(out) >= maxNodes {
+			panic("ListNode result exceeds node limit")
+		}
 		if seen[cur] {
 			out = append(out, "<cycle>")
 			break
@@ -592,21 +600,22 @@ func serializeTreeDVal(root *TreeNode, maxNodes int) []any {
 	return out
 }
 
-func serializeListDVal(head *ListNode, maxNodes int) ([]any, int) {
+func serializeListDVal(head *ListNode, maxNodes int) ([]any, int, bool) {
 	out := make([]any, 0, 16)
 	seen := map[*ListNode]int{}
 	cur := head
-	cycleTo := -1
 	for cur != nil && len(out) < maxNodes {
-		if idx, ok := seen[cur]; ok {
-			cycleTo = idx
+		if _, ok := seen[cur]; ok {
 			break
 		}
 		seen[cur] = len(out)
 		out = append(out, dIntVal(cur.Val))
 		cur = cur.Next
 	}
-	return out, cycleTo
+	if idx, ok := seen[cur]; ok {
+		return out, idx, false
+	}
+	return out, -1, cur != nil
 }
 
 func summarizeLocal(value any, allocRef func(any) int) any {
@@ -619,6 +628,39 @@ func summarizeLocal(value any, allocRef func(any) int) any {
 		}
 	}
 	return summarizeValue(value, 0, 3, 32, map[uintptr]bool{}, allocRef, 0)
+}
+
+// Go randomizes map traversal. A stopped reference must keep the same order
+// for the preview, subsequent pages and repeated reads of the same page.
+type mapSnapshot struct {
+	name    string
+	ptr     uintptr
+	size    int
+	iter    *reflect.MapIter
+	entries [][2]any
+}
+
+func (snapshot *mapSnapshot) page(depth, maxDepth, start, count int, seen map[uintptr]bool, allocRef func(any) int) map[string]any {
+	start = min(start, snapshot.size)
+	end := start + min(count, snapshot.size-start)
+	// Advance the same iterator only as far as requested. Capture values
+	// alongside keys, since a NaN key cannot be looked up with MapIndex.
+	for len(snapshot.entries) < end {
+		if !snapshot.iter.Next() {
+			return map[string]any{"k": "unavail", "reason": "Map changed during inspection"}
+		}
+		snapshot.entries = append(snapshot.entries, [2]any{snapshot.iter.Key().Interface(), snapshot.iter.Value().Interface()})
+	}
+	seen[snapshot.ptr] = true
+	defer delete(seen, snapshot.ptr)
+	entries := make([]any, 0, end-start)
+	for _, pair := range snapshot.entries[start:end] {
+		entries = append(entries, []any{
+			summarizeValue(pair[0], depth+1, maxDepth, count, seen, allocRef, 0),
+			summarizeValue(pair[1], depth+1, maxDepth, count, seen, allocRef, 0),
+		})
+	}
+	return map[string]any{"k": "map", "t": snapshot.name, "len": snapshot.size, "entries": entries}
 }
 
 func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]bool, allocRef func(any) int, start int) any {
@@ -641,7 +683,7 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 		if ln == nil {
 			return map[string]any{"k": "null", "t": "*ListNode"}
 		}
-		nodes, cycleTo := serializeListDVal(ln, 64)
+		nodes, cycleTo, truncated := serializeListDVal(ln, 64)
 		res := map[string]any{
 			"k":     "list",
 			"val":   dIntVal(ln.Val),
@@ -649,11 +691,15 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 		}
 		if cycleTo >= 0 {
 			res["cycleTo"] = cycleTo
+		} else if truncated {
+			res["trunc"] = true
 		}
 		return res
 	}
 
 	switch v := val.(type) {
+	case *mapSnapshot:
+		return v.page(depth, maxDepth, start, maxItems, seen, allocRef)
 	case bool:
 		return map[string]any{"k": "bool", "v": v}
 	case int:
@@ -766,28 +812,15 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 			return map[string]any{"k": "raw", "text": "<cycle>"}
 		}
 		n := rv.Len()
+		snapshot := &mapSnapshot{name: tName, ptr: ptr, size: n, iter: rv.MapRange()}
 		if depth >= maxDepth {
-			return attachRef(map[string]any{"k": "map", "t": tName, "len": n, "entries": []any{}}, n > 0)
+			maxItems = 0
 		}
-		seen[ptr] = true
-		defer delete(seen, ptr)
-		keys := rv.MapKeys()
-		if start > len(keys) {
-			start = len(keys)
+		page := snapshot.page(depth, maxDepth, start, maxItems, seen, allocRef)
+		if start+maxItems < n && allocRef != nil {
+			page["ref"] = allocRef(snapshot)
 		}
-		end := start + maxItems
-		if end > len(keys) {
-			end = len(keys)
-		}
-		entries := make([]any, 0, end-start)
-		for i := start; i < end; i++ {
-			k := keys[i]
-			entries = append(entries, []any{
-				summarizeValue(k.Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0),
-				summarizeValue(rv.MapIndex(k).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0),
-			})
-		}
-		return attachRef(map[string]any{"k": "map", "t": tName, "len": n, "entries": entries}, end < len(keys))
+		return page
 
 	case reflect.Struct:
 		rt := rv.Type()
@@ -796,17 +829,22 @@ func summarizeValue(val any, depth, maxDepth, maxItems int, seen map[uintptr]boo
 			tName = rt.String()
 		}
 		if depth >= maxDepth {
-			return attachRef(map[string]any{"k": "struct", "t": tName, "fields": []any{}}, rv.NumField() > 0)
+			maxItems = 0
 		}
-		fields := make([]any, 0, rv.NumField())
+		total := 0
+		fields := make([]any, 0, min(maxItems, rv.NumField()))
 		for i := 0; i < rv.NumField(); i++ {
 			f := rt.Field(i)
 			if !f.IsExported() {
 				continue
 			}
-			fields = append(fields, []any{f.Name, summarizeValue(rv.Field(i).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0)})
+			if total >= start && len(fields) < maxItems {
+				child := summarizeValue(rv.Field(i).Interface(), depth+1, maxDepth, maxItems, seen, allocRef, 0)
+				fields = append(fields, []any{f.Name, child})
+			}
+			total++
 		}
-		return map[string]any{"k": "struct", "t": tName, "fields": fields}
+		return attachRef(map[string]any{"k": "struct", "t": tName, "len": total, "fields": fields}, start+len(fields) < total)
 
 	case reflect.Func:
 		return map[string]any{"k": "fn", "name": rv.Type().String()}
@@ -1051,10 +1089,10 @@ func serializeReturnValue(val any, typeName string) any {
 		return nil
 	}
 	if tn, ok := val.(*TreeNode); ok {
-		return serializeTreeSummary(tn, 1000)
+		return serializeTreeSummary(tn, 100000)
 	}
 	if ln, ok := val.(*ListNode); ok {
-		return serializeListSummary(ln, 1000)
+		return serializeListSummary(ln, 100000)
 	}
 	if b, ok := val.(byte); ok && typeName == "character" {
 		return string(b)
@@ -1080,14 +1118,14 @@ func serializeReturnValue(val any, typeName string) any {
 	if tns, ok := val.([]*TreeNode); ok {
 		out := make([]any, len(tns))
 		for i, n := range tns {
-			out[i] = serializeTreeSummary(n, 1000)
+			out[i] = serializeTreeSummary(n, 100000)
 		}
 		return out
 	}
 	if lns, ok := val.([]*ListNode); ok {
 		out := make([]any, len(lns))
 		for i, n := range lns {
-			out[i] = serializeListSummary(n, 1000)
+			out[i] = serializeListSummary(n, 100000)
 		}
 		return out
 	}

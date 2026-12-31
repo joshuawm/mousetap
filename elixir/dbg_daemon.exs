@@ -329,7 +329,7 @@ defmodule LcDbg do
   end
 
   defp track_value(preview, values) do
-    if length(preview["items"] || preview["entries"]) < preview["len"] do
+    if length(preview["items"] || preview["entries"] || preview["fields"]) < preview["len"] do
       ref = System.unique_integer([:positive, :monotonic])
       Process.put(:lc_refs, Map.put(Process.get(:lc_refs, %{}), ref, {preview["k"], values}))
       Map.put(preview, "ref", ref)
@@ -346,10 +346,10 @@ defmodule LcDbg do
       nil -> Map.put(reply, "error", "Invalid ref")
       {kind, values} ->
         slice = Enum.slice(values, start, count)
-        page = if kind == "map" do
-          %{"entries" => Enum.map(slice, fn {key, value} -> [summarize_dval(key, 1), summarize_dval(value, 1)] end)}
-        else
-          %{"items" => Enum.map(slice, &summarize_dval(&1, 1))}
+        page = case kind do
+          "map" -> %{"entries" => Enum.map(slice, fn {key, value} -> [summarize_dval(key, 1), summarize_dval(value, 1)] end)}
+          "struct" -> %{"fields" => Enum.map(slice, fn {key, value} -> [Atom.to_string(key), summarize_dval(value, 1)] end)}
+          _ -> %{"items" => Enum.map(slice, &summarize_dval(&1, 1))}
         end
         Map.put(reply, "value", Map.merge(page, %{"k" => kind, "len" => length(values)}))
     end
@@ -368,8 +368,9 @@ defmodule LcDbg do
   end
   def summarize_dval(a, _) when is_atom(a), do: %{"k" => "raw", "t" => "atom", "text" => ":" <> Atom.to_string(a)}
   def summarize_dval(%{__struct__: ListNode} = head, _) do
-    nodes = serialize_list(head, 64) |> Enum.map(&summarize_dval(&1, 1))
-    %{"k" => "list", "val" => summarize_dval(head.val, 1), "nodes" => nodes}
+    preview = serialize_list(head, 65)
+    nodes = Enum.take(preview, 64) |> Enum.map(&summarize_dval(&1, 1))
+    %{"k" => "list", "val" => summarize_dval(head.val, 1), "nodes" => nodes, "trunc" => length(preview) > 64}
   end
   def summarize_dval(%{__struct__: TreeNode} = root, _) do
     nodes = serialize_tree(root, 64) |> Enum.map(fn nil -> nil; x -> summarize_dval(x, 1) end)
@@ -385,20 +386,22 @@ defmodule LcDbg do
     track_value(%{"k" => "set", "t" => "MapSet", "len" => MapSet.size(set), "items" => items}, lst)
   end
   def summarize_dval(%{__struct__: mod} = st, d) do
+    members = st |> Map.from_struct() |> Map.to_list()
     fields = if d < 3 do
-      Map.from_struct(st) |> Enum.take(32) |> Enum.map(fn {k, v} -> [Atom.to_string(k), summarize_dval(v, d + 1)] end)
+      members |> Enum.take(32) |> Enum.map(fn {k, v} -> [Atom.to_string(k), summarize_dval(v, d + 1)] end)
     else
       []
     end
-    %{"k" => "struct", "t" => inspect(mod), "fields" => fields}
+    track_value(%{"k" => "struct", "t" => inspect(mod), "len" => length(members), "fields" => fields}, members)
   end
   def summarize_dval(m, d) when is_map(m) do
+    pairs = Map.to_list(m)
     entries = if d < 3 do
-      Enum.take(m, 32) |> Enum.map(fn {k, v} -> [summarize_dval(k, d + 1), summarize_dval(v, d + 1)] end)
+      Enum.take(pairs, 32) |> Enum.map(fn {k, v} -> [summarize_dval(k, d + 1), summarize_dval(v, d + 1)] end)
     else
       []
     end
-    track_value(%{"k" => "map", "t" => "Map", "len" => map_size(m), "entries" => entries}, Map.to_list(m))
+    track_value(%{"k" => "map", "t" => "Map", "len" => map_size(m), "entries" => entries}, pairs)
   end
   def summarize_dval(t, d) when is_tuple(t) do
     lst = Tuple.to_list(t)
@@ -469,11 +472,16 @@ defmodule LcDbg do
   defp to_string_key(k), do: inspect(k)
 
   def serialize_list(head, max_nodes \\ 64) do
-    do_serialize_list(head, max_nodes, [])
+    budget = if max_nodes == :result, do: {:result, 100_000}, else: max_nodes
+    do_serialize_list(head, budget, [])
   end
 
   defp do_serialize_list(nil, _max, acc), do: Enum.reverse(acc)
   defp do_serialize_list(_node, 0, acc), do: Enum.reverse(acc)
+  defp do_serialize_list(_, {:result, 0}, _), do: raise("ListNode result exceeds node limit")
+  defp do_serialize_list(%{val: v, next: nxt}, {:result, remaining}, acc) do
+    do_serialize_list(nxt, {:result, remaining - 1}, [v | acc])
+  end
   defp do_serialize_list(%{val: v, next: nxt}, max, acc) do
     do_serialize_list(nxt, max - 1, [summarize(v, 1) | acc])
   end
@@ -482,15 +490,15 @@ defmodule LcDbg do
   def serialize_tree(nil, _max_nodes), do: []
   def serialize_tree(root, max_nodes) do
     q = :queue.from_list([root])
-    out = bfs_tree(q, max_nodes, 0, []) |> Enum.reverse()
-    out |> Enum.reverse() |> Enum.drop_while(&is_nil/1) |> Enum.reverse()
+    bfs_tree(q, max_nodes, 0, []) |> Enum.drop_while(&is_nil/1) |> Enum.reverse()
   end
 
-  defp bfs_tree(_q, max_nodes, count, acc) when count >= max_nodes, do: acc
+  defp bfs_tree(_q, max_nodes, count, acc) when is_integer(max_nodes) and count >= max_nodes, do: acc
   defp bfs_tree(q, max_nodes, count, acc) do
     case :queue.out(q) do
       {:empty, _} -> acc
       {{:value, nil}, q1} -> bfs_tree(q1, max_nodes, count, [nil | acc])
+      _ when count >= 100_000 -> raise "TreeNode result exceeds node limit"
       {{:value, %{val: v, left: l, right: r}}, q1} ->
         q2 = :queue.in(r, :queue.in(l, q1))
         bfs_tree(q2, max_nodes, count + 1, [summarize(v, 1) | acc])
@@ -1087,8 +1095,8 @@ defmodule LcElixirDaemon do
 
   defp serialize_return("void", _), do: nil
   defp serialize_return(_, nil), do: nil
-  defp serialize_return(_, %{__struct__: ListNode} = head), do: LcDbg.serialize_list(head, 64)
-  defp serialize_return(_, %{__struct__: TreeNode} = root), do: LcDbg.serialize_tree(root, 64)
+  defp serialize_return(_, %{__struct__: ListNode} = head), do: LcDbg.serialize_list(head, :result)
+  defp serialize_return(_, %{__struct__: TreeNode} = root), do: LcDbg.serialize_tree(root, :result)
   defp serialize_return(_, val) when is_binary(val), do: val
   defp serialize_return(_, val) when is_list(val), do: Enum.map(val, &serialize_return(nil, &1))
   defp serialize_return(_, val), do: LcDbg.summarize(val, 0)

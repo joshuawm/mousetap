@@ -237,6 +237,102 @@ public:
 const integer = value => ({ k: "int", v: String(value) });
 const tree = (...values) => ({ k: "tree", val: integer(values[0]), nodes: values.map(integer) });
 
+async function verifyStringVectors(client) {
+	const words = Array.from({ length: 642 }, (_, index) => `word-${index}`);
+	words[0] = "猫";
+	words[1] = "";
+	words[2] = 'a"b';
+	words[3] = "x".repeat(100);
+	const stringValue = v => ({ k: "str", t: "std::string", v });
+	await client.send({
+		cmd: "start",
+		metaData: {
+			name: "countWords",
+			params: [{ name: "words", type: "string[]" }],
+			return: { type: "integer" },
+		},
+		code: `class Solution {
+public:
+    int countWords(const vector<string>& words) {
+        vector<pair<string, int>> matches{{words.front(), 7}};
+        unordered_map<string, int> counts{{words.back(), 1}};
+        multimap<string, int> duplicates;
+        for (int i = 0; i < 65; ++i) duplicates.emplace("key", i);
+        auto tupleValues = make_tuple(${Array.from({ length: 33 }, (_, i) => i).join(", ")});
+        vector<vector<vector<vector<int>>>> deep{{{{7}}}};
+        array<string, 2> fixed{{words.front(), words.back()}};
+        vector<bool> bits(20001);
+        bits[1] = bits[64] = bits.back() = true;
+        unordered_map<int, int> large;
+        for (int i = 0; i <= 10000; ++i) large[i] = i + 1;
+        deque<int> pending(20001, 5);
+        return words.size();
+    }
+};`,
+		testCase: JSON.stringify(words),
+		breakpoints: [16],
+	});
+	const stop = await client.recv();
+	assert.equal(stop.event, "stopped", stop.error);
+	const { words: local, matches, counts } = stop.locals;
+	assert.equal(local.k, "seq");
+	assert.match(local.t, /std::vector<std::string>/);
+	assert.equal(local.len, words.length);
+	assert.deepEqual(local.items, words.slice(0, 32).map(stringValue));
+	assert.ok(local.ref > 0);
+	assert.deepEqual(matches.items[0].fields, [["first", stringValue(words[0])], ["second", integer(7)]]);
+	assert.equal(counts.k, "map");
+	assert.deepEqual(counts.entries, [[stringValue(words.at(-1)), integer(1)]]);
+	const { duplicates, tupleValues, deep, fixed, bits, large, pending } = stop.locals;
+	assert.equal(bits.len, 20001);
+	assert.deepEqual(bits.items.slice(0, 2), [{ k: "bool", v: false }, { k: "bool", v: true }]);
+	assert.equal(large.len, 10001);
+	assert.equal(large.entries.length, 32);
+	for (const [key, value] of large.entries) assert.deepEqual(value, integer(Number(key.v) + 1));
+	assert.equal(pending.len, 20001);
+	assert.equal(duplicates.k, "map");
+	assert.equal(duplicates.len, 65);
+	assert.deepEqual(duplicates.entries[0], [stringValue("key"), integer(0)]);
+	assert.equal(tupleValues.sub, "tuple");
+	assert.equal(tupleValues.len, 33);
+	assert.deepEqual(deep.items[0].items[0].items[0].items, [integer(7)]);
+	assert.deepEqual(fixed.items, [stringValue(words[0]), stringValue(words.at(-1))]);
+	for (const [ref, start, expected] of [
+		[duplicates.ref, 64, { entries: [[stringValue("key"), integer(64)]] }],
+		[tupleValues.ref, 32, { items: [integer(32)] }],
+		[bits.ref, 20000, { items: [{ k: "bool", v: true }] }],
+		[pending.ref, 20000, { items: [integer(5)] }],
+	]) {
+		assert.ok(ref > 0);
+		await client.send({ cmd: "expand", ref, start, count: 32, reqId: start });
+		const page = await client.recv();
+		assert.equal(page.event, "expandResult");
+		assert.equal(page.ref, ref);
+		assert.deepEqual(page.value.entries ?? page.value.items, expected.entries ?? expected.items);
+	}
+
+	await client.send({ cmd: "eval", expr: "words" });
+	const watch = await client.recv();
+	assert.equal(watch.event, "evalResult");
+	assert.equal(watch.result.k, "seq");
+	assert.deepEqual(watch.result.items, local.items);
+	assert.ok(watch.result.ref > 0);
+	for (const [ref, start] of [[local.ref, 32], [watch.result.ref, 640]]) {
+		await client.send({ cmd: "expand", ref, start, count: 32, reqId: start });
+		const page = await client.recv();
+		assert.equal(page.event, "expandResult");
+		assert.equal(page.reqId, start);
+		assert.equal(page.ref, ref);
+		assert.equal(page.value.k, "seq");
+		assert.equal(page.value.len, words.length);
+		assert.deepEqual(page.value.items, words.slice(start, start + 32).map(stringValue));
+	}
+	await client.send({ cmd: "continue" });
+	const exit = await client.recv();
+	assert.equal(exit.event, "exited");
+	assert.equal(exit.returnValue, words.length);
+}
+
 async function main() {
 	const t0 = performance.now();
 	const erofsPath = process.env.LANG_CPP_EROFS || path.resolve(__dirname, "../assets/lang-cpp.erofs");
@@ -437,6 +533,23 @@ async function main() {
 		// Must land on the next line that has code (5), not run past it.
 		assert.equal(blStop.line, 5, `expected line 5, got ${JSON.stringify(blStop)}`);
 		assert.equal(blStop.function, "stlUser");
+
+		console.log("\n=== Test 5: vector<string> locals, watch and expansion ===");
+		await verifyStringVectors(client);
+		const nodes = Array.from({ length: 1001 }, (_, i) => i);
+		for (const type of ["ListNode", "TreeNode"]) {
+			await client.send({
+				cmd: "start",
+				metaData: { name: "echo", params: [{ name: "x", type }], return: { type } },
+				code: `class Solution { public: ${type}* echo(${type}* x) { return x; } };`,
+				testCase: JSON.stringify(nodes),
+				breakpoints: [],
+			});
+			const result = await client.recv();
+			assert.equal(result.event, "exited");
+			assert.equal(result.error, null);
+			assert.deepEqual(result.returnValue, nodes);
+		}
 
 		// ---------------------------------------------------------------
 		// Test 6: double return value round-trips exactly

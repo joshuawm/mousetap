@@ -396,6 +396,81 @@ def check_initial_cases(context):
     print("[PASS] Complete case picker before opening LeetCode's test case panel.")
 
 
+def check_variable_pages(page, panel):
+    code = """function invertTree(root) {
+    const grid = Array.from({ length: 35 }, (_, r) => Array.from({ length: 65 }, (_, c) => 100 * r + c));
+    const stable = grid[0];
+    let marker = 0;
+    marker++;
+    stable[0] = marker;
+    return root;
+}"""
+    page.evaluate("source => { window.debugCode = source; }", code)
+    glyph = page.locator('.mock-line[data-line="5"] .mock-glyph')
+    glyph.click()
+    page.locator("#lc-debug-native-btn .lc-dbg-split-main").click()
+    expect(panel.locator("#p-status")).to_have_text("invertTree · 第 5 行", timeout=15000)
+
+    def variable(name):
+        return panel.locator("#p-vars .var-row").filter(has=page.get_by_text(name, exact=True))
+
+    grid = variable("grid")
+    toggle = grid.locator(".dv-grid-btn").first
+    toggle.evaluate("button => button.click()")
+    rows = grid.locator("tbody tr")
+    expect(rows).to_have_count(32)
+    expect(rows.first.locator(".val-num")).to_have_count(32)
+    # Change views while the first requests are still in flight.
+    grid.evaluate("""row => {
+        row.querySelector('.dv-more-btn').click();
+        row.querySelector('.dv-grid-btn').click();
+        row.querySelector('.dv-child-row .dv-expandable').click();
+    }""")
+    expect(grid.locator(".dv-child-row").first.locator(".val-num")).to_have_count(64)
+    toggle.evaluate("button => button.click()")
+    expect(rows.first.locator(".val-num")).to_have_count(64)
+    more = grid.locator(".dv-more-btn")
+    more.last.evaluate("button => button.click()")
+    expect(rows).to_have_count(35)
+    cells = grid.locator("tbody .val-num")
+    for _ in range(10):
+        count = cells.count()
+        if count == 35 * 65:
+            break
+        more.first.evaluate("button => button.click()")
+        expect(cells).not_to_have_count(count)
+    expect(more).to_have_count(0)
+    assert cells.all_text_contents() == [str(100 * r + c) for r in range(35) for c in range(65)]
+
+    stable = variable("stable")
+    stable.locator(".dv-expandable").evaluate("line => line.click()")
+    stable.locator(".dv-more-btn").evaluate("button => button.click()")
+    expect(stable.locator(".dv-idx")).to_have_count(64)
+    stable.locator(".var-watch-btn").evaluate("button => button.click()")
+    watch = panel.locator(".watch-row").filter(has=page.get_by_text("stable", exact=True))
+    watch.locator(".dv-expandable").evaluate("line => line.click()")
+    variable("marker").locator(".var-watch-btn").evaluate("button => button.click()")
+    expect(panel.locator("#p-watches")).to_contain_text("marker=0")
+    expect(watch.locator(".dv-children")).to_be_visible()
+
+    prompt = panel.locator("#p-eval-input")
+    prompt.fill("stable")
+    prompt.press("Enter")
+    previous = panel.locator("#p-eval-history .eval-item").last
+    previous.locator(".dv-expandable").evaluate("line => line.click()")
+    expect(previous.locator(".dv-more-btn")).to_be_enabled()
+    page.locator("#lc-debug-floating-bar #f-over").evaluate("button => button.click()")
+    expect(panel.locator("#p-status")).to_have_text("invertTree · 第 6 行")
+    expect(panel.locator("#p-watches")).to_contain_text("marker=1")
+    expect(watch.locator(".dv-children")).to_be_visible()
+    expect(stable.locator(".dv-changed")).to_have_count(0)
+    expect(previous.locator(".dv-more-btn")).to_be_disabled()
+    expect(previous.locator(".dv-idx")).to_have_count(32)
+    page.locator("#lc-debug-floating-bar #f-stop").evaluate("button => button.click()")
+    glyph.click()
+    print("[PASS] Grid and tree pages, Watch expansion, highlighting and expired console history.")
+
+
 def run_test():
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
@@ -577,6 +652,7 @@ def run_test():
             )
             print("[PASS] Finished with inverted TreeNode return [4,7,2,9,6,3,1]!")
 
+            check_variable_pages(page, panel)
             run_solution("javascript", 'function invertTree() { throw Error("tree failure"); }', "tree failure")
             run_solution("javascript", "const invertTree = root => root.left;", "[2,1,3]")
             run_solution("typescript", """function invertTree(root: TreeNode): TreeNode {

@@ -230,6 +230,11 @@ public class LcKotlinDaemon {
             else m.put("v", s);
             return m;
         }
+        if ((val instanceof Collection<?> || val instanceof Map<?, ?>)
+                && val.getClass().getClassLoader() != null
+                && val.getClass().getClassLoader() != LcKotlinDaemon.class.getClassLoader()) {
+            return Map.of("k", "raw", "text", "<" + val.getClass().getSimpleName() + ">");
+        }
         if (val instanceof Map) {
             Map<?, ?> mp = (Map<?, ?>) val;
             List<Object> entries = new ArrayList<>();
@@ -276,49 +281,7 @@ public class LcKotlinDaemon {
             m.put("k", "seq"); m.put("t", val.getClass().getComponentType().getSimpleName() + "[]"); m.put("len", len); m.put("items", items);
             return m;
         }
-        String s = String.valueOf(val);
-        if (s.length() > 160) s = s.substring(0, 160) + "...";
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("k", "raw"); m.put("t", val.getClass().getSimpleName()); m.put("text", s);
-        return m;
-    }
-
-    public static Object summarize(Object val, int d) {
-        if (val instanceof ListNode node) return LcJavaDaemon.Summarizer.serializeList(node, 1024);
-        if (val instanceof TreeNode node) return LcJavaDaemon.Summarizer.serializeTree(node, 1024);
-        if (val == null || val instanceof Boolean || val instanceof Number) return val;
-        if (val instanceof Character) return String.valueOf(val);
-        if (val instanceof String) {
-            String s = (String) val;
-            return s.length() > 256 ? s.substring(0, 256) + "..." : s;
-        }
-        if (d >= 3) return String.valueOf(val);
-        if (val instanceof Map) {
-            Map<String, Object> out = new LinkedHashMap<>();
-            int n = 0;
-            for (Map.Entry<?, ?> e : ((Map<?, ?>) val).entrySet()) {
-                if (n++ >= 32) { out.put("...", "(" + ((Map<?, ?>) val).size() + " items)"); break; }
-                out.put(String.valueOf(e.getKey()), summarize(e.getValue(), d + 1));
-            }
-            return out;
-        }
-        if (val instanceof Collection) {
-            List<Object> out = new ArrayList<>();
-            int n = 0;
-            for (Object item : (Collection<?>) val) {
-                if (n++ >= 32) { out.add("..."); break; }
-                out.add(summarize(item, d + 1));
-            }
-            return out;
-        }
-        if (val.getClass().isArray()) {
-            List<Object> out = new ArrayList<>();
-            int len = Array.getLength(val);
-            for (int i = 0; i < Math.min(len, 32); i++) out.add(summarize(Array.get(val, i), d + 1));
-            if (len > 32) out.add("...");
-            return out;
-        }
-        return String.valueOf(val);
+        return pages.previewObject(val, d);
     }
 
     static int lastLine = -1;
@@ -682,8 +645,7 @@ public class LcKotlinDaemon {
             try (URLClassLoader cl = new URLClassLoader(new URL[] { outDir.toUri().toURL() }, LcKotlinDaemon.class.getClassLoader())) {
                 if (meta.get("design") instanceof Map<?, ?> design) {
                     retVal = GuestSupport.design(cl, design, LcKotlinDaemon::deserializeParam,
-                        (type, value) -> value instanceof TreeNode || value instanceof ListNode ? summarize(value, 0)
-                            : new JsonParser(toJson(value)).parse());
+                        (type, value) -> LcJavaDaemon.Harness.toJsonFriendly(value));
                 } else {
                 Class<?> solCls = cl.loadClass("Solution");
                 Object sol = solCls.getDeclaredConstructor().newInstance();
@@ -702,7 +664,7 @@ public class LcKotlinDaemon {
                     invokeArgs[pi] = deserializeParam(String.valueOf(pdefs.get(pi).get("type")), pi < rawLines.size() ? rawLines.get(pi) : "null");
                 }
                 Object rawRes = target.invoke(sol, invokeArgs);
-                retVal = summarize(rawRes, 0);
+                retVal = LcJavaDaemon.Harness.toJsonFriendly(rawRes);
                 }
             } catch (InvocationTargetException ite) {
                 Throwable cause = ite.getCause();

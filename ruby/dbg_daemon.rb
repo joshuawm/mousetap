@@ -55,11 +55,12 @@ def emit(obj)
   PROTO_OUT.flush
 end
 
-def serialize_list(head, max_nodes = 64)
+def serialize_list(head)
   out = []
   seen = {}
   cur = head
-  while cur && out.length < max_nodes
+  while cur
+    raise RangeError, "ListNode result exceeds node limit" if out.length >= 100_000
     if seen[cur.object_id]
       out << "<cycle>"
       break
@@ -71,13 +72,13 @@ def serialize_list(head, max_nodes = 64)
   out
 end
 
-def serialize_tree(root, max_nodes = 64)
+def serialize_tree(root, max_nodes = nil)
   return [] if root.nil?
   out = []
   q = [root]
   seen = {}
   count = 0
-  while !q.empty? && count < max_nodes
+  while !q.empty? && (!max_nodes || count < max_nodes)
     cur = q.shift
     if cur.nil?
       out << nil
@@ -85,6 +86,7 @@ def serialize_tree(root, max_nodes = 64)
       out << "<cycle>"
     else
       seen[cur.object_id] = true
+      raise RangeError, "TreeNode result exceeds node limit" if count >= 100_000
       out << cur.val
       count += 1
       q << cur.left
@@ -97,7 +99,7 @@ end
 
 def summarize_value(val, depth = 0, seen = {})
   preview = preview_value(val, depth, seen)
-  items = preview["items"] || preview["entries"]
+  items = preview["items"] || preview["entries"] || preview["fields"]
   if items && items.length < preview["len"]
     preview["ref"] = val.object_id
     Thread.current[:lc_refs][val.object_id] = [val, preview["k"]]
@@ -111,14 +113,39 @@ def expand_value(msg)
   return reply.merge("error" => "Invalid ref") unless value
   start = [msg["start"].to_i, 0].max
   count = msg.fetch("count", 32).to_i.clamp(1, 128)
-  page = { "k" => kind, "len" => value.length }
-  items = value.lazy.drop(start).take(count)
-  if kind == "map"
-    page["entries"] = items.map { |key, item| [summarize_value(key, 1), summarize_value(item, 1)] }.force
+  page = { "k" => kind }
+  if kind == "struct"
+    names = value.instance_variables
+    page["len"] = names.length
+    page["t"] = value.class.name || "Object"
+    page["fields"] = (names.slice(start, count) || []).map do |iv|
+      [iv.to_s.delete_prefix("@"), summarize_value(value.instance_variable_get(iv), 1)]
+    end
+  elsif value.is_a?(Array)
+    page["len"] = Array.instance_method(:length).bind_call(value)
+    slice = Array.instance_method(:slice).bind_call(value, start, count)
+    page["items"] = (slice || []).map { |item| summarize_value(item, 1) }
+  elsif kind == "map"
+    page["len"] = Hash.instance_method(:length).bind_call(value)
+    page["entries"] = hash_page(value, start, count, 1, {})
   else
-    page["items"] = items.map { |item| summarize_value(item, 1) }.force
+    page["len"] = value.length
+    page["items"] = value.lazy.drop(start).take(count).map { |item| summarize_value(item, 1) }.force
   end
   reply.merge("value" => page)
+end
+
+def hash_page(value, start, count, depth, seen)
+  entries = []
+  index = 0
+  Hash.instance_method(:each_pair).bind_call(value) do |key, item|
+    if index >= start
+      entries << [summarize_value(key, depth, seen), summarize_value(item, depth, seen)]
+      break if entries.length == count
+    end
+    index += 1
+  end
+  entries
 end
 
 def preview_value(val, depth, seen)
@@ -155,39 +182,35 @@ def preview_value(val, depth, seen)
       cur = cur.next
     end
     res = { "k" => "list", "val" => { "k" => "int", "v" => val.val.to_s }, "nodes" => nodes }
+    cycle_to = vis[cur.object_id] if cur
     res["cycleTo"] = cycle_to unless cycle_to.nil?
+    res["trunc"] = true if cur && cycle_to.nil?
     res
   when TreeNode
-    raw = serialize_tree(val)
+    raw = serialize_tree(val, 64)
     nodes = raw.map { |x| x.nil? ? nil : x == "<cycle>" ? { "k" => "raw", "text" => "<cycle>" } : { "k" => "int", "v" => x.to_s } }
     { "k" => "tree", "val" => { "k" => "int", "v" => val.val.to_s }, "nodes" => nodes }
   else
     return { "k" => "raw", "text" => "<cycle>" } if seen[val.object_id]
     seen = seen.merge(val.object_id => true)
     if val.is_a?(Array)
-      items = depth < 3 ? val.first(32).map { |x| summarize_value(x, depth + 1, seen) } : []
-      { "k" => "seq", "t" => "Array", "len" => val.length, "items" => items }
+      slice = depth < 3 ? Array.instance_method(:slice).bind_call(val, 0, 32) : []
+      items = slice.map { |x| summarize_value(x, depth + 1, seen) }
+      { "k" => "seq", "t" => "Array", "len" => Array.instance_method(:length).bind_call(val), "items" => items }
     elsif val.is_a?(Hash)
-      entries = []
-      if depth < 3
-        val.each_with_index do |(k, v), idx|
-          break if idx >= 32
-          entries << [summarize_value(k, depth + 1, seen), summarize_value(v, depth + 1, seen)]
-        end
-      end
-      { "k" => "map", "t" => "Hash", "len" => val.length, "entries" => entries }
-    elsif defined?(Set) && val.is_a?(Set)
+      entries = depth < 3 ? hash_page(val, 0, 32, depth + 1, seen) : []
+      { "k" => "map", "t" => "Hash", "len" => Hash.instance_method(:length).bind_call(val), "entries" => entries }
+    elsif defined?(Set) && val.instance_of?(Set)
       items = depth < 3 ? val.first(32).map { |x| summarize_value(x, depth + 1, seen) } : []
       { "k" => "set", "t" => "Set", "len" => val.length, "items" => items }
     else
       ivars = val.instance_variables
-      if depth < 3 && !ivars.empty?
-        fields = ivars.first(32).map { |iv| [iv.to_s.sub(/^@/, ""), summarize_value(val.instance_variable_get(iv), depth + 1, seen)] }
-        { "k" => "struct", "t" => val.class.name || "Object", "fields" => fields }
+      unless ivars.empty?
+        fields = ivars.first(depth < 3 ? 32 : 0).map { |iv| [iv.to_s.sub(/^@/, ""), summarize_value(val.instance_variable_get(iv), depth + 1, seen)] }
+        { "k" => "struct", "t" => val.class.name || "Object", "len" => ivars.length, "fields" => fields }
       else
-        s = val.inspect
-        s = "#{s[0, 160]}..." if s.length > 160
-        { "k" => "raw", "t" => val.class.name || "Object", "text" => s }
+        type = val.class.name || "Object"
+        { "k" => "raw", "t" => type, "text" => "<#{type}>" }
       end
     end
   end

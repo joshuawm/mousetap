@@ -114,11 +114,12 @@ class __LcDbg {
         return strlen($delta) > 65536 ? substr($delta, 0, 65536) : $delta;
     }
 
-    public static function serializeList(?ListNode $head, int $max = 64): array {
+    public static function serializeList(?ListNode $head): array {
         $out = [];
         $seen = [];
         $cur = $head;
-        while ($cur !== null && count($out) < $max) {
+        while ($cur !== null) {
+            if (count($out) >= 100000) throw new \LengthException('ListNode result exceeds node limit');
             $id = spl_object_id($cur);
             if (isset($seen[$id])) { $out[] = '<cycle>'; break; }
             $seen[$id] = true;
@@ -128,17 +129,18 @@ class __LcDbg {
         return $out;
     }
 
-    public static function serializeTree(?TreeNode $root, int $max = 64): array {
+    public static function serializeTree(?TreeNode $root, ?int $max = null): array {
         if ($root === null) return [];
         $out = [];
         $q = [$root];
         $seen = [];
         $count = 0;
-        while (!empty($q) && $count < $max) {
-            $cur = array_shift($q);
+        for ($i = 0; $i < count($q) && ($max === null || $count < $max); $i++) {
+            $cur = $q[$i];
             if ($cur === null) { $out[] = null; continue; }
             $id = spl_object_id($cur);
             if (isset($seen[$id])) { $out[] = '<cycle>'; continue; }
+            if ($count >= 100000) throw new \LengthException('TreeNode result exceeds node limit');
             $seen[$id] = true;
             $out[] = $cur->val;
             $count++;
@@ -154,8 +156,8 @@ class __LcDbg {
 
     public static function summarize($val, int $depth = 0): array {
         $preview = self::preview($val, $depth);
-        if (($preview['len'] ?? 0) > count($preview['items'] ?? $preview['entries'] ?? [])
-            && (isset($preview['items']) || isset($preview['entries']))) {
+        $children = $preview['items'] ?? $preview['entries'] ?? $preview['fields'] ?? null;
+        if ($children !== null && count($children) < $preview['len']) {
             $preview['ref'] = ++self::$nextRef;
             self::$refs[self::$nextRef] = [$val, $preview['k'], $preview['len']];
         }
@@ -170,6 +172,13 @@ class __LcDbg {
         $start = max(0, (int)($msg['start'] ?? 0));
         $count = min(128, max(1, (int)($msg['count'] ?? 32)));
         $page = [];
+        if ($kind === 'struct') {
+            $fields = array_slice(get_object_vars($val), $start, $count, true);
+            foreach ($fields as $key => $item) $page[] = [(string)$key, self::summarize($item, 1)];
+            return $reply + ['value' => ['k' => 'struct', 't' => get_class($val), 'len' => $len, 'fields' => $page]];
+        }
+        // SPL iterators can remove elements even when only reading a page.
+        if ($val instanceof \Traversable) $val = clone $val;
         $index = 0;
         foreach ($val as $key => $item) {
             if ($index++ < $start) continue;
@@ -206,11 +215,13 @@ class __LcDbg {
                 $cur = $cur->next;
             }
             $res = ['k' => 'list', 'val' => ['k' => 'int', 'v' => (string)$val->val], 'nodes' => $nodes];
+            if ($cur !== null) $cycleTo = $seen[spl_object_id($cur)] ?? null;
             if ($cycleTo !== null) $res['cycleTo'] = $cycleTo;
+            elseif ($cur !== null) $res['trunc'] = true;
             return $res;
         }
         if ($val instanceof TreeNode) {
-            $raw = self::serializeTree($val);
+            $raw = self::serializeTree($val, 64);
             $nodes = [];
             foreach ($raw as $x) {
                 $nodes[] = $x === null ? null : ($x === '<cycle>' ? ['k' => 'raw', 'text' => '<cycle>'] : ['k' => 'int', 'v' => (string)$x]);
@@ -242,11 +253,19 @@ class __LcDbg {
         if (is_object($val)) {
             $cls = get_class($val);
             if ($val instanceof \Traversable) {
+                if (!in_array($cls, [\SplStack::class, \SplQueue::class, \SplDoublyLinkedList::class,
+                    \SplMinHeap::class, \SplMaxHeap::class, \SplPriorityQueue::class,
+                    \SplFixedArray::class, \ArrayObject::class, \ArrayIterator::class], true)) {
+                    return ['k' => 'raw', 't' => $cls, 'text' => '<' . $cls . '>'];
+                }
                 $items = [];
-                $total = 0;
-                foreach ($val as $v) {
-                    if ($depth < 3 && count($items) < 32) $items[] = self::summarize($v, $depth + 1);
-                    $total++;
+                $total = count($val);
+                if ($depth < 3) {
+                    $copy = clone $val;
+                    foreach ($copy as $v) {
+                        $items[] = self::summarize($v, $depth + 1);
+                        if (count($items) >= 32) break;
+                    }
                 }
                 $res = ['k' => 'seq', 't' => $cls, 'len' => $total, 'items' => $items];
                 if ($val instanceof \SplStack) $res['sub'] = 'stack';
@@ -255,14 +274,15 @@ class __LcDbg {
                 return $res;
             }
             $fields = [];
+            $properties = get_object_vars($val);
             if ($depth < 3) {
                 $n = 0;
-                foreach (get_object_vars($val) as $k => $v) {
+                foreach ($properties as $k => $v) {
                     if ($n++ >= 32) break;
                     $fields[] = [(string)$k, self::summarize($v, $depth + 1)];
                 }
             }
-            if (!empty($fields)) return ['k' => 'struct', 't' => $cls, 'fields' => $fields];
+            if ($properties) return ['k' => 'struct', 't' => $cls, 'fields' => $fields, 'len' => count($properties)];
             return ['k' => 'raw', 't' => $cls, 'text' => '<' . $cls . '>'];
         }
         return ['k' => 'raw', 'text' => (string)$val];

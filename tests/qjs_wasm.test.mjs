@@ -6,6 +6,8 @@ import { runInNewContext } from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { instantiateQjsWasm } from "../src/adapters/qjs_wasi.js";
+import { qjsWorkerAdapter } from "../src/adapters/qjs-worker-adapter.js";
+import { createLcRuntime } from "../src/protocol/lc_runtime.js";
 import { buildQjsStartPayload } from "../src/adapters/qjs_harness.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -188,4 +190,91 @@ wasmTest("QuickJS: one exit per run, including invalid results and warm restarts
       assert.deepEqual(events[0].returnValue, expected);
     }
   }
+});
+
+wasmTest("QuickJS previews own data without reading getters or consuming user iterators", async () => {
+  const events = await runQjsSession({
+    metaData: { name: "solve", params: [], return: { type: "integer" } },
+    code: `function solve() {
+  let hits = 0;
+  const obj = { get constructor() { hits++; }, get value() { hits++; } };
+  const arr = Array(33).fill(0);
+  for (const i of [0, 32]) Object.defineProperty(arr, i, { get() { hits++; return 7; } });
+  class CustomMap extends Map {
+    get size() { hits++; return 0; }
+    entries() { hits++; return []; }
+  }
+  const m = new CustomMap([["key", 4]]);
+  const big = new BigInt64Array([9007199254740993n]);
+  const view = new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 1, 2);
+  return hits;
+}`,
+    breakpoints: [13],
+  }, {}, [
+    { cmd: "expand", ref: 1, start: 32, count: 32, reqId: 1 },
+    { cmd: "continue" },
+  ]);
+  const [stop, page, exit] = events;
+  assert.equal(stop.event, "stopped");
+  assert.equal(stop.locals.obj.fields[0][1].text, "<accessor>");
+  assert.equal(stop.locals.arr.items[0].text, "<accessor>");
+  assert.equal(page.value.items[0].text, "<accessor>");
+  assert.equal(stop.locals.m.entries[0][1].v, "4");
+  assert.equal(stop.locals.big.items[0].v, "9007199254740993");
+  assert.deepEqual(stop.locals.view.items.map(item => item.v), ["2", "3"]);
+  assert.equal(exit.returnValue, 0);
+});
+
+test("QuickJS worker drains commands in order and releases queued writes on stop and restart", async () => {
+  const events = [];
+  let slot;
+  const worker = {
+    addEventListener(_name, onReady) { this.ready = onReady; },
+    removeEventListener() {},
+    postMessage(msg) {
+      if (msg.type === "init") this.ready({ data: { event: "ready" } });
+      if (msg.type === "start") slot = new Int32Array(msg.sab, 0, 2);
+    },
+    terminate() {},
+  };
+  const adapter = qjsWorkerAdapter(worker, ev => events.push(ev));
+  const read = () => {
+    assert.equal(Atomics.load(slot, 0), 1);
+    const bytes = new Uint8Array(slot.buffer, 8, Atomics.load(slot, 1));
+    const value = JSON.parse(new TextDecoder().decode(bytes));
+    Atomics.store(slot, 0, 0);
+    Atomics.notify(slot, 0);
+    return value;
+  };
+  await adapter.send({ cmd: "start" });
+  const requests = Array.from({ length: 8 }, (_, reqId) => adapter.send({ cmd: "expand", reqId }));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  for (const [index, request] of requests.entries()) {
+    await tick();
+    await request;
+    assert.equal(read().reqId, index);
+  }
+  await adapter.send({ cmd: "eval", expr: "x" });
+  const blocked = adapter.send({ cmd: "expand", reqId: 99 });
+  await tick();
+  await adapter.send({ cmd: "stop" });
+  await blocked;
+  assert.equal(Atomics.load(slot, 0), 2);
+  await adapter.send({ cmd: "start" });
+  worker.onmessage({ data: { event: "exited", generation: 1 } });
+  await adapter.send({ cmd: "continue" });
+  assert.equal(read().cmd, "continue");
+  assert.deepEqual(events, []);
+  await adapter.dispose();
+});
+
+test("JS result encoding preserves long lists and sparse trees and reports the node limit", () => {
+  class ListNode { constructor(val) { this.val = val; } }
+  class TreeNode { constructor(val) { this.val = val; } }
+  const rt = createLcRuntime({ ListNode, TreeNode });
+  const values = Array.from({ length: 2001 }, (_, index) => index);
+  const tree = values.flatMap(value => [value, null]).slice(0, -1);
+  assert.deepEqual(rt.encodeList(rt.buildList(values)), values);
+  assert.deepEqual(rt.encodeTree(rt.buildTree(tree, v => new TreeNode(v))), tree);
+  assert.throws(() => rt.encodeList(rt.buildList(Array(100001).fill(0))), /exceeds/);
 });

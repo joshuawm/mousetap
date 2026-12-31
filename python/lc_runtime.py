@@ -13,7 +13,7 @@ import json
 from collections import deque
 from typing import Any, Callable, Dict, List, Optional
 
-MAX_NODES = 2000
+MAX_NODES = 100_000
 
 
 # ---------------------------------------------------------------------------
@@ -102,7 +102,7 @@ def _encode_tree(root: Any) -> List[Any]:
     out: List[Any] = []
     q = deque([root])
     seen = set()
-    while q and len(out) < MAX_NODES:
+    while q:
         node = q.popleft()
         if node is None:
             out.append(None)
@@ -110,6 +110,8 @@ def _encode_tree(root: Any) -> List[Any]:
         if id(node) in seen:
             out.append("<cycle>")
             continue
+        if len(seen) >= MAX_NODES:
+            raise ValueError("TreeNode result exceeds node limit")
         seen.add(id(node))
         out.append(node.val)
         q.append(getattr(node, "left", None))
@@ -126,10 +128,14 @@ def _encode_tree_next(root: Any) -> List[Any]:
     out: List[Any] = []
     level = [root]
     seen = set()
-    while level and len(out) < MAX_NODES:
+    emitted = 0
+    while level:
         cur = level[0]
         visited = set()
-        while cur is not None and id(cur) not in visited and len(out) < MAX_NODES:
+        while cur is not None and id(cur) not in visited:
+            if emitted >= MAX_NODES:
+                raise ValueError("Tree result exceeds node limit")
+            emitted += 1
             visited.add(id(cur))
             out.append(cur.val)
             cur = getattr(cur, "next", None)
@@ -138,6 +144,8 @@ def _encode_tree_next(root: Any) -> List[Any]:
         for node in level:
             if id(node) in seen:
                 continue
+            if len(seen) >= MAX_NODES:
+                raise ValueError("Tree result exceeds node limit")
             seen.add(id(node))
             if getattr(node, "left", None) is not None:
                 nxt.append(node.left)
@@ -162,7 +170,9 @@ def _encode_list(head: Any) -> List[Any]:
     out: List[Any] = []
     seen = set()
     node = head
-    while node is not None and len(out) < MAX_NODES:
+    while node is not None:
+        if len(out) >= MAX_NODES:
+            raise ValueError("ListNode result exceeds node limit")
         if id(node) in seen:
             out.append("<cycle>")
             break
@@ -187,7 +197,9 @@ def _encode_random_list(head: Any) -> List[Any]:
     nodes: List[Any] = []
     index: Dict[int, int] = {}
     node = head
-    while node is not None and id(node) not in index and len(nodes) < MAX_NODES:
+    while node is not None and id(node) not in index:
+        if len(nodes) >= MAX_NODES:
+            raise ValueError("List result exceeds node limit")
         index[id(node)] = len(nodes)
         nodes.append(node)
         node = getattr(node, "next", None)
@@ -221,11 +233,13 @@ def _encode_nary(root: Any) -> List[Any]:
     out: List[Any] = [root.val, None]
     q = deque([root])
     seen = {id(root)}
-    while q and len(out) < MAX_NODES:
+    while q:
         node = q.popleft()
         for c in getattr(node, "children", None) or []:
             if c is None or id(c) in seen:
                 continue
+            if len(seen) >= MAX_NODES:
+                raise ValueError("Tree result exceeds node limit")
             seen.add(id(c))
             out.append(c.val)
             q.append(c)
@@ -250,15 +264,19 @@ def _encode_graph(start: Any) -> List[Any]:
     by_val: Dict[Any, Any] = {}
     q = deque([start])
     seen = {id(start)}
-    while q and len(seen) <= MAX_NODES:
+    while q:
         node = q.popleft()
         by_val[node.val] = node
         for nb in getattr(node, "neighbors", None) or []:
             if nb is not None and id(nb) not in seen:
+                if len(seen) >= MAX_NODES:
+                    raise ValueError("Graph result exceeds node limit")
                 seen.add(id(nb))
                 q.append(nb)
     max_val = max(v for v in by_val if isinstance(v, int)) if by_val else 0
     out = []
+    if max_val > MAX_NODES:
+        raise ValueError("Graph result exceeds node limit")
     for v in range(1, max_val + 1):
         node = by_val.get(v)
         out.append([nb.val for nb in (getattr(node, "neighbors", None) or []) if nb is not None] if node else [])

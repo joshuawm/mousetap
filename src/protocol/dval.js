@@ -81,9 +81,10 @@ export const dMap = (entries, { t, len, ref } = {}) => {
   if (typeof ref === "number") out.ref = ref;
   return out;
 };
-export const dStruct = (t, fields, { summary, ref } = {}) => {
+export const dStruct = (t, fields, { summary, ref, len } = {}) => {
   const out = { k: "struct", t: String(t || "Object"), fields };
   if (summary) out.summary = summary;
+  if (len !== undefined) out.len = len;
   if (typeof ref === "number") out.ref = ref;
   return out;
 };
@@ -107,10 +108,11 @@ export const dTree = (val, nodes, { t, ptr } = {}) => {
   if (ptr) out.ptr = ptr;
   return out;
 };
-export const dList = (val, nodes, { t, cycleTo, ptr } = {}) => {
+export const dList = (val, nodes, { t, cycleTo, ptr, trunc } = {}) => {
   const out = { k: "list", val, nodes };
   if (t) out.t = t;
   if (typeof cycleTo === "number") out.cycleTo = cycleTo;
+  if (trunc) out.trunc = true;
   if (ptr) out.ptr = ptr;
   return out;
 };
@@ -137,8 +139,21 @@ export function validateDVal(val, path = "$") {
   if (val.t !== undefined && typeof val.t !== "string") {
     errs.push(`${path}.t: expected string`);
   }
-  if (val.ref !== undefined && (typeof val.ref !== "number" || !Number.isInteger(val.ref) || val.ref < 0)) {
+  if (val.ref !== undefined && (!Number.isSafeInteger(val.ref) || val.ref < 0)) {
     errs.push(`${path}.ref: expected non-negative integer`);
+  }
+
+  if (val.trunc !== undefined && typeof val.trunc !== "boolean") {
+    errs.push(`${path}.trunc: expected boolean`);
+  }
+  const requiresLength = k === "seq" || k === "map" || k === "set" || k === "bytes";
+  if (requiresLength || val.len !== undefined) {
+    const children = k === "map" ? val.entries : k === "struct" ? val.fields : val.items;
+    if (!Number.isSafeInteger(val.len) || val.len < 0) {
+      errs.push(`${path}.len: expected non-negative safe integer`);
+    } else if (Array.isArray(children) && children.length > val.len) {
+      errs.push(`${path}.len: fewer elements than provided`);
+    }
   }
 
   switch (k) {
@@ -166,13 +181,11 @@ export function validateDVal(val, path = "$") {
       break;
     case "bytes":
       if (typeof val.v !== "string") errs.push(`${path}.v: expected string`);
-      if (typeof val.len !== "number" || val.len < 0) errs.push(`${path}.len: expected non-negative number`);
       break;
     case "seq":
       if (val.sub !== undefined && !SEQ_SUBKINDS.has(val.sub)) {
         errs.push(`${path}.sub: invalid seq subkind ${JSON.stringify(val.sub)}`);
       }
-      if (typeof val.len !== "number" || val.len < 0) errs.push(`${path}.len: expected non-negative number`);
       if (!Array.isArray(val.items)) {
         errs.push(`${path}.items: expected array`);
       } else {
@@ -182,7 +195,6 @@ export function validateDVal(val, path = "$") {
       }
       break;
     case "set":
-      if (typeof val.len !== "number" || val.len < 0) errs.push(`${path}.len: expected non-negative number`);
       if (!Array.isArray(val.items)) {
         errs.push(`${path}.items: expected array`);
       } else {
@@ -192,7 +204,6 @@ export function validateDVal(val, path = "$") {
       }
       break;
     case "map":
-      if (typeof val.len !== "number" || val.len < 0) errs.push(`${path}.len: expected non-negative number`);
       if (!Array.isArray(val.entries)) {
         errs.push(`${path}.entries: expected array`);
       } else {
@@ -265,8 +276,9 @@ export function validateDVal(val, path = "$") {
           errs.push(...validateDVal(val.nodes[i], `${path}.nodes[${i}]`));
         }
       }
-      if (val.cycleTo !== undefined && (typeof val.cycleTo !== "number" || val.cycleTo < 0)) {
-        errs.push(`${path}.cycleTo: expected non-negative number`);
+      if (val.cycleTo !== undefined && (!Number.isSafeInteger(val.cycleTo) || val.cycleTo < 0 ||
+          val.cycleTo >= val.nodes?.length || val.trunc)) {
+        errs.push(`${path}.cycleTo: expected index of a displayed node on a complete cycle`);
       }
       break;
     case "fn":

@@ -287,6 +287,22 @@ test("language changes and disposable CDP targets release the old adapter", asyn
   await manager.close();
 });
 
+test("evaluation and expansion can share a runtime request number", async () => {
+  const { manager, instances, events } = fixture();
+  await manager.handle(start, python);
+  const emit = instances[0].onEvent;
+  emit({ event: "stopped" });
+  const paused = { ...start, pauseId: 1 };
+  await manager.handle({ ...paused, requestId: 2, cmd: "expand", payload: { reqId: 7, ref: 3 } });
+  await manager.handle({ ...paused, requestId: 3, cmd: "eval", payload: { expr: "a" } });
+  emit({ event: "evalResult", reqId: 7 });
+  emit({ event: "expandResult", reqId: 7, ref: 3 });
+  assert.deepEqual(events.slice(1).map(({ requestId, event }) => [requestId, event.event]), [
+    [3, "evalResult"], [2, "expandResult"],
+  ]);
+  await manager.close();
+});
+
 test("pause-scoped inspector rejects late replies after stepping", async () => {
   const { manager, instances, events } = fixture();
   await manager.handle(start, python);

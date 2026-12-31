@@ -99,11 +99,13 @@ def _lc_deserialize_list_node(arr: Any) -> Optional[ListNode]:
     return dummy.next
 
 
-def _lc_serialize_list_node(node: Optional[ListNode], max_nodes: int = 1000) -> Any:
+def _lc_serialize_list_node(node: Optional[ListNode], max_nodes: int = 100_000) -> Any:
     out = []
     seen = set()
     cur = node
-    while cur is not None and len(out) < max_nodes:
+    while cur is not None:
+        if len(out) >= max_nodes:
+            raise ValueError("ListNode result exceeds node limit")
         if id(cur) in seen:
             out.append("<cycle>")
             break
@@ -133,14 +135,14 @@ def _lc_deserialize_tree_node(arr: Any) -> Optional[TreeNode]:
     return root
 
 
-def _lc_serialize_tree_node(root: Optional[TreeNode], max_nodes: int = 1000) -> List[Any]:
+def _lc_serialize_tree_node(root: Optional[TreeNode], max_nodes: int = 100_000) -> List[Any]:
     if root is None:
         return []
     out: List[Any] = []
     q = deque([root])
     seen = set()
     count = 0
-    while q and count < max_nodes:
+    while q:
         node = q.popleft()
         if node is None:
             out.append(None)
@@ -148,6 +150,8 @@ def _lc_serialize_tree_node(root: Optional[TreeNode], max_nodes: int = 1000) -> 
             if id(node) in seen:
                 out.append("<cycle>")
                 continue
+            if count >= max_nodes:
+                raise ValueError("TreeNode result exceeds node limit")
             seen.add(id(node))
             out.append(node.val)
             count += 1

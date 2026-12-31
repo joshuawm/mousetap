@@ -121,7 +121,7 @@ export class SessionManager {
     }
     if (event.event === "evalResult" || event.event === "expandResult") {
       const request = event.event === "evalResult" ? run.evaluations.shift() : run.expansions.get(event.reqId!);
-      if (event.reqId != null) run.expansions.delete(event.reqId);
+      if (event.event === "expandResult") run.expansions.delete(event.reqId!);
       if (request && request.pauseId === run.pauseId && run.state === "paused") this.reply(request, event);
       return;
     }

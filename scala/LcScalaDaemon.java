@@ -206,22 +206,26 @@ public class LcScalaDaemon {
         }
     }
 
-    static List<Object> serializeListNode(Object head, int maxNodes, boolean asDVal) {
+    static List<Object> serializeListNode(Object head, int maxNodes, Map<String, Object> preview) {
         List<Object> out = new ArrayList<>();
-        Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        Map<Object, Integer> seen = new IdentityHashMap<>();
         Object cur = head;
-        while (cur != null && out.size() < maxNodes) {
-            if (!seen.add(cur)) {
-                out.add(asDVal ? dRaw("<cycle>") : "<cycle>");
-                break;
-            }
+        while (cur != null && out.size() < maxNodes && !seen.containsKey(cur)) {
+            seen.put(cur, out.size());
             try {
                 Object v = getProp(cur, "x");
-                out.add(asDVal ? summarize(v, 1) : summarizePlain(v, 1));
+                out.add(preview != null ? summarize(v, 1) : summarizePlain(v, 1));
                 cur = getProp(cur, "next");
-            } catch (Throwable t) {
-                break;
+            } catch (Exception error) {
+                throw new IllegalArgumentException("Unreadable ListNode", error);
             }
+        }
+        if (cur != null && seen.containsKey(cur)) {
+            if (preview != null) preview.put("cycleTo", seen.get(cur));
+            else out.add("<cycle>");
+        } else if (cur != null) {
+            if (preview == null) throw new IllegalArgumentException("ListNode result exceeds node limit");
+            preview.put("trunc", true);
         }
         return out;
     }
@@ -254,6 +258,9 @@ public class LcScalaDaemon {
                     count++;
                 }
             }
+        }
+        if (!asDVal && q.stream().anyMatch(node -> node != NULL_SENTINEL)) {
+            throw new IllegalArgumentException("TreeNode result exceeds node limit");
         }
         while (!out.isEmpty() && out.get(out.size() - 1) == null) {
             out.remove(out.size() - 1);
@@ -305,6 +312,9 @@ public class LcScalaDaemon {
     static final GuestSupport pages = new GuestSupport(LcScalaDaemon::summarize);
 
     static Iterator<?> scalaIterator(Object value) {
+        if (value instanceof scala.Product tuple && value.getClass().getName().startsWith("scala.Tuple")) {
+            return java.util.stream.IntStream.range(0, tuple.productArity()).mapToObj(tuple::productElement).iterator();
+        }
         if (value instanceof scala.collection.Iterable<?> seq) {
             scala.collection.Iterator<?> iter = seq.iterator();
             return new Iterator<Object>() {
@@ -365,7 +375,7 @@ public class LcScalaDaemon {
             try {
                 m.put("k", "list");
                 m.put("val", summarize(getProp(val, "x"), d + 1));
-                List<Object> raw = serializeListNode(val, 64, true);
+                List<Object> raw = serializeListNode(val, 64, m);
                 m.put("nodes", raw);
                 return m;
             } catch (Throwable ignored) {}
@@ -388,6 +398,14 @@ public class LcScalaDaemon {
                 return m;
             }
             return summarize(opt.get(), d);
+        }
+        // Only inspect strict, reusable collections. Visiting an Iterator consumes it.
+        ClassLoader loader = val.getClass().getClassLoader();
+        if (val instanceof scala.collection.Iterator<?> || val instanceof scala.collection.View<?>
+                || val instanceof scala.collection.immutable.LazyList<?> || val instanceof scala.collection.immutable.Stream<?>
+                || (loader != null && loader != LcScalaDaemon.class.getClassLoader()
+                    && (val instanceof scala.collection.IterableOnce<?> || val instanceof Collection<?> || val instanceof Map<?, ?>))) {
+            return dRaw("<" + val.getClass().getSimpleName() + ">");
         }
         if (val instanceof scala.collection.Map) {
             scala.collection.Map<?, ?> sm = (scala.collection.Map<?, ?>) val;
@@ -416,15 +434,12 @@ public class LcScalaDaemon {
             m.put("k", "set"); m.put("t", val.getClass().getSimpleName()); m.put("len", ss.size()); m.put("items", items);
             return m;
         }
-        if (val instanceof scala.collection.IterableOnce) {
-            scala.collection.IterableOnce<?> itOnce = (scala.collection.IterableOnce<?>) val;
+        if (val instanceof scala.collection.Iterable<?> seq) {
             List<Object> items = new ArrayList<>();
-            int total = 0;
-            scala.collection.Iterator<?> it = itOnce.iterator();
-            while (it.hasNext()) {
-                Object elem = it.next();
-                if (d < 3 && items.size() < 32) items.add(summarize(elem, d + 1));
-                total++;
+            int total = seq.size();
+            if (d < 3) {
+                scala.collection.Iterator<?> it = seq.iterator();
+                while (items.size() < 32 && it.hasNext()) items.add(summarize(it.next(), d + 1));
             }
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("k", "seq"); m.put("t", val.getClass().getSimpleName()); m.put("len", total); m.put("items", items);
@@ -476,11 +491,7 @@ public class LcScalaDaemon {
             m.put("k", "seq"); m.put("sub", "tuple"); m.put("t", "Tuple" + arity); m.put("len", arity); m.put("items", items);
             return m;
         }
-        String s = String.valueOf(val);
-        if (s.length() > 160) s = s.substring(0, 160) + "...";
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("k", "raw"); m.put("t", val.getClass().getSimpleName()); m.put("text", s);
-        return m;
+        return pages.previewObject(val, d);
     }
 
     static int lastLine = -1;
@@ -1007,10 +1018,10 @@ public class LcScalaDaemon {
     static Object serializeReturn(String retType, Object rawRes) {
         if ("void".equals(retType) || rawRes == null) return null;
         if ("ListNode".equals(retType) || "ListNode".equals(rawRes.getClass().getName())) {
-            return serializeListNode(rawRes, 64, false);
+            return serializeListNode(rawRes, 100000, null);
         }
         if ("TreeNode".equals(retType) || "TreeNode".equals(rawRes.getClass().getName())) {
-            return serializeTreeNode(rawRes, 64, false);
+            return serializeTreeNode(rawRes, 100000, false);
         }
         return summarizePlain(rawRes, 0);
     }

@@ -99,8 +99,8 @@ dynamic _lcDeser(String raw, String type) {
       final root = TreeNode((v[0] as num).toInt());
       final q = <TreeNode>[root];
       var idx = 1;
-      while (q.isNotEmpty && idx < v.length) {
-        final cur = q.removeAt(0);
+      for (var head = 0; head < q.length && idx < v.length; head++) {
+        final cur = q[head];
         if (idx < v.length && v[idx] != null) { cur.left = TreeNode((v[idx] as num).toInt()); q.add(cur.left!); }
         idx++;
         if (idx < v.length && v[idx] != null) { cur.right = TreeNode((v[idx] as num).toInt()); q.add(cur.right!); }
@@ -117,18 +117,25 @@ dynamic _lcSer(dynamic v) {
   if (v is ListNode) {
     final out = <dynamic>[];
     ListNode? cur = v;
-    var n = 0;
-    while (cur != null && n++ < 64) { out.add(cur.val); cur = cur.next; }
+    final seen = Set<ListNode>.identity();
+    while (cur != null) {
+      if (!seen.add(cur)) { out.add('<cycle>'); break; }
+      if (seen.length > 100000) throw StateError('ListNode result exceeds node limit');
+      out.add(cur.val);
+      cur = cur.next;
+    }
     return out;
   }
   if (v is TreeNode) {
     final out = <dynamic>[];
     final q = <TreeNode?>[v];
-    var n = 0;
-    while (q.isNotEmpty && n < 64) {
-      final cur = q.removeAt(0);
+    final seen = Set<TreeNode>.identity();
+    for (var head = 0; head < q.length; head++) {
+      final cur = q[head];
       if (cur == null) { out.add(null); continue; }
-      out.add(cur.val); n++; q.add(cur.left); q.add(cur.right);
+      if (!seen.add(cur)) { out.add('<cycle>'); continue; }
+      if (seen.length > 100000) throw StateError('TreeNode result exceeds node limit');
+      out.add(cur.val); q.add(cur.left); q.add(cur.right);
     }
     while (out.isNotEmpty && out.last == null) out.removeLast();
     return out;
@@ -255,7 +262,7 @@ int nextRef = 0;
 
 Future<Map<String, dynamic>> summarizeVmValue(VmServiceClient client, String isolateId, Map<String, dynamic>? val, [int depth = 0]) async {
   final preview = await previewValue(client, isolateId, val, depth, 0, 32);
-  final items = preview['items'] ?? preview['entries'];
+  final items = preview['items'] ?? preview['entries'] ?? preview['fields'];
   if (val != null && val['id'] is String && items is List && items.length < preview['len']) {
     refs[++nextRef] = val;
     preview['ref'] = nextRef;
@@ -268,6 +275,20 @@ Future<Map<String, dynamic>> readFields(VmServiceClient client, String isolateId
   return {
     for (final field in (obj['fields'] as List?) ?? [])
       if (field['decl']?['name'] != null) field['decl']['name'] as String: field['value']
+  };
+}
+
+Future<Map<String, dynamic>> listPreview(VmServiceClient client, String isolateId, Map<String, dynamic> root) async {
+  final nodes = <dynamic>[];
+  Map<String, dynamic>? current = root;
+  while (current != null && current['kind'] != 'Null' && nodes.length < 64) {
+    final fields = await readFields(client, isolateId, current);
+    nodes.add(await summarizeVmValue(client, isolateId, fields['val']));
+    current = (fields['next'] as Map?)?.cast<String, dynamic>();
+  }
+  return {
+    'k': 'list', 'nodes': nodes, 'val': nodes.first,
+    if (current != null && current['kind'] != 'Null') 'trunc': true,
   };
 }
 
@@ -395,12 +416,13 @@ Future<Map<String, dynamic>> previewValue(VmServiceClient client, String isolate
       if (depth < 3 && val['id'] is String && kind == 'PlainInstance') {
         try {
           if (cls == 'TreeNode') return await treePreview(client, isolateId, val);
+          if (cls == 'ListNode') return await listPreview(client, isolateId, val);
           final rawFields = await readFields(client, isolateId, val);
           final fields = <dynamic>[];
-          for (final field in rawFields.entries.take(32)) {
+          for (final field in rawFields.entries.skip(offset).take(count)) {
             fields.add([field.key, await summarizeVmValue(client, isolateId, field.value, depth + 1)]);
           }
-          if (fields.isNotEmpty) return {'k': 'struct', 't': cls ?? 'Object', 'fields': fields};
+          if (fields.isNotEmpty) return {'k': 'struct', 't': cls ?? 'Object', 'len': rawFields.length, 'fields': fields};
         } catch (_) {}
       }
       if (vs != null) return {'k': 'raw', 't': cls ?? kind ?? 'Object', 'text': vs};
